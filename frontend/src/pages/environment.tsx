@@ -1,7 +1,7 @@
-import { Check, ExternalLink, History, Play, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { Check, ExternalLink, History, Play, RefreshCw, RotateCcw, Square, Trash2, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
-import { can, useCatalog, useGet, type Deployment, type Environment, type Event, type Rollout, type Step } from '../api'
+import { can, useCatalog, useGet, type Deployment, type Environment, type Event, type JobRun, type Rollout, type Step } from '../api'
 import { Canvas } from '../canvas'
 import { ClockIcon, DeployIcon, LogsIcon } from '../icons'
 import { Act, Ago, Button, Chip, Choice, Toggle, Confirm, CopyButton, Duration, Empty, Form, Life, Loaded, LogView, Page, Panel, Row, Rows, Sheet, Skeleton, Status, Tabs, Unavailable, alive, buttonClass, cx, isFailed, person, short, source, statusName, useFields, useShell, when } from '../ui'
@@ -55,19 +55,24 @@ function Steps({ id, live }: { id: string; live: boolean }) {
 }
 
 /** Each service with its live state, and jobs with how they ended last. */
-function Services({ env, latest, running }: { env: Environment & { spec: Spec }; latest?: Deployment; running: boolean }) {
+function Services({ env, latest, running, runnable }: { env: Environment & { spec: Spec }; latest?: Deployment; running: boolean; runnable: boolean }) {
   const live = useGet<Record<string, Rollout>>(running && env.namespace ? `/environments/${env.id}/services` : null, 5)
   const steps = useGet<Step[]>(latest ? `/deployments/${latest.id}/steps` : null, running ? 3 : undefined)
+  const runs = useGet<JobRun[]>(`/environments/${env.id}/jobs`, running ? 3 : undefined)
+  // Whichever came last tells how a job is doing: the deployment, or running it alone.
+  const alone = (job: string) => runs.data?.find((r) => r.job === job && (!latest || r.started_at > latest.created_at))
+  const busy = runs.data?.some((r) => r.status === 'running')
   const [picture, setPicture] = useState(false)
-  const status = (name: string, job: boolean) => (job ? steps.data?.find((s) => s.service === name)?.status : env.status === 'stopped' ? 'stopped' : state(live.data?.[name])) ?? null
+  const status = (name: string, job: boolean) => (job ? alone(name)?.status ?? steps.data?.find((s) => s.service === name)?.status : env.status === 'stopped' ? 'stopped' : state(live.data?.[name])) ?? null
   const drawn = useMemo(() => graph(env.spec), [env.spec])
   const nodes = drawn.nodes.map((n) => { const s = status(n.id, n.kind === 'job'); return n.kind === 'gateway' ? { ...n, meta: env.preview_url.replace(/^https?:\/\//, '') } : { ...n, foot: s ? statusName(s) : n.kind === 'job' ? 'Not run' : 'Unknown' } })
   return (
     <Panel flush title="Services" action={<Button small onClick={() => setPicture(!picture)}>{picture ? 'Show list' : 'Show connections'}</Button>}>
       {picture ? <div className="h-[60vh] min-h-96"><Canvas id={env.id} nodes={nodes} edges={drawn.edges} onOpen={() => setPicture(false)} /></div>
-        : <Rows>{env.spec.services.map((s) => { const at = status(s.name, s.type === 'job'), why = live.data?.[s.name]; return (
-          <Row key={s.name} end={at ? <Status value={at} /> : <span className="text-quiet">{s.type === 'job' ? 'Has not run' : 'Unknown'}</span>}>
+        : <Rows>{env.spec.services.map((s) => { const at = status(s.name, s.type === 'job'), why = live.data?.[s.name], own = s.type === 'job' ? alone(s.name) : undefined; return (
+          <Row key={s.name} end={<>{at ? <Status value={at} /> : <span className="text-quiet">{s.type === 'job' ? 'Has not run' : 'Unknown'}</span>}{s.type === 'job' && runnable && <Act small icon={Play} aria-label={`Run ${s.name}`} disabled={busy} request={['POST', `/environments/${env.id}/jobs/${s.name}/run`]} success={`${s.name} is on its way`}>Run</Act>}</>}>
             <p className="font-medium">{s.name}</p><p className="text-quiet">{kinds[s.type]}{env.images?.[s.name] && <span className="ml-2 font-mono text-xs wrap-anywhere">{env.images[s.name].split('/').at(-1)!.slice(0, 40)}</span>}</p>
+            {own?.message && <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-bad-soft p-3 font-mono text-xs whitespace-pre-wrap text-bad wrap-anywhere">{own.message}</pre>}
             {typeof why === 'object' && <p className="mt-1 text-bad">{why.failed}</p>}
           </Row>) })}</Rows>}
     </Panel>
@@ -95,7 +100,7 @@ function Events({ id }: { id: string }) {
         <li key={v.id} className="relative flex gap-4 pb-5 last:pb-0">
           {i < rows.length - 1 && <span className="absolute top-4 bottom-0 left-[4.5px] w-px bg-line" />}
           <span className={cx('mt-1.5 size-2.5 shrink-0 rounded-full', v.to_status && isFailed(v.to_status) ? 'bg-bad' : v.to_status === 'ready' ? 'bg-ok' : 'bg-quiet/50')} />
-          <div className="min-w-0 flex-1"><p className="font-medium">{v.to_status ? statusName(v.to_status) : { created: 'Created', restart: 'Restarted', ttl: 'Time changed', ignored: 'Older commit ignored', expiring: 'Ends soon', cloned: 'Created', cancel_failed: 'Could not cancel', source_gone: 'Source removed' }[v.kind] ?? v.kind}</p>{v.message && <p className="break-words text-quiet">{v.message}</p>}</div>
+          <div className="min-w-0 flex-1"><p className="font-medium">{v.to_status ? statusName(v.to_status) : { created: 'Created', restart: 'Restarted', ttl: 'Time changed', ignored: 'Older commit ignored', expiring: 'Ends soon', cloned: 'Created', cancel_failed: 'Could not cancel', job_done: 'Job finished', job_failed: 'Job failed', source_gone: 'Source removed' }[v.kind] ?? v.kind}</p>{v.message && <p className="break-words text-quiet">{v.message}</p>}</div>
           <span className="text-quiet"><Ago t={v.created_at} /></span>
         </li>
       ))}</ol>
@@ -167,6 +172,7 @@ export function EnvironmentPage() {
         {['ready', 'health_check_failed', 'deploy_failed', 'cancelled'].includes(e.status) && e.spec && may('stop') && <Act icon={Square} request={['POST', `/environments/${id}/stop`]} success="Stopping">Stop</Act>}
         {['ready', 'health_check_failed'].includes(e.status) && !deletedNow && may('restart') && <Act icon={RefreshCw} request={['POST', `/environments/${id}/restart`]} success="Restarting">Restart</Act>}
         {deploying && may('deploy') && <Sheet title="End this deployment?" trigger={<Button icon={X}>End deployment</Button>}><Cancel id={current.id} migrates={!!e.spec?.services.some((s) => s.type === 'job' && s.exclusive)} /></Sheet>}
+        {running && !deploying && may('deploy') && current && ['failed', 'cancelled'].includes(current.status) && <Act icon={RotateCcw} title={e.spec ? 'Goes on without the jobs that succeeded' : undefined} request={['POST', `/environments/${id}/retry`]} success="Trying again">Retry</Act>}
         {running && !deploying && may('deploy') && <Act icon={DeployIcon} request={['POST', `/environments/${id}/deploy`, {}]} success={e.status === 'created' ? 'Deploying' : 'Deploying again'}>{e.status === 'created' ? 'Deploy' : 'Redeploy'}</Act>}
         {!['deleting', 'deleted'].includes(e.status) && !deletedNow && may('delete') && <Confirm look="danger" icon={Trash2} aria-label="Delete" request={['DELETE', `/environments/${id}`]} success={`Deleting ${e.name}`} title={`Delete ${e.name}?`} text="Its address stops working and everything running in it is removed. This cannot be undone." action="Delete environment" onDone={() => setDeleted(true)} />}
         {(e.status === 'ready' || kept) && e.preview_url && <a href={e.preview_url} target="_blank" rel="noreferrer" className={buttonClass('main')}><ExternalLink size={16} />Open preview</a>}
@@ -186,11 +192,11 @@ export function EnvironmentPage() {
         </dl>
       </section>
       <Tabs tabs={[
-        e.spec && ['Services', <Services env={{ ...e, spec: e.spec }} latest={deployments.data?.[0]} running={running} />],
+        e.spec && ['Services', <Services env={{ ...e, spec: e.spec }} latest={deployments.data?.[0]} running={running} runnable={may('deploy') && !deploying && ['ready', 'health_check_failed'].includes(e.status)} />],
         ['Deployments', <Deployments id={e.id} logs={may('logs.read')} steps={!!e.spec} />],
         may('logs.read') && running && ['Logs', <Logs id={e.id} services={e.spec?.services.map((s) => s.name)} />],
         may('events.read') && ['History', <Events id={e.id} />],
-        may('update') && ['Variables', <Variables path={`/environments/${e.id}/variables`} note={e.spec ? "Used where the blueprint takes a secret from 'application', in place of the application's variable of the same name. Redeploy to apply." : "Used only here, in place of the application's variable of the same name. Redeploy to apply."} />],
+        may('update') && ['Variables', <Variables path={`/environments/${e.id}/variables`} note={e.spec ? "Used where the blueprint takes a secret from Veyra, in place of a shared one of the same name. Redeploy to apply." : "Used only here, in place of the application's variable of the same name. Redeploy to apply."} />],
         running && ['Resources', <Resources id={e.id} />],
       ]} />
     </Page>

@@ -363,11 +363,11 @@ struct VariableRow {
 }
 
 #[derive(Serialize, ToSchema)]
-struct Variable {
-    key: String,
+pub struct Variable {
+    pub key: String,
     /// Absent for secrets, which can be replaced but not read.
-    value: Option<String>,
-    secret: bool,
+    pub value: Option<String>,
+    pub secret: bool,
 }
 
 async fn variables(app: &App, application: Uuid, environment: Option<Uuid>) -> Result<Json<Vec<Variable>>> {
@@ -387,10 +387,10 @@ async fn variables(app: &App, application: Uuid, environment: Option<Uuid>) -> R
 }
 
 #[derive(Deserialize, ToSchema)]
-struct VariableValue {
-    value: String,
+pub struct VariableValue {
+    pub value: String,
     #[serde(default)]
-    secret: bool,
+    pub secret: bool,
 }
 
 async fn set(app: &App, caller: &Caller, t: &Target, key: &str, b: &VariableValue) -> Result<StatusCode> {

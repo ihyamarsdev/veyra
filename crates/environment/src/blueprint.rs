@@ -399,7 +399,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn hostnames(&self, env: Uuid) -> Result<BTreeMap<String, String>> {
+    pub(crate) async fn hostnames(&self, env: Uuid) -> Result<BTreeMap<String, String>> {
         let rows: Vec<(String, String)> = sqlx::query_as("select service, hostname from domains where environment_id = $1").bind(env).fetch_all(&self.db).await?;
         Ok(rows.into_iter().collect())
     }

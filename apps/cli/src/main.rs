@@ -54,6 +54,9 @@ enum Command {
     /// Services of an environment made from a blueprint
     #[command(subcommand)]
     Service(Service),
+    /// Jobs of an environment made from a blueprint, such as migrations
+    #[command(subcommand)]
+    Job(Job),
 }
 
 #[derive(Subcommand)]
@@ -227,6 +230,15 @@ enum Environment {
         #[command(flatten)]
         waiting: Waiting,
     },
+    /// Go on after a failed or cancelled deployment, without the jobs that had succeeded
+    Retry {
+        #[command(flatten)]
+        which: Which,
+        #[command(flatten)]
+        changes: Changes,
+        #[command(flatten)]
+        waiting: Waiting,
+    },
     /// Give up the deployment in progress. What ran before keeps running
     Cancel {
         #[command(flatten)]
@@ -257,6 +269,18 @@ enum Environment {
         /// From now
         #[arg(long)]
         ttl: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Job {
+    /// Run one again while everything else goes on
+    Run {
+        job: String,
+        #[command(flatten)]
+        which: Which,
+        #[command(flatten)]
+        waiting: Waiting,
     },
 }
 
@@ -682,6 +706,13 @@ async fn environment(t: &mut Tool, c: Environment) -> Result<()> {
             let e = t.api.post("/ci/environments/start", body).await?;
             t.finish(e, "ready", &waiting).await?;
         }
+        Environment::Retry { which, changes: c, waiting } => {
+            let (images, variables) = changes(&c)?;
+            let mut body = t.selector(&which)?;
+            (body["images"], body["variables"], body["retry"]) = (images, variables, true.into());
+            let e = t.api.post("/ci/environments/redeploy", body).await?;
+            t.finish(e, "ready", &waiting).await?;
+        }
         Environment::Cancel { which, force } => {
             let mut body = t.selector(&which)?;
             body["force"] = force.into();
@@ -723,6 +754,40 @@ async fn environment(t: &mut Tool, c: Environment) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn job(t: &mut Tool, c: Job) -> Result<()> {
+    let Job::Run { job, which, waiting } = c;
+    let mut body = t.selector(&which)?;
+    body["job"] = job.as_str().into();
+    let e = t.status(&t.selector(&which)?).await?;
+    let path = format!("/environments/{}/jobs", id(&e));
+    let last = |all: Value| all.as_array().into_iter().flatten().find(|r| r["job"] == job).cloned().unwrap_or_default();
+    let before = last(t.api.get(&path).await?)["started_at"].clone();
+    t.api.post("/ci/environments/run-job", body).await?;
+    if !waiting.wait {
+        t.show(&json!({"job": job, "status": "running"}), || format!("{job} is on its way"));
+        return Ok(());
+    }
+    let started = Instant::now();
+    loop {
+        let run = last(t.api.get(&path).await?);
+        let text = |k: &str| run[k].as_str().unwrap_or_default();
+        if run["started_at"] != before {
+            match text("status") {
+                "succeeded" => {
+                    t.show(&run, || format!("{job} succeeded"));
+                    return Ok(());
+                }
+                "failed" => return fail(Kind::Failed, format!("{job}: {}", text("message"))),
+                _ => {}
+            }
+        }
+        if started.elapsed() > waiting.timeout {
+            return fail(Kind::TimedOut, format!("{job} still runs after {} seconds; it goes on without this command", waiting.timeout.as_secs()));
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
 }
 
 async fn service(t: &mut Tool, c: Service) -> Result<()> {
@@ -791,6 +856,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Blueprint(c) => blueprint(&mut t, c).await,
         Command::Environment(c) => environment(&mut t, c).await,
         Command::Service(c) => service(&mut t, c).await,
+        Command::Job(c) => job(&mut t, c).await,
     }
 }
 

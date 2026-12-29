@@ -1244,6 +1244,41 @@ async fn cloning_a_blueprint() {
     assert_eq!(viewer.status(Method::POST, &connections, json!({"name": "v", "token": "dp.st.preview"})).await, 403);
 }
 
+/// The narrower scope wins, and only those who manage a scope see or change it.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_variables() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let e = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "a", "ttl": "5h"})).await);
+    let paths = [format!("/organizations/{}", s.org), format!("/projects/{}", s.project), format!("/applications/{}", s.app), format!("/environments/{e}")];
+    for (i, path) in paths.iter().enumerate() {
+        for key in ["A", "B", "C", "D"].iter().skip(i) {
+            assert_eq!(s.owner.status(Method::PUT, &format!("{path}/variables/{key}"), json!({"value": format!("{i}"), "secret": i == 1})).await, 204);
+        }
+    }
+    let values = async || {
+        let action = p.engine.assemble(e.parse().unwrap(), json!({"kind": "deploy", "slot": {"namespace": "n", "uid": "u"}, "application_id": s.app, "source": {"kind": "manual", "ref": "x"}, "expires_at": Utc::now(),
+            "workload": {"image": "i", "port": 1, "replicas": 1, "health_path": null, "run_as_user": null, "command": [], "requests": {"cpu": "1", "memory": "1"}, "limits": {"cpu": "1", "memory": "1"}}})).await.unwrap();
+        let v = serde_json::to_value(action).unwrap();
+        (v["workload"]["variables"].clone(), v["workload"]["secrets"].clone())
+    };
+    assert_eq!(values().await, (json!({"A": "0", "C": "2", "D": "3"}), json!({"B": "1"})));
+    assert_eq!(s.owner.get(&format!("{}/variables", paths[1])).await[0], json!({"key": "B", "value": null, "secret": true}));
+    assert_eq!(s.owner.status(Method::DELETE, &format!("{}/variables/B", paths[1]), Value::Null).await, 204);
+    assert_eq!(values().await.0["B"], "0");
+    assert_eq!(s.owner.status(Method::PUT, &format!("{}/variables/1BAD", paths[0]), json!({"value": "x"})).await, 422);
+
+    // Another project of the organization has the organization's only.
+    let other = id(&s.owner.post("/projects", json!({"organization_id": s.org, "slug": "other", "name": "Other"})).await);
+    assert_eq!(s.owner.get(&format!("/projects/{other}/variables")).await, json!([]));
+    let (developer, _) = s.member(&p, "dev@acme.test", "Developer", ("project", &s.project)).await;
+    assert_eq!(developer.status(Method::GET, &format!("{}/variables", paths[1]), Value::Null).await, 403);
+    assert_eq!(developer.status(Method::PUT, &format!("{}/variables/A", paths[0]), json!({"value": "x"})).await, 404);
+    // An application alone has no jobs, and nothing has failed yet.
+    assert_eq!(s.owner.status(Method::POST, &format!("/environments/{e}/jobs/migrate/run"), Value::Null).await, 404);
+    assert_eq!(s.owner.status(Method::POST, &format!("/environments/{e}/retry"), Value::Null).await, 409);
+}
+
 /// Another worker follows what the agent already has. Asking again would run a migration twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_worker_is_taken_over() {
@@ -1524,7 +1559,7 @@ async fn pull_request_from_label_to_cleanup(p: &Platform, owner: &Client, projec
     // Stopped and started again, the data is still there.
     let own = pull_request(7, "feature/pay", "105");
     for (what, status) in [("redeploy", "ready"), ("stop", "stopped"), ("start", "ready")] {
-        let args: Vec<&str> = match what { "redeploy" => vec!["environment", "deploy", "--redeploy", "--image", "web=v1"], w => vec!["environment", w] };
+        let args: Vec<&str> = match what { "redeploy" => vec!["environment", "deploy", "--redeploy", "--image", "web=v1", "--var", "migrate:PAUSE=0"], w => vec!["environment", w] };
         let (code, out, log) = veyra(p, own.clone(), &[&args[..], &["--pr", "7", "--wait", "--output", "json"]].concat()).await;
         assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap_or_default()["status"].as_str()), (0, Some(status)), "{what}: {log}");
         if what == "stop" { assert_eq!(kubectl(&format!("-n {namespace} get pods -l app -o name --field-selector=status.phase=Running")).1.trim(), ""); }
@@ -1532,6 +1567,28 @@ async fn pull_request_from_label_to_cleanup(p: &Platform, owner: &Client, projec
     assert_eq!(notes(), "6", "starting runs no migration");
     let (code, out, _) = veyra(p, own.clone(), &["service", "list", "--pr", "7"]).await;
     assert!(code == 0 && out.contains("db") && out.contains("ready"), "{out}");
+
+    // One job on its own, while the preview stays up.
+    let run = async |job: &str| veyra(p, own.clone(), &["job", "run", job, "--pr", "7", "--wait"]).await;
+    let (code, out, log) = run("migrate").await;
+    assert_eq!((code, out.as_str(), notes().as_str()), (0, "migrate succeeded", "7"), "{log}");
+    assert_eq!(run("web").await.0, 4, "not a job");
+    // What failed is tried again, and what had succeeded is not.
+    assert_eq!(veyra(p, own.clone(), &["environment", "retry", "--pr", "7"]).await.0, 5, "nothing failed");
+    let (code, _, log) = veyra(p, own.clone(), &["environment", "deploy", "--redeploy", "--pr", "7", "--var", "check:FAIL=yes", "--wait"]).await;
+    assert!(code == 6 && log.contains("check: it ended with an error"), "{code} {log}");
+    assert_eq!(notes(), "8");
+    let (code, _, log) = veyra(p, own.clone(), &["environment", "retry", "--pr", "7", "--var", "check:FAIL=no", "--wait"]).await;
+    assert_eq!((code, notes().as_str()), (0, "8"), "{log}");
+    let d = owner.get(&format!("/environments/{e}/deployments")).await[0].clone();
+    let steps = owner.get(&format!("/deployments/{}/steps", id(&d))).await;
+    assert!(step(&steps, "migrate")["message"].as_str().unwrap().starts_with("Not run again") && step(&steps, "check")["message"] == "", "{steps:#}");
+    // A job that fails on its own says why, and leaves the environment as it is.
+    assert_eq!(veyra(p, own.clone(), &["environment", "deploy", "--redeploy", "--pr", "7", "--var", "bye:NAME=x", "--wait"]).await.0, 0);
+    sqlx::query("update environments set spec = replace(spec::text, '\"value\": \"no\"', '\"value\": \"yes\"')::jsonb where id = $1::uuid").bind(&e).execute(&p.db).await.unwrap();
+    let (code, _, log) = run("check").await;
+    assert!(code == 6 && log.contains("checking"), "{code} {log}");
+    assert_eq!(owner.get(&format!("/environments/{e}")).await["status"], "ready");
 
     // Unlabelled or closed: gone, and asking again is fine.
     let (code, out, log) = veyra(p, own.clone(), &delete).await;
@@ -1754,6 +1811,8 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
         "services": [
             {"name": "db", "type": "database", "engine": "postgresql", "version": "17", "storage": {"size": "128Mi"}},
             job("migrate", "before_deploy"), job("bye", "before_delete"),
+            {"name": "check", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "hooks": ["after_deploy"], "timeout": "1m",
+             "command": ["sh", "-ec", "echo checking; test \"$FAIL\" != yes"], "variables": [{"key": "FAIL", "value": "no"}]},
             {"name": "web", "type": "container", "image": {"repository": "storefront", "tag": "none"}, "port": 8080, "exposure": "public", "depends_on": ["migrate"],
              "health": {"readiness": {"type": "http", "path": "/"}},
              "variables": [url, {"key": "PUBLIC", "alias": "environment.public_url"}, {"key": "SALT", "generated": 24}, {"key": "MODE", "value": "blueprint"},

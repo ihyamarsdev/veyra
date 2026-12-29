@@ -65,7 +65,14 @@ pub enum Action {
         expires_at: DateTime<Utc>,
     },
     /// Brings an environment of several services to what the plan says (PRD 2.3, 15.9).
-    Apply { slot: Slot, plan: Plan, expires_at: DateTime<Utc> },
+    Apply {
+        slot: Slot,
+        plan: Plan,
+        expires_at: DateTime<Utc>,
+        /// Jobs not to run again, as `(stage, service)`. Older agents do not know this, and run them.
+        #[serde(default)]
+        done: Vec<(String, String)>,
+    },
     /// Like `Apply`, after a `Stop`: runs the jobs for `before_start` instead of `before_deploy`.
     Start { slot: Slot, plan: Plan, expires_at: DateTime<Utc> },
     /// Removes the pods and keeps the data.

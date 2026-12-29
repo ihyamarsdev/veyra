@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 /// What pipelines call.
 pub fn operations() -> OpenApiRouter<App> {
-    OpenApiRouter::new().routes(routes!(deploy)).routes(routes!(cleanup)).routes(routes!(status)).routes(routes!(extend)).routes(routes!(redeploy)).routes(routes!(stop)).routes(routes!(start)).routes(routes!(cancel))
+    OpenApiRouter::new().routes(routes!(deploy)).routes(routes!(cleanup)).routes(routes!(status)).routes(routes!(extend)).routes(routes!(redeploy)).routes(routes!(stop)).routes(routes!(start)).routes(routes!(cancel)).routes(routes!(run_job))
 }
 
 /// How administrators decide what pipelines may do.
@@ -324,6 +324,9 @@ struct RedeployBody {
     images: BTreeMap<String, ImageChoice>,
     #[serde(default)]
     variables: Vec<VariableChoice>,
+    /// After a failure or a cancel: without the jobs that had already succeeded.
+    #[serde(default)]
+    retry: bool,
 }
 
 /// Runs the commit it already has again, with other images or variables if any are given.
@@ -332,7 +335,11 @@ async fn redeploy(State(app): State<App>, caller: Caller, Json(b): Json<Redeploy
     let env = mine(&app, &caller, &b.selector, rbac::ENV_DEPLOY).await?;
     super::check_use(&app, &caller, env.application_id, &environment_target(&env)).await?;
     let overrides = Overrides { images: b.images, variables: b.variables, domain: None };
-    app.engine.redeploy_with(env.id, None, overrides, if pipeline(&caller).is_some() { "ci" } else { "cli" }, &caller.name, caller.request_id).await?;
+    if b.retry {
+        app.engine.retry(env.id, overrides, &caller.name, caller.request_id).await?;
+    } else {
+        app.engine.redeploy_with(env.id, None, overrides, if pipeline(&caller).is_some() { "ci" } else { "cli" }, &caller.name, caller.request_id).await?;
+    }
     Ok((StatusCode::ACCEPTED, again(&app, env.id).await?))
 }
 
@@ -348,6 +355,22 @@ async fn stop(State(app): State<App>, caller: Caller, Json(s): Json<Selector>) -
 async fn start(State(app): State<App>, caller: Caller, Json(s): Json<Selector>) -> Result<(StatusCode, Json<CiEnvironment>)> {
     let env = mine(&app, &caller, &s, rbac::ENV_START).await?;
     app.engine.start(env.id, &caller.name, caller.request_id).await?;
+    Ok((StatusCode::ACCEPTED, again(&app, env.id).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct RunJobBody {
+    #[serde(flatten)]
+    selector: Selector,
+    job: String,
+}
+
+/// Runs one job again, while everything else goes on. `/environments/{id}/jobs` tells how it went.
+#[utoipa::path(post, path = "/ci/environments/run-job", responses((status = 202, body = CiEnvironment)))]
+async fn run_job(State(app): State<App>, caller: Caller, Json(b): Json<RunJobBody>) -> Result<(StatusCode, Json<CiEnvironment>)> {
+    let env = mine(&app, &caller, &b.selector, rbac::ENV_DEPLOY).await?;
+    super::check_use(&app, &caller, env.application_id, &environment_target(&env)).await?;
+    app.engine.run_job(env.id, &b.job, &caller.name, caller.request_id).await?;
     Ok((StatusCode::ACCEPTED, again(&app, env.id).await?))
 }
 

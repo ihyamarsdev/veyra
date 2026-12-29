@@ -622,6 +622,44 @@ impl Engine {
         Ok(d)
     }
 
+    /// Goes on after a deployment that failed or was given up. Jobs it had finished are not run again,
+    /// unless their image or definition is another one now.
+    pub async fn retry(&self, id: Uuid, overrides: Overrides, actor: &str, correlation: Uuid) -> Result<Deployment> {
+        let last: Option<(String, String)> = sqlx::query_as("select status, trigger from deployments where environment_id = $1 order by number desc limit 1")
+            .bind(id).fetch_optional(&self.db).await.context("loading deployment")?;
+        match last {
+            // A start runs other jobs than a deployment does.
+            Some((status, trigger)) if status == "failed" || status == "cancelled" => {
+                self.redeploy_with(id, None, overrides, if trigger == "start" { "start" } else { "retry" }, actor, correlation).await
+            }
+            _ => Err(Error::conflict("the last deployment did not fail, so there is nothing to retry")),
+        }
+    }
+
+    /// Runs one job of a working environment once more, whatever its hooks. Nothing else changes.
+    pub async fn run_job(&self, id: Uuid, job: &str, actor: &str, correlation: Uuid) -> Result<()> {
+        let mut tx = self.db.begin().await.context("begin")?;
+        let env = self.active(&mut tx, id).await?;
+        self.accepting(&mut tx, env.cluster_id).await?;
+        if !env.spec.as_ref().is_some_and(|s| matches!(s.service(job), Some(eph_core::spec::Service::Job(_)))) {
+            return Err(Error::NotFound("job"));
+        }
+        if !["ready", "health_check_failed"].contains(&env.status.as_str()) {
+            return Err(Error::conflict(format!("the environment is {}, and jobs need it running", env.status)));
+        }
+        if self.job_underway(&mut tx, id).await.context("looking for jobs")? {
+            return Err(Error::conflict("another job is still running"));
+        }
+        audit(&mut tx, env.organization_id, actor, "environment.job.run", ("environment", id), json!({"name": job})).await.context("audit")?;
+        eph_queue::enqueue(&mut tx, "run_job", &id.to_string(), json!({"job": job, "actor": actor}), correlation, telemetry::inject()).await.context("enqueue")?;
+        Ok(tx.commit().await.context("commit")?)
+    }
+
+    /// Asked for or running.
+    pub(crate) async fn job_underway(&self, db: &mut PgConnection, env: Uuid) -> sqlx::Result<bool> {
+        sqlx::query_scalar("select exists (select 1 from jobs where kind = 'run_job' and key = $1::text and status in ('queued', 'running'))").bind(env.to_string()).fetch_one(db).await
+    }
+
     /// Removes the pods and keeps the data, the address and the namespace. Its time runs on.
     pub async fn stop(&self, id: Uuid, actor: &str, correlation: Uuid) -> Result<()> {
         let mut tx = self.db.begin().await.context("begin")?;
@@ -774,6 +812,25 @@ impl Engine {
         .context("finding environment")?)
     }
 
+    /// For every application of an organization, or of one project in it.
+    pub async fn share_variable(&self, db: &mut PgConnection, organization: Uuid, project: Option<Uuid>, key: &str, value: &str, secret: bool) -> Result<()> {
+        check_variable(key, value)?;
+        sqlx::query(
+            "insert into shared_variables (organization_id, project_id, key, value_encrypted, secret) values ($1, $2, $3, $4, $5)
+             on conflict (organization_id, project_id, key)
+             do update set value_encrypted = excluded.value_encrypted, secret = excluded.secret",
+        )
+        .bind(organization)
+        .bind(project)
+        .bind(key)
+        .bind(self.cipher.seal(&shared_context(organization, project, key), value)?)
+        .bind(secret)
+        .execute(db)
+        .await
+        .context("saving variable")?;
+        Ok(())
+    }
+
     pub async fn set_variable(
         &self,
         db: &mut PgConnection,
@@ -783,13 +840,7 @@ impl Engine {
         value: &str,
         secret: bool,
     ) -> Result<()> {
-        let valid = key.len() <= 128
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            && !key.starts_with(|c: char| c.is_ascii_digit())
-            && !key.is_empty();
-        if !valid || value.len() > 32 * 1024 {
-            return Err(Error::invalid(format!("invalid variable '{key}'")));
-        }
+        check_variable(key, value)?;
         let sealed = self.cipher.seal(&variable_context(application, environment, key), value)?;
         sqlx::query(
             "insert into variables (application_id, environment_id, key, value_encrypted, secret) values ($1, $2, $3, $4, $5)
@@ -806,6 +857,21 @@ impl Engine {
         .context("saving variable")?;
         Ok(())
     }
+}
+
+pub fn shared_context(organization: Uuid, project: Option<Uuid>, key: &str) -> String {
+    format!("shared-variable:{organization}:{}:{key}", project.unwrap_or_default())
+}
+
+fn check_variable(key: &str, value: &str) -> Result<()> {
+    let valid = key.len() <= 128
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !key.starts_with(|c: char| c.is_ascii_digit())
+        && !key.is_empty();
+    if !valid || value.len() > 32 * 1024 {
+        return Err(Error::invalid(format!("invalid variable '{key}'")));
+    }
+    Ok(())
 }
 
 pub fn variable_context(application: Uuid, environment: Option<Uuid>, key: &str) -> String {

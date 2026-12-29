@@ -1,14 +1,14 @@
 //! Job handlers. Each one can be repeated from any point after a crash.
-use crate::{DeployRequest, Engine, Scope, Trigger, agents::workload, blocked, is_online, status::event, transition, variable_context};
+use crate::{DeployRequest, Engine, Scope, Trigger, agents::workload, blocked, is_online, shared_context, status::event, transition, variable_context};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use eph_agent_protocol::{Action, Outcome, Slot, Source};
+use eph_agent_protocol::{Action, Outcome, Plan, Slot, Source, Step, StepStatus};
 use eph_core::{
     Error,
     crypto::sha256_hex,
     git::{Change, GitEvent},
     policy::Policy,
-    spec::Spec,
+    spec::{Service, Spec},
 };
 use eph_database::{Build, Cluster, Deployment, Environment, fetch};
 use eph_kubernetes::{
@@ -20,7 +20,7 @@ use eph_kubernetes::{
 use eph_queue::Job;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, types::Json};
 use std::{
     collections::BTreeMap,
     ops::ControlFlow,
@@ -83,6 +83,7 @@ impl Engine {
             "restart" => self.run_restart(&job).await,
             "stop" => self.run_stop(&job).await,
             "cancel" => self.run_cancel(&job).await,
+            "run_job" => self.run_one_job(&job).await,
             "notify" => self.run_notify(&job).await,
             "webhook" => self.run_webhook(&job).await,
             "reconcile" => self.run_reconcile(&job).await,
@@ -305,9 +306,29 @@ impl Engine {
         let expires_at = self.expiry(w).await?;
         let action = match w.deployment.trigger.as_str() {
             "start" => Action::Start { slot, plan, expires_at },
-            _ => Action::Apply { slot, plan, expires_at },
+            "retry" => Action::Apply { done: self.done_before(w, &plan).await.stage(FAILED)?, slot, plan, expires_at },
+            _ => Action::Apply { slot, plan, expires_at, done: Vec::new() },
         };
         self.carried_out(w, &action, 1800).await
+    }
+
+    /// Jobs that ended well in the deployment before this one, and would do the same now.
+    async fn done_before(&self, w: &Work, plan: &Plan) -> Result<Vec<(String, String)>> {
+        let last: Option<(Json<Vec<Step>>, Json<Plan>)> = sqlx::query_as(
+            "select o.progress, o.payload -> 'plan' from agent_operations o
+             join deployments d on d.environment_id = o.environment_id and d.id::text = o.payload ->> 'deployment'
+             where o.environment_id = $1 and o.action = 'apply' and o.progress is not null and d.number = $2 - 1 order by o.generation desc limit 1",
+        )
+        .bind(w.env.id)
+        .bind(w.deployment.number)
+        .fetch_optional(&self.db)
+        .await?;
+        let Some((steps, old)) = last else { return Ok(Vec::new()) };
+        let same = |s: &Step| {
+            let (then, now) = (old.spec.service(&s.service), plan.spec.service(&s.service));
+            matches!(now, Some(Service::Job(_))) && then == now && old.images.get(&s.service) == plan.images.get(&s.service)
+        };
+        Ok(steps.0.into_iter().filter(|s| s.status == StepStatus::Succeeded && same(s)).map(|s| (s.stage, s.service)).collect())
     }
 
     /// Hands a deployment to the agent and waits for its end.
@@ -348,6 +369,14 @@ impl Engine {
     }
 
     pub(crate) async fn variables(&self, application: Uuid, environment: Uuid) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+        let shared: Vec<(Uuid, Option<Uuid>, String, String, bool)> = sqlx::query_as(
+            "select v.organization_id, v.project_id, v.key, v.value_encrypted, v.secret from shared_variables v
+             join applications a on a.organization_id = v.organization_id and (v.project_id is null or v.project_id = a.project_id)
+             where a.id = $1 order by v.project_id nulls first",
+        )
+        .bind(application)
+        .fetch_all(&self.db)
+        .await?;
         let rows: Vec<(Option<Uuid>, String, String, bool)> = sqlx::query_as(
             "select environment_id, key, value_encrypted, secret from variables
              where application_id = $1 and (environment_id is null or environment_id = $2)
@@ -358,9 +387,11 @@ impl Engine {
         .fetch_all(&self.db)
         .await?;
         let (mut plain, mut secret) = (BTreeMap::new(), BTreeMap::new());
-        for (env, key, sealed, is_secret) in rows {
-            let value = self.cipher.open(&variable_context(application, env, &key), &sealed)?;
-            // An environment's value replaces the application's, also when only one is secret.
+        let shared = shared.into_iter().map(|(organization, project, key, sealed, secret)| (shared_context(organization, project, &key), key, sealed, secret));
+        let own = rows.into_iter().map(|(env, key, sealed, secret)| (variable_context(application, env, &key), key, sealed, secret));
+        for (context, key, sealed, is_secret) in shared.chain(own) {
+            let value = self.cipher.open(&context, &sealed)?;
+            // The narrower one wins, also when only one is secret: organization, project, application, environment.
             plain.remove(&key);
             secret.remove(&key);
             if is_secret { &mut secret } else { &mut plain }.insert(key, value);
@@ -612,6 +643,40 @@ impl Engine {
         }
     }
 
+    async fn run_one_job(&self, job: &Job) -> Result<()> {
+        let (env, cluster) = self.environment(job.key.parse()?).await?;
+        let (name, actor) = (job.payload["job"].as_str().unwrap_or_default(), job.payload["actor"].as_str().unwrap_or_default());
+        let running = |e: &Environment| e.status == "ready" || e.status == "health_check_failed";
+        let (true, Some(spec), Some(images)) = (running(&env), &env.spec, &env.images) else { return Ok(()) };
+        let Some(Service::Job(j)) = spec.service(name) else { return Ok(()) };
+        let Some(slot) = self.leased(&mut *self.db.acquire().await?, env.id).await? else { return Ok(()) };
+        let op = match self.underway(env.id, &["run_job"], Some(job.correlation_id)).await? {
+            Some(op) => op,
+            None if !is_online(&cluster) && job.is_last_attempt() => {
+                return self.note(env.id, "job_failed", &format!("{name}: the cluster's agent is not connected"), job.correlation_id).await;
+            }
+            None if !is_online(&cluster) => bail!("the cluster's agent is not connected"),
+            None => {
+                let plan = Plan { spec: spec.0.clone(), images: images.0.clone(), hostnames: self.hostnames(env.id).await?, values: BTreeMap::new() };
+                let action = Action::RunJob { slot, plan, job: name.into() };
+                self.submit(cluster.id, env.id, &action, json!({"deployment": job.correlation_id}), i64::from(j.timeout.0) + 180, job.correlation_id).await?
+            }
+        };
+        let (kind, message) = loop {
+            match self.answer(op).await? {
+                ControlFlow::Break(Some(Outcome::Done { .. })) => break ("job_done", format!("{name}, run by {}", actor.trim_start_matches("user:"))),
+                ControlFlow::Break(Some(Outcome::Failed { reason } | Outcome::Rejected { reason } | Outcome::Retry { reason })) => {
+                    break ("job_failed", format!("{name}: {}", reason.lines().next().unwrap_or_default()));
+                }
+                ControlFlow::Break(None) => break ("job_failed", format!("{name}: nobody knows how it ended, see its log")),
+                // A deployment or the end of the environment waits for this one, and settles with the agent itself.
+                ControlFlow::Continue(()) if !running(&self.environment(env.id).await?.0) => return Ok(()),
+                ControlFlow::Continue(()) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        };
+        self.note(env.id, kind, &message, job.correlation_id).await
+    }
+
     async fn run_stop(&self, job: &Job) -> Result<()> {
         let (env, cluster) = self.environment(job.key.parse()?).await?;
         if env.status != "stopping" {
@@ -683,7 +748,7 @@ impl Engine {
             }
         }
         // A workflow that deploys writes its own comment, and two would only confuse.
-        let trigger: Option<String> = sqlx::query_scalar("select trigger from deployments where environment_id = $1 order by number desc limit 1").bind(id).fetch_optional(&self.db).await?;
+        let trigger: Option<String> = sqlx::query_scalar("select trigger from deployments where environment_id = $1 and trigger <> 'retry' order by number desc limit 1").bind(id).fetch_optional(&self.db).await?;
         if let Some(number) = env.pull_request_number.filter(|_| trigger.as_deref() != Some("ci")) {
             let preview = if env.status == "ready" { url } else { "-".into() };
             let body = format!(

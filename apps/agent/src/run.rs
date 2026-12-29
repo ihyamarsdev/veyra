@@ -1,7 +1,7 @@
 //! Carries out plans: services in order, jobs once, and the way back to an empty namespace.
 use crate::{
     cluster::{Cluster, routes},
-    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, POSTGRES_PORT, Task, Work, database, job_name, jobs, storage_class, tasks},
+    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, POSTGRES_PORT, SERVICE_LABEL, Task, Work, database, job_name, jobs, storage_class, tasks},
 };
 use chrono::Utc;
 use eph_agent_protocol::{Plan, Step, StepStatus};
@@ -120,6 +120,11 @@ fn result(j: &KubeJob) -> Option<Result<(), String>> {
     })
 }
 
+/// Whether it is a finished run of that service.
+pub fn ended(j: &KubeJob, service: &str) -> bool {
+    result(j).is_some() && j.labels().get(SERVICE_LABEL).is_some_and(|s| s == service)
+}
+
 /// One plan in one namespace.
 pub struct Run<'a> {
     pub cluster: &'a Cluster,
@@ -134,12 +139,20 @@ impl Run<'_> {
     }
 
     /// Deploys or starts everything. An error tells which service failed and why.
-    pub async fn all(&self, hook: Hook, note: Note<'_>) -> Result<(), String> {
+    /// Jobs in `done`, by stage and name, count as succeeded.
+    pub async fn all(&self, hook: Hook, done: &[(String, String)], note: Note<'_>) -> Result<(), String> {
         self.keeps_data().await?;
         self.values().await?;
         self.cluster.drop_jobs(self.namespace, self.objects.environment, |j| result(j).is_some() && !self.is_mine(j)).await?;
         let stages = tasks(&self.plan().spec, hook);
-        execute(&stages, |t| Box::pin(self.task(t)), note).await
+        let skip = |t: &Task| matches!(t.work, Work::Job(..)) && done.iter().any(|(stage, service)| stage == t.stage && service == t.service);
+        let told = |mut steps: Vec<Step>| {
+            for s in steps.iter_mut().filter(|s| s.status == StepStatus::Succeeded && done.iter().any(|(stage, service)| *stage == s.stage && *service == s.service)) {
+                s.message = "Not run again, as it succeeded in the deployment before.".into();
+            }
+            note(steps)
+        };
+        execute(&stages, |t| if skip(t) { Box::pin(async { Ok(()) }) } else { Box::pin(self.task(t)) }, &told).await
     }
 
     async fn task(&self, t: &Task<'_>) -> Result<(), String> {

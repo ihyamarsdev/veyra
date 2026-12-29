@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
+use chrono::{DateTime, Utc};
 use eph_core::{
     Error,
     policy::{Policy, Resources, Ttl},
@@ -15,6 +16,7 @@ use eph_kubernetes::kube::Client;
 use eph_rbac::{self as rbac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::FromRow;
 use std::collections::BTreeMap;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -38,6 +40,9 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(services))
         .routes(routes!(steps))
         .routes(routes!(cancel))
+        .routes(routes!(retry))
+        .routes(routes!(run_job))
+        .routes(routes!(jobs))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -315,6 +320,52 @@ async fn steps(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> 
         }
     }
     Ok(Json(steps))
+}
+
+/// Goes on after a deployment that failed or was given up, without the jobs it had finished.
+#[utoipa::path(post, path = "/environments/{id}/retry", responses((status = 202, body = Deployment)))]
+async fn retry(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<(StatusCode, Json<Deployment>)> {
+    let e = load(&app, &caller, id, rbac::ENV_DEPLOY).await?;
+    caller.user_id()?;
+    super::check_use(&app, &caller, e.application_id, &environment_target(&e)).await?;
+    Ok((StatusCode::ACCEPTED, Json(app.engine.retry(id, Default::default(), &caller.name, caller.request_id).await?)))
+}
+
+/// Runs one job of the environment again, while everything else goes on.
+#[utoipa::path(post, path = "/environments/{id}/jobs/{job}/run", responses((status = 202)))]
+async fn run_job(State(app): State<App>, caller: Caller, Path((id, job)): Path<(Uuid, String)>) -> Result<StatusCode> {
+    let e = load(&app, &caller, id, rbac::ENV_DEPLOY).await?;
+    caller.user_id()?;
+    super::check_use(&app, &caller, e.application_id, &environment_target(&e)).await?;
+    app.engine.run_job(id, &job, &caller.name, caller.request_id).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
+struct JobRun {
+    job: String,
+    /// `running`, `succeeded` or `failed`.
+    status: String,
+    /// Why it failed, with the end of its log.
+    message: String,
+    started_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+/// The last time each job was run on its own, outside a deployment.
+#[utoipa::path(get, path = "/environments/{id}/jobs", responses((status = 200, body = Vec<JobRun>)))]
+async fn jobs(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<Json<Vec<JobRun>>> {
+    load(&app, &caller, id, rbac::ENV_READ).await?;
+    let rows = sqlx::query_as(
+        "select distinct on (1) payload ->> 'job' as job, created_at as started_at, finished_at,
+             case when outcome ->> 'outcome' = 'done' then 'succeeded' when status in ('pending', 'sent', 'acknowledged') and deadline > now() then 'running' else 'failed' end as status,
+             case when status = 'done' then coalesce(outcome ->> 'reason', '') when status = 'cancelled' or deadline <= now() then 'nobody knows how it ended, see its log' else '' end as message
+         from agent_operations where environment_id = $1 and action = 'run_job' order by 1, created_at desc",
+    )
+    .bind(id)
+    .fetch_all(app.db())
+    .await?;
+    Ok(Json(rows))
 }
 
 #[derive(Deserialize, ToSchema)]

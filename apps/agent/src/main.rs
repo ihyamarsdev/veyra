@@ -357,11 +357,14 @@ impl Agent {
                         return Outcome::Rejected { reason };
                     }
                 }
-                let hook = if matches!(op.action, Action::Start { .. }) { Hook::BeforeStart } else { Hook::BeforeDeploy };
+                let (hook, jobs_done) = match &op.action {
+                    Action::Apply { done, .. } => (Hook::BeforeDeploy, done.as_slice()),
+                    _ => (Hook::BeforeStart, [].as_slice()),
+                };
                 let note = |steps| -> BoxFuture<'_, ()> { Box::pin(self.send(FromAgent::Progress { operation_id: op.operation_id, steps })) };
                 let left = (op.deadline - Utc::now()).to_std().unwrap_or_default();
                 let result = match self.key().await {
-                    Ok(key) => timeout(left, self.run(slot, plan, env, op.generation, &key).all(hook, &note)).await,
+                    Ok(key) => timeout(left, self.run(slot, plan, env, op.generation, &key).all(hook, jobs_done, &note)).await,
                     Err(e) => return retry(e),
                 };
                 done(result.unwrap_or_else(|_| Err("the deployment ran out of time".into())))
@@ -373,6 +376,10 @@ impl Agent {
                 let Some(Service::Job(j)) = plan.spec.service(&job) else { return Outcome::Rejected { reason: format!("there is no job '{job}'") } };
                 let run = self.run(&slot, &plan, env, op.generation, "");
                 if let Err(reason) = run.values().await {
+                    return Outcome::Failed { reason };
+                }
+                // Its earlier runs only crowd the log.
+                if let Err(reason) = c.drop_jobs(&slot.namespace, env, |old| run::ended(old, &job)).await {
                     return Outcome::Failed { reason };
                 }
                 done(run.job(j, None).await)

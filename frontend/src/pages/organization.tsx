@@ -2,9 +2,10 @@ import { Activity, FolderGit2 } from 'lucide-react'
 import { useState } from 'react'
 import { can, useGet, type AuditLog, type Integration, type Org } from '../api'
 import { usePolicy } from '../policy'
+import { Variables } from './variables'
 import { Ago, Avatar, Button, Confirm, Empty, Form, Loaded, Page, Panel, Row, Rows, Tabs, Text, buttonClass, person, useFields, useShell } from '../ui'
 
-const done: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', archive: 'archived', deploy: 'deployed', restart: 'restarted', extend: 'extended', add: 'added', remove: 'removed', assign: 'gave out', unassign: 'took back', revoke: 'revoked', set: 'set', publish: 'published', register: 'registered', pair: 'made a token for', enroll: 'installed the agent on', verify: 'tested', drain: 'started to disconnect', disconnect: 'disconnected', clean_slot: 'cleaned a namespace of' }
+const done: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', archive: 'archived', deploy: 'deployed', restart: 'restarted', extend: 'extended', add: 'added', remove: 'removed', assign: 'gave out', unassign: 'took back', run: 'ran', revoke: 'revoked', set: 'set', publish: 'published', register: 'registered', pair: 'made a token for', enroll: 'installed the agent on', verify: 'tested', drain: 'started to disconnect', disconnect: 'disconnected', clean_slot: 'cleaned a namespace of' }
 const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team' }
 
 /** An audit entry as a sentence. */
@@ -12,7 +13,7 @@ export function Sentence({ log }: { log: AuditLog }) {
   const parts = log.action.split('.'), m = log.metadata as Record<string, string | undefined>
   const what = m.name ?? m.slug ?? m.key ?? m.email ?? m.repository ?? m.account ?? m.source?.replace(/^\w+:/, '') ?? m.role ?? (log.resource_type === 'environment' ? log.resource_id.slice(0, 8) : '')
   const shown = /^[0-9a-f-]{36}$/.test(what) ? '' : what
-  return <><span className="font-medium wrap-anywhere">{person(log.actor)}</span> {done[parts.at(-1)!] ?? parts.at(-1)} {parts[1] === 'ttl' ? 'the time of environment' : parts[1] === 'member' ? 'a member of team' : nouns[parts[0]] ?? parts[0]} <span className="font-medium wrap-anywhere">{shown}</span></>
+  return <><span className="font-medium wrap-anywhere">{person(log.actor)}</span> {done[parts.at(-1)!] ?? parts.at(-1)} {parts[1] === 'ttl' ? 'the time of environment' : parts[1] === 'job' ? 'job' : parts[1] === 'member' ? 'a member of team' : nouns[parts[0]] ?? parts[0]} <span className="font-medium wrap-anywhere">{shown}</span></>
 }
 
 export function Audit() {
@@ -44,6 +45,7 @@ export function Settings() {
     <Page title="Settings" text="Projects can be stricter than this, never looser.">
       <Tabs tabs={[
         ['Rules', <General key={org.id} org={org} />],
+        ['Variables', <Variables path={`/organizations/${org.id}/variables`} note="Given to every application of every project from its next deployment on, unless the project or application has one of the same name. Blueprints take the ones they name." />],
         ['GitHub', <Panel flush title="Connected accounts" action={integrations.data?.length ? connect : undefined}><Loaded query={integrations} empty={<Empty icon={FolderGit2} title="GitHub is not connected" action={connect}>Connect it to create environments on push, build private repositories and comment on pull requests.</Empty>}>{(rows) => <Rows>{rows.map((i) => <Row key={i.id} end={<Confirm small request={['DELETE', `/integrations/${i.id}`]} success="Disconnected" title={`Disconnect ${i.account}?`} text="Pushes and pull requests there stop creating environments." action="Disconnect">Disconnect</Confirm>}><p className="font-medium">{i.account}</p><p className="text-quiet">Connected <Ago t={i.created_at} /></p></Row>)}</Rows>}</Loaded></Panel>],
         can(me, 'organization.delete', { organization_id: org.id }) && ['Delete', <Panel title="Delete organization"><div className="flex flex-wrap items-center justify-between gap-4"><p className="text-quiet">Removes every project, role and setting. Delete its environments first.</p><Confirm look="danger" request={['DELETE', `/organizations/${org.id}`]} success={`${org.name} deleted`} title={`Delete ${org.name}?`} text="This cannot be undone." action="Delete organization" onDone={() => location.assign('/')}>Delete organization</Confirm></div></Panel>],
       ]} />

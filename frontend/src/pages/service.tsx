@@ -38,7 +38,7 @@ function Variables({ spec, connections, value, onChange }: { spec: Spec; connect
           <Button small look="ghost" icon={X} aria-label={`Remove ${name}`} onClick={() => onChange(value.filter((_, n) => n !== i))} />
           <div className="col-span-2 flex gap-2">
             {v.source === 'alias' ? <Bare label={`What ${name} refers to`} options={among(known, v.text)} value={v.text} onChange={(text) => change(i, { text })} />
-              : <>{v.source === 'secret_ref' && <Bare label={`Where ${name} comes from`} options={among(['application', ...connections], v.connection).map(([k]) => [k, k === 'application' ? 'Application variables' : k])} value={v.connection} onChange={(connection) => change(i, { connection })} />}
+              : <>{v.source === 'secret_ref' && <Bare label={`Where ${name} comes from`} options={among(['application', ...connections], v.connection).map(([k]) => [k, k === 'application' ? 'Variables in Veyra' : k])} value={v.connection} onChange={(connection) => change(i, { connection })} />}
                 <input aria-label={v.source === 'generated' ? `Length of ${name}` : v.source === 'secret_ref' ? `Name of the secret for ${name}` : `Value of ${name}`} className="input font-mono text-xs" required={v.source !== 'value'} type={v.source === 'generated' ? 'number' : 'text'} min={16} max={128}
                   placeholder={v.source === 'secret_ref' ? v.key || 'Name there' : 'Empty'} value={v.text} onChange={(e) => change(i, { text: e.target.value })} />{v.source === 'generated' && <span className="shrink-0 self-center text-quiet">characters</span>}</>}
           </div>

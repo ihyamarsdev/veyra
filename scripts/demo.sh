@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Veyra on this computer to click around in, with an emulated EKS and ECR (see e2e-floci.sh).
 #   scripts/demo.sh          builds everything from nothing, a few minutes; earlier demo data is lost
-#   scripts/demo.sh restart  after a code change: new server and pages, same data
+#   scripts/demo.sh restart  after a code change: new server, pages and agent, same data
 #   scripts/demo.sh stop     removes it all
 # Everything is kept in memory, so after the computer restarts it has to be made again.
 set -euo pipefail
@@ -20,6 +20,20 @@ serve() {
 }
 build() { cargo build -q --bins & local rust=$!; (cd frontend && { [ -d node_modules ] || npm ci --silent; } && npm run --silent build >/dev/null); wait $rust; }
 
+# The server goes first, as in a real upgrade. A changed agent has to pass its verification again.
+renew_agent() {
+  local ecr=123456789012.dkr.ecr.ap-southeast-3.localhost:4566 id digest
+  id=$(docker build -q --target agent -t veyra-floci/agent .)
+  [ "$id" != "$(cat "$state/agent" 2>/dev/null)" ] || return 0
+  docker save veyra-floci/agent | docker exec -i veyra-floci docker load >/dev/null
+  docker exec veyra-floci docker tag veyra-floci/agent $ecr/veyra-agent:e2e
+  docker exec veyra-floci docker push -q $ecr/veyra-agent:e2e >/dev/null
+  digest=$(AWS_ACCESS_KEY_ID=floci AWS_SECRET_ACCESS_KEY=floci aws ecr describe-images --repository-name veyra-agent --image-ids imageTag=e2e --query 'imageDetails[0].imageDigest' --output text)
+  helm --kubeconfig "$E2E_KUBECONFIG" upgrade veyra-agent deploy/helm/veyra-agent -n veyra -f "$E2E_KUBECONFIG-values.json" --set "image.digest=$digest" --wait >/dev/null
+  node scripts/demo.mjs verify
+  echo "$id" >"$state/agent"
+}
+
 case "${1:-start}" in
   start)
     build; halt; docker rm -f veyra-floci-web >/dev/null 2>&1 || true
@@ -27,7 +41,7 @@ case "${1:-start}" in
     echo "http://localhost:18090  demo@example.com  demo-password-local" ;;
   restart)
     [ -f "$state/pids" ] || { echo "no demo is running" >&2; exit 1; }
-    build; halt; sleep 1; serve ;;
+    build; halt; sleep 1; serve; renew_agent ;;
   stop)
     halt; docker rm -f -v veyra-floci-web veyra-floci veyra-floci-pg >/dev/null 2>&1 || true; rm -rf "$state" ;;
   inside) # called by e2e-floci.sh, once there is a cluster

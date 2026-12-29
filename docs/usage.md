@@ -49,12 +49,12 @@ Images are named as in the cluster's ECR. A database uses the repository `postgr
 
 Variables can take secrets from two places with `secret_ref`:
 
-- `application`: the application's own variables, kept encrypted in Veyra.
+- `application`: variables kept encrypted in Veyra. They can belong to the environment, the application, its project or the organization; the first of these that has the name wins.
 - a Doppler config connected under the project's Secrets tab, with a read-only service token. Values are read for each deployment and not stored.
 
 `connection_url` has no options. For a driver that insists on TLS, write `${{ services.db.connection_url }}?sslmode=disable`.
 
-Every deployment runs the `before_deploy` jobs again, so a migration must cope with being run twice.
+Every deployment runs the `before_deploy` jobs again, so a migration must cope with being run twice. **Retry**, after a deployment that failed or was cancelled, leaves out jobs that had succeeded, unless their image or definition changed. A changed secret does not count as a change; use **Redeploy** then. **Run** next to a job runs just that one while the environment stays up.
 
 `POST /api/v1/blueprints/{id}/validate` lists what is wrong with a definition. The types are in `crates/core/src/spec.rs` and in the OpenAPI description.
 
@@ -71,7 +71,7 @@ For previews with a database, set `databases.storageClasses` in the chart to a c
 
 If the cluster has both amd64 and arm64 nodes, as Karpenter often allows, set `workloads.nodeSelector` to the architecture your images are built for. If pods cannot use the gateway's public address, set `verification.gatewayAddress` to its Service, such as `http.kgateway-system.svc.cluster.local:443`.
 
-Upgrade Veyra before the agent. An agent of chart 0.1.0 keeps working for single applications. Changing the chart's values or version asks for a new verification.
+Upgrade Veyra before the agent. The verification that follows borrows two free places of the pool, and new deployments wait for it, so keep two to spare. An agent of chart 0.1.0 keeps working for single applications. Changing the chart's values or version asks for a new verification.
 
 The agent calls out to Veyra, so Veyra's address must be `https://` and reachable from the cluster. The agent image and chart have to be in your own registry first. If the nodes' security group only allows ports from 1025 up between nodes, applications must listen above 1024.
 
@@ -102,6 +102,8 @@ veyra auth login                                    # opens a page to approve; l
 veyra environment deploy --branch feature/pay --image web=v2 --wait
 veyra environment deploy --name staging --redeploy --var LOG_LEVEL=debug --wait
 veyra environment cancel --name staging             # gives up a deployment in progress
+veyra environment retry --name staging --wait       # goes on where it failed
+veyra job run migrate --name staging --wait         # one job on its own
 veyra environment stop --name staging               # the data stays
 veyra service logs web --name staging --follow
 veyra environment delete --pr 101 --yes

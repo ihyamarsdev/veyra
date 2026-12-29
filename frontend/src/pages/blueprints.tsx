@@ -159,7 +159,7 @@ function Editor({ blueprint, editable }: { blueprint: Blueprint; editable: boole
         {check.data && (check.data.length ? <Findings rows={check.data} /> : <p className="rounded-lg bg-ok-soft px-3.5 py-2.5 text-ok">Everything checks out.</p>)}
         <div className="panel p-4 text-quiet"><p className="mb-2 font-medium text-ink">References</p><p>A variable can point to another service, and follows it into every environment:</p>
           <ul className="mt-2 space-y-1">{['services.<name>.host', 'services.<name>.internal_url', 'services.<database>.connection_url', 'environment.public_url', 'deployment.commit_sha'].map((r) => <li key={r}><code className="text-xs">{r}</code></li>)}</ul>
-          <p className="mt-3">Never write a password here. Use <code className="text-xs">generated</code>, or <code className="text-xs">secret_ref</code> with a connection of the project. The connection <code className="text-xs">application</code> stands for the application's own variables.</p></div>
+          <p className="mt-3">Never write a password here. Use <code className="text-xs">generated</code>, or <code className="text-xs">secret_ref</code> with a connection of the project. The connection <code className="text-xs">application</code> stands for the variables kept in Veyra: the application's, its project's and the organization's.</p></div>
       </div>
     </div>
   )

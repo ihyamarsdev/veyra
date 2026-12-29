@@ -1,6 +1,7 @@
 import { AppWindow, FolderGit2, KeyRound, Plus, Trash2, Workflow } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { can, useCatalog, useGet, type Application, type Cluster, type Credential, type Environment, type Project, type SecretConnection, type TrustPolicy } from '../api'
+import { Variables } from './variables'
 import { usePolicy } from '../policy'
 import { Ago, Button, Chip, Choice, Confirm, CopyButton, Duration, Empty, Form, Loaded, Page, Panel, Problem, Row, Rows, Sheet, Skeleton, Tabs, Tags, Text, Unavailable, alive, slugify, useFields, useShell, when } from '../ui'
 import { ApplicationFields, applicationBody, emptyApplication } from './application'
@@ -162,6 +163,7 @@ export function ProjectPage() {
       <Tabs tabs={[
         ['Applications', <div className="panel"><Loaded query={apps} empty={<Empty icon={AppWindow} title="No applications yet" action={add}>An application is a GitHub repository and how to run it.</Empty>}>{(rows) => <Rows>{rows.map((a) => <Row key={a.id} end={<Link to={`/applications/${a.id}`} className="link">Open</Link>}><Link to={`/applications/${a.id}`} className="font-semibold hover:text-accent">{a.name}</Link><p className="mt-0.5 text-quiet">{a.repository}, {a.default_branch}</p></Row>)}</Rows>}</Loaded></div>],
         can(me, 'rbac.roles.manage', at) && ['CI access', <Pipelines project={p.id} apps={apps.data ?? []} />],
+        can(me, 'project.update', at) && ['Variables', <Variables path={`/projects/${p.id}/variables`} note="Given to every application here from its next deployment on, unless the application has one of the same name. Blueprints take the ones they name." />],
         can(me, 'project.update', at) && ['Secrets', <Secrets project={p.id} />],
         can(me, 'project.update', at) && ['Settings', <ProjectSettings key={p.id} project={p} deletable={can(me, 'project.delete', at)} />],
       ]} />

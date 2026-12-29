@@ -85,6 +85,7 @@ pub fn router(app: App) -> Router {
         .merge(routes::devices::router())
         .merge(routes::organizations::router())
         .merge(routes::projects::router())
+        .merge(routes::shared::router())
         .merge(routes::clusters::router())
         .merge(routes::agents::router())
         .merge(routes::rbac::router())

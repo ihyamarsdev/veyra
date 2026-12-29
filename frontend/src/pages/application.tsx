@@ -85,7 +85,7 @@ export function ApplicationPage() {
     <Page back={project.data ? [`/projects/${a.project_id}`, project.data.name] : undefined} title={a.name} text={`${a.repository}, ${a.default_branch}`} actions={create}>
       <Tabs tabs={[
         ['Environments', <div className="panel overflow-hidden"><Loaded query={envs} empty={<Empty art="environments" title="Nothing is running" action={create}>Open a pull request in {a.repository}, or create one by hand.</Empty>}>{(rows) => <EnvironmentList rows={rows} apps={[a]} />}</Loaded></div>],
-        edit && ['Variables', <Variables path={`/applications/${id}/variables`} note="Given to every environment of this application from its next deployment on." />],
+        edit && ['Variables', <Variables path={`/applications/${id}/variables`} note="Given to every environment of this application from its next deployment on. They replace those of the project and the organization with the same name. Blueprints take the ones they name." />],
         edit && ['Configuration', <Configuration key={a.id} app={a} />],
         edit && ['Rules', <Rules key={a.id} app={a} />],
         can(me, 'application.delete', at) && ['Delete', <Panel title="Delete application"><div className="flex flex-wrap items-center justify-between gap-4"><p className="text-quiet">Also removes its variables and CI access. Delete its environments first.</p><Confirm look="danger" request={['DELETE', `/applications/${id}`]} success={`${a.name} deleted`} title={`Delete ${a.name}?`} text="This cannot be undone." action="Delete application" onDone={() => go(`/projects/${a.project_id}`)}>Delete application</Confirm></div></Panel>],
