@@ -42,6 +42,9 @@ workloads:
   # 123456789012.dkr.ecr.ap-southeast-3.amazonaws.com/storefront
   # Include your mirror of the official postgres image if previews have databases.
   allowedImages: []
+  # Set kubernetes.io/arch when the cluster has nodes of more than one architecture and the images,
+  # this agent's included, are not built for all of them. Example: {kubernetes.io/arch: amd64}
+  nodeSelector: {}
   maxReplicas: 2
   maxCpu: "1"                 # per container
   maxMemory: 1Gi
@@ -65,7 +68,8 @@ network:
 verification:
   # host:port of staging services that previews must not reach. Tested, not just assumed.
   stagingEndpoints: []
-  # ip:port of the gateway, if the preview domain does not resolve inside the cluster.
+  # host:port of the gateway, if its public address cannot be used from inside the cluster, such as
+  # http.kgateway-system.svc.cluster.local:443
   gatewayAddress: ""
 
 # End expired previews while Veyra is unreachable.

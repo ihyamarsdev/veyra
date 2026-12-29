@@ -19,7 +19,7 @@ use kube::{
     api::{DeleteParams, ListParams, Patch, PatchParams, PostParams},
 };
 use serde_json::json;
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
@@ -302,7 +302,7 @@ impl Run<'_> {
             (None, None) => ("/".to_owned(), None),
         };
         let fine = |status: u16| wanted.as_ref().is_none_or(|w| if w.is_empty() { (200..400).contains(&status) } else { w.contains(&status) });
-        let (http, url) = self.cluster.visitor(host)?;
+        let (http, url) = self.cluster.visitor(host).await?;
         let started = Instant::now();
         loop {
             let why = match http.get(format!("{url}{path}")).send().await {
@@ -459,12 +459,13 @@ impl Cluster {
     }
 
     /// A client that reaches a preview's host the way people do, and the address to put in front of a path.
-    pub fn visitor(&self, host: &str) -> Result<(reqwest::Client, String), String> {
+    pub async fn visitor(&self, host: &str) -> Result<(reqwest::Client, String), String> {
         let c = &self.config;
         let mut http = reqwest::Client::builder().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none());
         let mut url = format!("{}://{host}", c.scheme);
-        if let Some(address) = c.gateway_address {
-            http = http.resolve(host, SocketAddr::new(address.ip(), address.port()));
+        if let Some(address) = &c.gateway_address {
+            let address = tokio::net::lookup_host(address).await.ok().and_then(|mut a| a.next()).ok_or_else(|| format!("the gateway address {address} did not resolve"))?;
+            http = http.resolve(host, address);
             url = format!("{url}:{}", address.port());
         }
         Ok((http.build().map_err(|e| e.to_string())?, url))

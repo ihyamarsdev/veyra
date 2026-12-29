@@ -154,6 +154,7 @@ impl Cluster {
             service_account: SERVICE_ACCOUNT,
             pull_secret: false,
         });
+        self.config.place(&mut d["spec"]["template"]["spec"]);
         d["metadata"]["labels"] = owner.clone();
         apply(&self.api::<Deployment>(ns), APP, d).await?;
         apply(&self.api::<Service>(ns), APP, service).await?;

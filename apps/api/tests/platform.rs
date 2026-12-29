@@ -1837,16 +1837,15 @@ async fn on_an_agent_cluster() {
     kubectl("-n veyra delete configmap veyra-agent-ledger --ignore-not-found");
     assert!(kubectl(&format!("-n veyra create secret generic veyra-enrollment --from-literal=token={token}")).0);
     let digest = digest("E2E_AGENT_DIGEST", "veyra-agent:e2e").await;
-    let traefik = kubectl("-n kube-system get svc traefik -o jsonpath={.spec.clusterIP}").1;
     let values = json!({
         "veyra": {"url": std::env::var("E2E_VEYRA_URL").unwrap(), "clusterId": cluster},
         "image": {"repository": format!("{ecr}/veyra-agent"), "digest": digest},
         "preview": {"domain": "preview.test", "scheme": "http"},
         "gateway": {"name": "shared", "namespace": "gateway-system"},
-        "workloads": {"allowedImages": [format!("{ecr}/storefront"), format!("{ecr}/postgres")]},
+        "workloads": {"allowedImages": [format!("{ecr}/storefront"), format!("{ecr}/postgres")], "nodeSelector": {"kubernetes.io/os": "linux"}},
         "databases": {"storageClasses": ["local-path"], "maxStorage": "1Gi", "runAsUser": 70},
         "network": {"ingressPeers": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}]},
-        "verification": {"stagingEndpoints": ["api.staging.svc.cluster.local:80"], "gatewayAddress": format!("{traefik}:80")},
+        "verification": {"stagingEndpoints": ["api.staging.svc.cluster.local:80"], "gatewayAddress": "traefik.kube-system.svc.cluster.local:80"},
         "extraEnv": {"ALLOW_HTTP": "true"},
     });
     let file = std::env::temp_dir().join(format!("veyra-values-{}.json", Uuid::new_v4()));

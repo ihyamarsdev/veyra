@@ -47,6 +47,8 @@ gateway:
   namespace: ${q(i.gateway_namespace || 'GATEWAY_NAMESPACE')}
 workloads:
   allowedImages: ${list(r.repositories.map((n) => `${registryHost(r)}/${n}`))}
+# With both amd64 and arm64 nodes, images for one of them need:
+#   nodeSelector: {kubernetes.io/arch: amd64}
 # For previews with a database, name a storage class whose reclaim policy is Delete, and add your
 # mirror of the postgres image to allowedImages.
 databases:

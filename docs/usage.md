@@ -69,6 +69,8 @@ Clusters → Add cluster → AWS connects an EKS cluster your team already runs.
 
 For previews with a database, set `databases.storageClasses` in the chart to a class whose reclaim policy is Delete, and add your mirror of the official `postgres` image to `workloads.allowedImages`. The default user fits the Debian image; the Alpine one needs `databases.runAsUser: 70`.
 
+If the cluster has both amd64 and arm64 nodes, as Karpenter often allows, set `workloads.nodeSelector` to the architecture your images are built for. If pods cannot use the gateway's public address, set `verification.gatewayAddress` to its Service, such as `http.kgateway-system.svc.cluster.local:443`.
+
 Upgrade Veyra before the agent. An agent of chart 0.1.0 keeps working for single applications. Changing the chart's values or version asks for a new verification.
 
 The agent calls out to Veyra, so Veyra's address must be `https://` and reachable from the cluster. The agent image and chart have to be in your own registry first. If the nodes' security group only allows ports from 1025 up between nodes, applications must listen above 1024.

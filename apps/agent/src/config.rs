@@ -1,11 +1,12 @@
 //! What the cluster's administrators allow, set through GitOps. The control plane cannot change it.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use eph_core::{
     config::{optional, or, required, url},
     crypto::sha256_hex,
     policy::{Cpu, Memory},
 };
-use std::net::SocketAddr;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -35,8 +36,10 @@ pub struct Config {
     pub canary_image: String,
     /// `host:port` of staging services previews must not reach.
     pub staging: Vec<String>,
-    /// Where to reach the gateway when testing, if the preview domain does not resolve in the cluster.
-    pub gateway_address: Option<SocketAddr>,
+    /// `host:port` of the gateway for testing, if the preview domain does not resolve in the cluster.
+    pub gateway_address: Option<String>,
+    /// Which nodes previews run on. Without it, an image for one architecture may land on another.
+    pub node_selector: BTreeMap<String, String>,
 }
 
 fn list(name: &str) -> Vec<String> {
@@ -67,7 +70,10 @@ impl Config {
             offline_cleanup: or("OFFLINE_CLEANUP", "true") == "true",
             canary_image: required("CANARY_IMAGE")?,
             staging: list("STAGING_ENDPOINTS"),
-            gateway_address: optional("GATEWAY_ADDRESS").map(|a| a.parse()).transpose()?,
+            gateway_address: optional("GATEWAY_ADDRESS"),
+            node_selector: list("NODE_SELECTOR").iter()
+                .map(|l| l.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("NODE_SELECTOR: '{l}' is not label=value")))
+                .collect::<Result<_>>()?,
         };
         let secure = c.url.starts_with("https://");
         ensure!(secure || (c.url.starts_with("http://") && or("ALLOW_HTTP", "false") == "true"), "VEYRA_URL must use https");
@@ -75,6 +81,13 @@ impl Config {
         ensure!(!c.images.is_empty(), "ALLOWED_IMAGES is empty");
         ensure!(!c.pool.contains(&c.namespace), "the agent's own namespace cannot be in the pool");
         Ok(c)
+    }
+
+    /// Nothing is added without a selector, so that running previews are not rolled out again.
+    pub fn place(&self, pod: &mut Value) {
+        if !self.node_selector.is_empty() {
+            pod["nodeSelector"] = json!(self.node_selector);
+        }
     }
 
     /// Identifies what a verification vouched for.

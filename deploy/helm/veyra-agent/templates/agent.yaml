@@ -22,6 +22,9 @@ spec:
       labels: {{- include "agent.labels" . | nindent 8 }}
     spec:
       serviceAccountName: veyra-agent
+      {{- with .Values.workloads.nodeSelector }}
+      nodeSelector: {{ toJson . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -42,6 +45,7 @@ spec:
             - {name: GATEWAY_SECTION, value: {{ .Values.gateway.sectionName | quote }}}
             - {name: POOL_NAMESPACES, value: {{ join "," .Values.pool.namespaces | quote }}}
             - {name: ALLOWED_IMAGES, value: {{ join "," .Values.workloads.allowedImages | quote }}}
+            - {name: NODE_SELECTOR, value: {{ $nodes := list }}{{ range $k, $v := .Values.workloads.nodeSelector }}{{ $nodes = append $nodes (printf "%s=%s" $k $v) }}{{ end }}{{ join "," $nodes | quote }}}
             - {name: MAX_REPLICAS, value: {{ .Values.workloads.maxReplicas | quote }}}
             - {name: MAX_CPU, value: {{ .Values.workloads.maxCpu | quote }}}
             - {name: MAX_MEMORY, value: {{ .Values.workloads.maxMemory | quote }}}

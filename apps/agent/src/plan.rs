@@ -220,6 +220,7 @@ impl Objects<'_> {
             "serviceAccountName": SERVICE_ACCOUNT, "automountServiceAccountToken": false, "enableServiceLinks": false,
             "securityContext": security, "containers": [container],
         });
+        self.config.place(&mut pod);
         if !targets.is_empty() {
             pod["initContainers"] = json!([{
                 "name": "veyra-wait", "image": self.config.canary_image, "imagePullPolicy": "IfNotPresent",
@@ -320,7 +321,8 @@ impl Objects<'_> {
             "backoffLimit": j.retries, "activeDeadlineSeconds": j.timeout.0,
             // A retry never overlaps the attempt before it.
             "podReplacementPolicy": "Failed",
-            "template": {"metadata": {"labels": {"app": j.name}}, "spec": pod},
+            // Karpenter moves pods to save nodes, and would end a migration halfway.
+            "template": {"metadata": {"labels": {"app": j.name}, "annotations": {"karpenter.sh/do-not-disrupt": "true"}}, "spec": pod},
         }})
     }
 }
@@ -356,7 +358,7 @@ pub mod tests {
             scheme: "https".into(), gateway: "g".into(), gateway_namespace: "gs".into(), gateway_section: None, pool: vec!["p1".into()],
             images: vec!["r.test/web".into(), "r.test/postgres".into()], max_replicas: 2,
             max_cpu: "1".to_owned().try_into().unwrap(), max_memory: "1Gi".to_owned().try_into().unwrap(),
-            storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,
+            node_selector: Default::default(), storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,
             offline_cleanup: true, canary_image: "r.test/agent".into(), staging: vec![], gateway_address: None,
         }
     }
@@ -456,9 +458,16 @@ pub mod tests {
         let j: KubeJob = serde_json::from_value(o.job(migrate, &job_name("migrate", 7, Some(Hook::BeforeDeploy)), 7)).unwrap();
         assert_eq!(j.metadata.name.as_deref(), Some("migrate-7-before-deploy"));
         assert_eq!(j.metadata.labels.unwrap()[EXCLUSIVE_LABEL], "db");
+        assert_eq!(j.spec.as_ref().unwrap().template.metadata.as_ref().unwrap().annotations.as_ref().unwrap()["karpenter.sh/do-not-disrupt"], "true");
         let wait = &j.spec.unwrap().template.spec.unwrap().init_containers.unwrap()[0];
         assert_eq!(wait.args.as_deref(), Some(&["db:5432".to_owned()][..]), "named twice, waited for once");
         assert_eq!(o.values().secrets.keys().collect::<Vec<_>>(), ["db.POSTGRES_DB", "db.POSTGRES_PASSWORD", "db.POSTGRES_USER", "web.DATABASE_URL"]);
+        // Databases and jobs too: every image has to match its node.
+        let c = Config { node_selector: [("kubernetes.io/arch".to_owned(), "amd64".to_owned())].into(), ..config() };
+        let o = Objects { config: &c, ..o };
+        for object in [o.database(db), o.job(migrate, "j", 7)] {
+            assert_eq!(object["spec"]["template"]["spec"]["nodeSelector"], json!({"kubernetes.io/arch": "amd64"}));
+        }
         // Kubernetes adds up to 11 characters for a pod, within 63.
         assert!(job_name(&"x".repeat(30), 999_999, Some(Hook::BeforeDelete)).len() <= 52);
     }

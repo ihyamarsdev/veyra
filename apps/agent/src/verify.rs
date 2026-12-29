@@ -206,7 +206,10 @@ impl Cluster {
         const REMEDY: &str = "Check the Gateway's allowedRoutes, the wildcard DNS record and the certificate for the preview domain.";
         let c = &self.config;
         let host = hostname(run, &c.domain);
-        let Ok((http, url)) = self.visitor(&host) else { return checks.push(Check::new("Route", Unknown, "no HTTP client", "")) };
+        let (http, url) = match self.visitor(&host).await {
+            Ok(v) => v,
+            Err(why) => return checks.push(Check::new("Route", Unknown, why, "Correct verification.gatewayAddress in the chart.")),
+        };
         let started = Instant::now();
         let why = loop {
             let why = match http.get(&url).send().await {
