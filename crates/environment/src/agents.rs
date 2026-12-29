@@ -152,6 +152,21 @@ impl Engine {
         Ok(id)
     }
 
+    /// The newest change to an environment if it is one of `actions`, for that deployment, and the agent has
+    /// it or has ended it. Whoever takes over from a lost worker follows it: asking again would run the jobs twice.
+    pub(crate) async fn underway(&self, environment: Uuid, actions: &[&str], deployment: Option<Uuid>) -> Result<Option<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select o.id from agent_operations o join environments e on e.id = o.environment_id and e.generation = o.generation
+             where e.id = $1 and o.action = any($2) and ($3::text is null or o.payload ->> 'deployment' = $3)
+               and (o.status in ('pending', 'sent', 'acknowledged') and o.deadline > now() or o.status = 'done' and o.outcome ->> 'outcome' <> 'retry')",
+        )
+        .bind(environment)
+        .bind(actions)
+        .bind(deployment.map(|d| d.to_string()))
+        .fetch_optional(&self.db)
+        .await?)
+    }
+
     /// The answer to an operation, once there is one. `None` after it was cancelled or timed out.
     pub(crate) async fn answer(&self, id: Uuid) -> Result<std::ops::ControlFlow<Option<Outcome>>> {
         use std::ops::ControlFlow::*;
@@ -209,7 +224,7 @@ impl Engine {
             return Err(Error::conflict("the cluster's agent is not connected"));
         }
         // A deployment in progress carries its own expiry; interrupting it would strand the environment.
-        if !["ready", "health_check_failed", "stopped"].contains(&env.status.as_str()) {
+        if !["ready", "health_check_failed", "stopped", "build_failed", "deploy_failed", "cancelled"].contains(&env.status.as_str()) {
             return Err(Error::conflict(format!("the environment is {}, try again when it is ready", env.status)));
         }
         let id = self.submit(c.id, env.id, &Action::Extend { slot, expires_at }, json!({}), 15, correlation).await?;

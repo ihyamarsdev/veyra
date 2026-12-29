@@ -52,6 +52,8 @@ test('a failed environment and a refused request fail the step', async () => {
   const failed = await run({ action: 'wait', branch: 'a' }, { '/api/v1/ci/environments/status': [env('build_failed', { message: 'x\ny' })] })
   assert.equal(failed.code, 1)
   assert.equal(failed.outputs.status, 'build_failed')
+  const calledOff = await run({ action: 'wait', branch: 'a' }, { '/api/v1/ci/environments/status': [env('cancelled')] })
+  assert.equal(calledOff.outputs.status, 'cancelled')
   assert.match(failed.stdout, /::error::.*x%0Ay/)
   const denied = await run({ action: 'cleanup', 'pr-number': '5' }, { '/api/v1/ci/environments/cleanup': [[{ error: { message: 'no' } }, 403]] })
   assert.equal(denied.code, 1)

@@ -20,6 +20,8 @@ pub const ACTIVE: &[&str] = &[
     "stopping",
     // Without pods, but with its namespace and data.
     "stopped",
+    // The last deployment was called off; what ran before it still runs.
+    "cancelled",
 ];
 
 /// Statuses that may lead to `to`.
@@ -33,17 +35,17 @@ fn sources(to: &str) -> &'static [&'static str] {
         "ready" => &["deploying", "health_check_failed"],
         "updating" => &[
             "provisioning", "building", "deploying", "updating", "ready", "provision_failed", "build_failed", "deploy_failed",
-            "health_check_failed", "stopped",
+            "health_check_failed", "stopped", "cancelled",
         ],
-        "stopping" => &["ready", "health_check_failed", "deploy_failed"],
+        "stopping" => &["ready", "health_check_failed", "deploy_failed", "cancelled"],
         "stopped" => &["stopping"],
         // A retried job starts over, so any step can fail from any of these.
-        "provision_failed" | "build_failed" | "deploy_failed" => &ACTIVE[..6],
+        "provision_failed" | "build_failed" | "deploy_failed" | "cancelled" => &ACTIVE[..6],
         "health_check_failed" => &["deploying", "ready", "stopping"],
         "expired" => ACTIVE,
         "deleting" => &[
             "created", "stopping", "stopped", "pending", "waiting_capacity", "provisioning", "building", "deploying", "ready", "updating", "provision_failed",
-            "build_failed", "deploy_failed", "health_check_failed", "expired",
+            "build_failed", "deploy_failed", "health_check_failed", "cancelled", "expired",
         ],
         "deleted" => &["deleting"],
         _ => &[],

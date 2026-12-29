@@ -672,7 +672,7 @@ impl Engine {
         if done.rows_affected() == 0 {
             return Err(Error::conflict("the deployment has already ended"));
         }
-        transition(&mut tx, env.id, "deploy_failed", &why, correlation).await.context("status")?;
+        transition(&mut tx, env.id, "cancelled", &why, correlation).await.context("status")?;
         audit(&mut tx, env.organization_id, actor, "environment.cancel", ("environment", env.id), json!({"force": force})).await.context("audit")?;
         // Same key as the deployment's own job, which sees that it is over and makes way.
         eph_queue::enqueue(&mut tx, "cancel", &env.id.to_string(), json!({"force": force}), correlation, telemetry::inject()).await.context("enqueue")?;
@@ -683,6 +683,9 @@ impl Engine {
     pub async fn restart(&self, id: Uuid, actor: &str, correlation: Uuid) -> Result<()> {
         let mut tx = self.db.begin().await.context("begin")?;
         let env = self.active(&mut tx, id).await?;
+        if !["ready", "health_check_failed"].contains(&env.status.as_str()) {
+            return Err(Error::conflict(format!("the environment is {}, deploy it again instead", env.status)));
+        }
         status::event(&mut tx, id, "restart", &format!("requested by {actor}"), correlation).await.context("event")?;
         audit(&mut tx, env.organization_id, actor, "environment.restart", ("environment", id), json!({}))
             .await

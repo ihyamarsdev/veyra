@@ -75,7 +75,7 @@ async function main() {
       const env = await status()
       if (env.status !== last) console.log(`Environment ${env.name}: ${last = env.status}`)
       if (env.status === 'ready') return env
-      if (/_failed$|^(expired|deleting|deleted)$/.test(env.status)) {
+      if (/_failed$|^(cancelled|expired|deleting|deleted)$/.test(env.status)) {
         output(env)
         throw new Error(`Environment ${env.name} is ${env.status}: ${env.message ?? 'no details'}`)
       }

@@ -241,6 +241,9 @@ impl Engine {
     async fn agent_deploy(&self, w: &Work) -> Result<(), Stop> {
         const FAILED: &str = "deploy_failed";
         self.check(w).await?;
+        if let Some(op) = self.underway(w.env.id, &["deploy", "apply", "start"], Some(w.deployment.id)).await.stage(FAILED)? {
+            return self.follow(w, op).await;
+        }
         if let Some(why) = blocked(&w.cluster) {
             return Err(Stop::Retry(FAILED, anyhow!(why)));
         }
@@ -311,9 +314,14 @@ impl Engine {
     async fn carried_out(&self, w: &Work, action: &Action, seconds: i64) -> Result<(), Stop> {
         const FAILED: &str = "deploy_failed";
         let op = self
-            .submit(w.cluster.id, w.env.id, action, json!({}), seconds, w.deployment.correlation_id)
+            .submit(w.cluster.id, w.env.id, action, json!({"deployment": w.deployment.id}), seconds, w.deployment.correlation_id)
             .await
             .stage(FAILED)?;
+        self.follow(w, op).await
+    }
+
+    async fn follow(&self, w: &Work, op: Uuid) -> Result<(), Stop> {
+        const FAILED: &str = "deploy_failed";
         loop {
             self.check(w).await?;
             match self.answer(op).await.stage(FAILED)? {
@@ -551,8 +559,13 @@ impl Engine {
                 self.note(env.id, "cleanup_waiting", "the cluster's agent is not connected", job.correlation_id).await?;
                 return Ok(());
             }
-            let (plan, more) = self.farewell(env).await?.unzip();
-            let op = self.submit(cluster.id, env.id, &Action::Cleanup { slot, plan }, json!({}), 240 + more.unwrap_or(0), job.correlation_id).await?;
+            let op = match self.underway(env.id, &["cleanup"], None).await? {
+                Some(op) => op,
+                None => {
+                    let (plan, more) = self.farewell(env).await?.unzip();
+                    self.submit(cluster.id, env.id, &Action::Cleanup { slot, plan }, json!({}), 240 + more.unwrap_or(0), job.correlation_id).await?
+                }
+            };
             match self.wait(op).await? {
                 Some(Outcome::Done { .. }) => {}
                 Some(Outcome::Failed { reason } | Outcome::Rejected { reason }) => dirty = Some(reason),
@@ -574,9 +587,12 @@ impl Engine {
     async fn run_cancel(&self, job: &Job) -> Result<()> {
         let (env, cluster) = self.environment(job.key.parse()?).await?;
         let Some(slot) = self.leased(&mut *self.db.acquire().await?, env.id).await? else { return Ok(()) };
-        // Offline, the agent finishes what it has. A later deployment or cleanup takes its place.
-        if cluster.mode != "agent" || !is_online(&cluster) || env.status != "deploy_failed" {
+        if cluster.mode != "agent" || env.status != "cancelled" {
             return Ok(());
+        }
+        // Meanwhile it goes on with what it has, so it has to hear of this once it is back.
+        if !is_online(&cluster) {
+            bail!("the cluster's agent is not connected");
         }
         let force = job.payload["force"].as_bool().unwrap_or(false);
         // As long as a migration may take.
@@ -589,7 +605,7 @@ impl Engine {
                 return Ok(());
             }
             // Whatever comes next has been waiting for this job, and settles with the agent itself.
-            if self.environment(env.id).await?.0.status != "deploy_failed" {
+            if self.environment(env.id).await?.0.status != "cancelled" {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -653,7 +669,7 @@ impl Engine {
         if let Some(commit) = &env.source_commit_sha {
             let state = match &*env.status {
                 "ready" => "success",
-                s if s.ends_with("_failed") => "failure",
+                s if s.ends_with("_failed") || s == "cancelled" => "failure",
                 "expired" | "deleting" | "deleted" | "created" | "stopping" | "stopped" => "",
                 _ => "pending",
             };

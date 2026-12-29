@@ -417,7 +417,7 @@ impl Tool {
             let why = || e["message"].as_str().unwrap_or("no details").to_owned();
             match status.as_str() {
                 s if s == goal => return Ok(e),
-                _ if e["deployment"]["status"] == "cancelled" && goal == "ready" => return fail(Kind::Conflict, why()),
+                "cancelled" if goal == "ready" => return fail(Kind::Conflict, why()),
                 s if s.ends_with("_failed") => return fail(Kind::Failed, format!("{s}: {}", why())),
                 "expired" | "deleting" | "deleted" if goal != "deleted" => return fail(Kind::Conflict, format!("the environment is {status}")),
                 "stopped" | "created" => return fail(Kind::Conflict, format!("the environment is {status}")),

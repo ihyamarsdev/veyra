@@ -934,7 +934,7 @@ impl Client {
             if last["status"] == wanted {
                 return last;
             }
-            assert!(!last["status"].as_str().unwrap().ends_with("_failed"), "{last}");
+            assert!(!last["status"].as_str().unwrap().ends_with("_failed") && last["status"] != "cancelled", "{last}");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         panic!("{env} never became {wanted}: {last}");
@@ -1244,6 +1244,56 @@ async fn cloning_a_blueprint() {
     assert_eq!(viewer.status(Method::POST, &connections, json!({"name": "v", "token": "dp.st.preview"})).await, 403);
 }
 
+/// Another worker follows what the agent already has. Asking again would run a migration twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_worker_is_taken_over() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let cluster = behind_an_agent(&p, &s).await;
+    let e = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "a", "ttl": "5h"})).await);
+    let job = async |kind: &str| -> eph_queue::Job {
+        sqlx::query_as("select * from jobs where kind = $1 and key = $2 order by created_at desc limit 1").bind(kind).bind(&e).fetch_one(&p.db).await.unwrap()
+    };
+    let give = async |action: &str, generation: i64| -> Uuid {
+        sqlx::query("update environments set generation = $2, status = case $3 when 'cleanup' then 'deleting' else 'deploying' end where id = $1::uuid").bind(&e).bind(generation).bind(action).execute(&p.db).await.unwrap();
+        sqlx::query_scalar("insert into agent_operations (cluster_id, environment_id, generation, action, status, payload, correlation_id, deadline)
+            select $1, $2::uuid, $3, $4, 'acknowledged', jsonb_build_object('deployment', d.id), d.correlation_id, now() + interval '5 minutes' from deployments d where d.environment_id = $2::uuid returning id")
+            .bind(cluster).bind(&e).bind(generation).bind(action).fetch_one(&p.db).await.unwrap()
+    };
+    let end = async |op: Uuid| { sqlx::query("update agent_operations set status = 'done', outcome = '{\"outcome\": \"done\"}' where id = $1").bind(op).execute(&p.db).await.unwrap(); };
+    let operations = async || -> i64 { sqlx::query_scalar("select count(*) from agent_operations").fetch_one(&p.db).await.unwrap() };
+    // The agent may be away for the moment; it answers when it is back.
+    let away = async |yes: bool| { sqlx::query("update clusters set last_heartbeat_at = case when $1 then now() - interval '1 hour' else now() end").bind(yes).execute(&p.db).await.unwrap(); };
+
+    let op = give("apply", 1).await;
+    away(true).await;
+    let taken = tokio::spawn(p.engine.clone().handle(job("deploy").await));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!taken.is_finished());
+    end(op).await;
+    taken.await.unwrap().unwrap();
+    assert_eq!((s.owner.get(&format!("/environments/{e}")).await["status"].clone(), operations().await), (json!("ready"), 1));
+
+    // Called off while the agent is away: it is told later, not never.
+    sqlx::query("update environments set status = 'deploying'").execute(&p.db).await.unwrap();
+    sqlx::query("update deployments set status = 'running'").execute(&p.db).await.unwrap();
+    let d = id(&s.owner.get(&format!("/environments/{e}/deployments")).await[0]);
+    assert_eq!(s.owner.status(Method::POST, &format!("/deployments/{d}/cancel"), json!({})).await, 202);
+    assert_eq!(s.owner.get(&format!("/environments/{e}")).await["status"], "cancelled");
+    assert_eq!(s.owner.status(Method::POST, &format!("/environments/{e}/restart"), Value::Null).await, 409, "nothing would happen");
+    sqlx::query("with s as (insert into namespace_slots (cluster_id, namespace, uid, usable) values ($1, 'p1', 'u', true)) insert into namespace_leases (cluster_id, namespace, uid, environment_id) values ($1, 'p1', 'u', $2::uuid)").bind(cluster).bind(&e).execute(&p.db).await.unwrap();
+    assert!(p.engine.clone().handle(job("cancel").await).await.unwrap_err().to_string().contains("not connected"));
+
+    // The same for the end of an environment.
+    away(false).await;
+    assert_eq!(s.owner.status(Method::DELETE, &format!("/environments/{e}"), Value::Null).await, 202);
+    let op = give("cleanup", 2).await;
+    let taken = tokio::spawn(p.engine.clone().handle(job("cleanup").await));
+    end(op).await;
+    taken.await.unwrap().unwrap();
+    assert_eq!((s.owner.get(&format!("/environments/{e}")).await["status"].clone(), operations().await), (json!("deleted"), 2));
+}
+
 /// One hour before the end, once for each end.
 #[tokio::test(flavor = "multi_thread")]
 async fn warned_once() {
@@ -1360,7 +1410,7 @@ async fn pipelines_use_blueprints() {
     assert_eq!(s.owner.status(Method::POST, &cancel(&id(&one["deployment"])), json!({})).await, 409, "ended long ago");
     assert_eq!(s.owner.status(Method::POST, &cancel(&starting), json!({})).await, 202);
     let given_up = current().await;
-    assert_eq!((&given_up["status"], &given_up["message"], &given_up["deployment"]["status"]), (&json!("deploy_failed"), &json!("cancelled by owner@acme.test"), &json!("cancelled")));
+    assert_eq!((&given_up["status"], &given_up["message"], &given_up["deployment"]["status"]), (&json!("cancelled"), &json!("cancelled by owner@acme.test"), &json!("cancelled")));
     assert_eq!(ci.status(Method::POST, "/ci/environments/cancel", select.clone()).await, 409);
     ci.post("/ci/environments/redeploy", select.clone()).await;
     assert_eq!(ci.post("/ci/environments/cancel", select.clone()).await["deployment"]["status"], "cancelled");
@@ -1456,6 +1506,21 @@ async fn pull_request_from_label_to_cleanup(p: &Platform, owner: &Client, projec
     assert_eq!(notes(), "3", "the migration was cut off");
     assert_eq!(veyra(p, pull_request(7, "feature/pay", "112"), &["environment", "deploy", "--redeploy", "--pr", "7", "--var", "migrate:PAUSE=0", "--wait"]).await.0, 0);
 
+    // The worker and the agent are both lost during a migration. Others take over, and it runs once.
+    let e = id(&first);
+    assert_eq!(notes(), "4");
+    assert_eq!(veyra(p, pull_request(7, "feature/pay", "113"), &["environment", "deploy", "--redeploy", "--pr", "7", "--var", "migrate:PAUSE=12"]).await.0, 0);
+    for _ in 0..60 {
+        if kubectl(&format!("-n {namespace} get pods -l app=migrate --field-selector=status.phase=Running -o name")).1.contains("pod/") { break; }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let lost = sqlx::query("update jobs set locked_by = gen_random_uuid(), locked_until = now() - interval '1 second' where kind = 'deploy' and key = $1 and status = 'running'").bind(&e).execute(&p.db).await.unwrap();
+    assert_eq!(lost.rows_affected(), 1);
+    assert!(kubectl("-n veyra delete pod -l app.kubernetes.io/name=veyra-agent --grace-period=1").0);
+    owner.until(&e, "ready").await;
+    assert_eq!(notes(), "5", "the migration ran again");
+    assert_eq!(owner.get(&format!("/environments/{e}/deployments")).await[0]["status"], "succeeded");
+
     // Stopped and started again, the data is still there.
     let own = pull_request(7, "feature/pay", "105");
     for (what, status) in [("redeploy", "ready"), ("stop", "stopped"), ("start", "ready")] {
@@ -1464,7 +1529,7 @@ async fn pull_request_from_label_to_cleanup(p: &Platform, owner: &Client, projec
         assert_eq!((code, serde_json::from_str::<Value>(&out).unwrap_or_default()["status"].as_str()), (0, Some(status)), "{what}: {log}");
         if what == "stop" { assert_eq!(kubectl(&format!("-n {namespace} get pods -l app -o name --field-selector=status.phase=Running")).1.trim(), ""); }
     }
-    assert_eq!(notes(), "5", "starting runs no migration");
+    assert_eq!(notes(), "6", "starting runs no migration");
     let (code, out, _) = veyra(p, own.clone(), &["service", "list", "--pr", "7"]).await;
     assert!(code == 0 && out.contains("db") && out.contains("ready"), "{out}");
 
@@ -1616,7 +1681,18 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     hand.until(slow, |_, steps| step(steps, "migrate")["status"] == "running").await;
     until_job(&k, &format!("migrate-{}-before-deploy", hand.generation)).await;
     hand.done("cancel", json!({})).await;
-    assert_eq!((sql("select count(*) from runs where what = 'cancelled'"), pods()), ("1".into(), before));
+    assert_eq!((sql("select count(*) from runs where what = 'cancelled'"), pods()), ("1".into(), before.clone()));
+    let before_cancel = before;
+
+    // Unless forced: then it ends at once, and what it would have written is never there.
+    let long = hand.give("apply", plan(&format!("sleep 50; {}", note("forced")), "c")).await;
+    hand.until(long, |_, steps| step(steps, "migrate")["status"] == "running").await;
+    until_job(&k, &format!("migrate-{}-before-deploy", hand.generation)).await;
+    let asked = std::time::Instant::now();
+    hand.done("cancel", json!({"force": true})).await;
+    assert!(asked.elapsed() < Duration::from_secs(45), "it waited");
+    assert_eq!((k("get jobs -l app=migrate -o jsonpath={.items[*].status.active}").1, sql("select count(*) from runs where what = 'forced'"), pods()), (String::new(), "0".into(), before_cancel));
+    assert!(visit().await.contains("nginx"));
 
     // Stopped, only the data is left. Starting runs its own job instead of the migration.
     hand.done("stop", json!({})).await;

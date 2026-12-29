@@ -88,7 +88,7 @@ The agent calls out to Veyra, so Veyra's address must be `https://` and reachabl
 
 Containers must not run as root. If the image does not declare a numeric user, set `run_as_user`. The application should listen on `PORT`.
 
-**Cancel** gives up a deployment in progress. What ran before keeps running. A migration that has begun is left to finish, as half of one can ruin a database; you can choose to end that too.
+**Cancel** gives up a deployment in progress. The environment shows Cancelled, and what ran before keeps running. A migration that has begun is left to finish, as half of one can ruin a database; you can choose to end that too.
 
 An hour before its time is up, an environment gets a note in its history and a notice with a button to extend it, and the person who made it sees one on every page. Environments meant to live two hours or less are not announced.
 

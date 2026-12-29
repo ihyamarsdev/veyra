@@ -153,6 +153,9 @@ export function EnvironmentPage() {
   const running = alive(e) && !deletedNow
   const current = deployments.data?.[0]
   const deploying = running && !!current && ['pending', 'running'].includes(current.status)
+  // Deployments replace pods only once new ones are ready, so an earlier version survives a bad one.
+  const worked = current?.trigger !== 'start' && deployments.data?.find((d) => d.status === 'succeeded')
+  const kept = running && (isFailed(e.status) || e.status === 'cancelled') && worked
   const ending = running && +new Date(e.expires_at) - Date.now() < 3_600_000
   const may = (p: string) => can(me, `environment.${p}`, e)
   const app = apps.find((a) => a.id === e.application_id)
@@ -161,20 +164,20 @@ export function EnvironmentPage() {
       text={<>{source(e)} in {app ? <Link className="link" to={`/applications/${app.id}`}>{app.name}</Link> : e.github_repository}</>}
       actions={<>
         {e.status === 'stopped' && may('start') && <Act look="main" icon={Play} request={['POST', `/environments/${id}/start`]} success="Starting">Start</Act>}
-        {['ready', 'health_check_failed'].includes(e.status) && e.spec && may('stop') && <Act icon={Square} request={['POST', `/environments/${id}/stop`]} success="Stopping">Stop</Act>}
-        {running && !['created', 'stopping', 'stopped'].includes(e.status) && may('restart') && <Act icon={RefreshCw} request={['POST', `/environments/${id}/restart`]} success="Restarting">Restart</Act>}
+        {['ready', 'health_check_failed', 'deploy_failed', 'cancelled'].includes(e.status) && e.spec && may('stop') && <Act icon={Square} request={['POST', `/environments/${id}/stop`]} success="Stopping">Stop</Act>}
+        {['ready', 'health_check_failed'].includes(e.status) && !deletedNow && may('restart') && <Act icon={RefreshCw} request={['POST', `/environments/${id}/restart`]} success="Restarting">Restart</Act>}
         {deploying && may('deploy') && <Sheet title="End this deployment?" trigger={<Button icon={X}>End deployment</Button>}><Cancel id={current.id} migrates={!!e.spec?.services.some((s) => s.type === 'job' && s.exclusive)} /></Sheet>}
         {running && !deploying && may('deploy') && <Act icon={DeployIcon} request={['POST', `/environments/${id}/deploy`, {}]} success={e.status === 'created' ? 'Deploying' : 'Deploying again'}>{e.status === 'created' ? 'Deploy' : 'Redeploy'}</Act>}
         {!['deleting', 'deleted'].includes(e.status) && !deletedNow && may('delete') && <Confirm look="danger" icon={Trash2} aria-label="Delete" request={['DELETE', `/environments/${id}`]} success={`Deleting ${e.name}`} title={`Delete ${e.name}?`} text="Its address stops working and everything running in it is removed. This cannot be undone." action="Delete environment" onDone={() => setDeleted(true)} />}
-        {e.status === 'ready' && e.preview_url && <a href={e.preview_url} target="_blank" rel="noreferrer" className={buttonClass('main')}><ExternalLink size={16} />Open preview</a>}
+        {(e.status === 'ready' || kept) && e.preview_url && <a href={e.preview_url} target="_blank" rel="noreferrer" className={buttonClass('main')}><ExternalLink size={16} />Open preview</a>}
       </>}>
       <section className="panel mb-6 divide-y divide-line">
         {running && <div className="grid items-center gap-x-12 gap-y-5 p-5 md:grid-cols-[1.4fr_1fr]">
-          {e.status === 'created' ? <p className="text-quiet">Not deployed yet. It takes a place in the cluster once you deploy it.</p> : e.status.startsWith('stop') ? <p className="text-quiet">{e.status === 'stopped' ? 'Stopped. Its data and address are kept, and its time still runs.' : 'Stopping. Its data is kept.'}</p> : <Progress env={e} latest={deployments.data?.[0]} />}
+          {e.status === 'created' ? <p className="text-quiet">Not deployed yet. It takes a place in the cluster once you deploy it.</p> : e.status.startsWith('stop') ? <p className="text-quiet">{e.status === 'stopped' ? 'Stopped. Its data and address are kept, and its time still runs.' : 'Stopping. Its data is kept.'}</p> : e.status === 'cancelled' ? <p className="text-quiet">The last deployment was {e.status_message ?? 'cancelled'}. {worked ? `What ran before keeps running, from deployment ${worked.number}.` : 'Nothing has been deployed completely yet.'}</p> : <Progress env={e} latest={deployments.data?.[0]} />}
           <div className="flex items-start gap-4"><div className="flex-1"><Life env={e} ticks={32} /></div>{may('ttl.extend') && <Sheet title="Change time" text={`Ends ${when(e.expires_at)}`} trigger={<Button small icon={ClockIcon}>Extend</Button>}><Extend env={e} /></Sheet>}</div>
         </div>}
         {ending && <div className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft px-5 py-3" role="status"><p><span className="font-medium">Ends at {when(e.expires_at)}.</span> It is then deleted with its data.</p>{may('ttl.extend') && <Sheet title="Change time" text={`Ends ${when(e.expires_at)}`} trigger={<Button small icon={ClockIcon}>Keep it longer</Button>}><Extend env={e} /></Sheet>}</div>}
-        {e.status_message && isFailed(e.status) && <div className="p-5"><p role="alert" className="rounded-lg bg-bad-soft px-3.5 py-2.5 break-words text-bad">{e.status_message}</p></div>}
+        {e.status_message && isFailed(e.status) && <div className="p-5"><p role="alert" className="rounded-lg bg-bad-soft px-3.5 py-2.5 break-words text-bad">{e.status_message}</p>{kept && <p className="mt-3 text-quiet">Deployment {kept.number} was the last to work, and may still answer at this address.</p>}</div>}
         <dl className="grid gap-x-8 gap-y-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
           <Fact label="Address">{e.preview_url ? <><span className="min-w-0">{e.preview_url.replace(/^https?:\/\//, '')}</span><CopyButton text={e.preview_url} label="Copy address" /></> : 'None, nothing in it is public'}</Fact>
           <Fact label="Code">{e.source_branch}<Chip mono>{short(e.source_commit_sha)}</Chip></Fact>
