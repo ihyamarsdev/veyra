@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { blank, drop, fromFields, line, put, stageOf, toFields, users, words } from './edit.ts'
+import { starter } from './spec.ts'
+
+const plain = (v) => JSON.parse(JSON.stringify(v))
+const find = (spec, name) => spec.services.find((s) => s.name === name)
+
+test('a form that changes nothing changes nothing', () => {
+  const probe = { type: 'http', path: '/up', port: 9000, interval: '5s', failure_threshold: 3 }
+  const spec = {
+    services: [
+      { type: 'database', name: 'db', engine: 'postgresql', version: '16', storage: { size: '1Gi', class: 'gp3' }, resources: { requests: { cpu: '100m' }, limits: { memory: '1Gi' } } },
+      { type: 'job', name: 'seed', image: { repository: 'a/b', digest: `sha256:${'a'.repeat(64)}` }, command: ['sh', '-ec', "echo 'it''s'\necho \"$X\" \\ done"], args: ['--x'], run_as_user: 70, hooks: ['after_deploy'], exclusive: 'db', timeout: '2m', retries: 2, on_failure: 'continue',
+        variables: [{ key: 'A', value: '' }, { key: 'B', generated: 24 }, { key: 'C', secret_ref: { connection: 'application', name: 'K' } }], depends_on: ['db'] },
+      { type: 'container', name: 'web', image: { repository: 'web', tag: 'v1-${{ deployment.commit_sha }}' }, command: [], port: 80, replicas: 2, exposure: 'public', required: false, health: { startup: probe, readiness: probe, verify: { path: '/', expected_status: [200] } }, variables: [], depends_on: [] },
+    ],
+    stages: [{ name: 'One', services: ['db', 'web'] }],
+  }
+  for (const s of [spec, starter('shop')]) for (const x of s.services) {
+    const back = plain(fromFields(x, toFields(s, x)))
+    for (const k of Object.keys(x)) assert.deepEqual(back[k], plain(x[k]), `${x.name}.${k}`)
+    assert.deepEqual(plain(put(s, x.name, x, stageOf(s, x.name))).stages, s.stages)
+  }
+})
+
+test('commands survive being shown and read again', () => {
+  for (const all of [['/app/migrate', 'up'], ['sh', '-c', 'a "b" \'c\' \\d\n e'], ['', ' '], ['a\\'], []]) assert.deepEqual(words(line(all)), all)
+  assert.deepEqual(words(`sh -c "say \\"hi\\" $X"  b\\ c`), ['sh', '-c', 'say "hi" $X', 'b c'])
+})
+
+test('a new name is followed everywhere', () => {
+  const s = starter('shop')
+  find(s, 'shop').variables.push({ key: 'URL', value: 'x=${{ services.postgres.host }}:${{services.postgres.port}} services.postgres.host $${{ services.postgres.host }} ${{ services.postgres-2.host }}' })
+  const after = put(s, 'postgres', { ...find(s, 'postgres'), name: 'db' }, 'Infrastructure')
+  assert.deepEqual([find(after, 'migrate').exclusive, find(after, 'migrate').depends_on, find(after, 'migrate').variables[0].alias], ['db', ['db'], 'services.db.connection_url'])
+  assert.equal(find(after, 'shop').variables.at(-1).value, 'x=${{ services.db.host }}:${{services.db.port}} services.postgres.host $${{ services.postgres.host }} ${{ services.postgres-2.host }}')
+  assert.deepEqual(after.stages[0].services, ['db'])
+  assert.equal(find(put(s, 'shop', { ...find(s, 'shop'), name: 'web' }, 'Application'), 'migrate').image.from, 'web')
+})
+
+test('services find their stage, and leave it', () => {
+  let s = { services: [], stages: [] }
+  for (const kind of ['container', 'job', 'database']) { const x = blank(s, kind); s = put(s, null, x, toFields(s, x).stage) }
+  assert.deepEqual(s.stages.map((x) => [x.name, x.services]), [['Infrastructure', ['postgres']], ['Initialization', ['migrate']], ['Application', ['web']]])
+  const job = find(s, 'migrate')
+  assert.deepEqual(put(s, 'migrate', { ...job, hooks: ['before_delete'] }, 'Initialization').stages[1].services, [], 'it no longer runs in a deployment')
+  assert.deepEqual(put(s, 'migrate', job, 'Application').stages.map((x) => x.services), [['postgres'], [], ['web', 'migrate']])
+  const full = starter('shop'), left = drop(full, 'postgres')
+  assert.deepEqual([find(left, 'migrate').exclusive, find(left, 'shop').depends_on, left.stages[0].services], [undefined, ['migrate'], []])
+  assert.deepEqual([users(full, 'postgres'), users(full, 'shop')], [['migrate', 'shop'], ['migrate']])
+})

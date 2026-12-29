@@ -41,7 +41,7 @@ Everything is optional; the values above are the defaults, except that **no bran
 
 ## Blueprints
 
-A blueprint describes a whole environment: containers, a database, jobs, their order and their variables. Edit its draft under Blueprints, then publish it. Every publication is a new version that never changes. 
+A blueprint describes a whole environment: containers, a database, jobs, their order and their variables. Add services under Blueprints with **Add service**, or select one in the picture and choose **Edit**. Every save goes into the draft; what still has to be fixed is listed above the picture. Then publish it. Every publication is a new version that never changes. Under Versions, **Use as draft** goes back to one. The Definition tab holds the same as JSON, with settings the forms leave out.
 
 **Create environment** on a published blueprint makes one, on a cluster connected through an agent. Each has its own address, namespace, empty database, passwords and generated values. Image tags, variables, the address and the time can differ from the blueprint, and stay for later deployments. With **Deploy now** off, it takes no place in the cluster until its first deployment.
 

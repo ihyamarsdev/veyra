@@ -93,15 +93,15 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
 /** Closes the surrounding sheet; null outside one. */
 const Close = createContext<(() => void) | null>(null)
 
-/** A panel from the right. Its content is mounted fresh each time it opens. */
-export function Sheet({ trigger, title, text, wide, children }: { trigger: ReactNode; title: string; text?: ReactNode; wide?: boolean; children: ReactNode }) {
+/** A panel from the right. Its content is mounted fresh each time it opens. With `keep`, a click beside it loses nothing. */
+export function Sheet({ trigger, title, text, wide, keep, children }: { trigger: ReactNode; title: string; text?: ReactNode; wide?: boolean; keep?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="veil fixed inset-0 z-40 bg-black/45" />
-        <Dialog.Content aria-describedby={undefined} className={cx('sheet fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-line bg-panel shadow-2xl', wide ? 'max-w-2xl' : 'max-w-md')}>
+        <Dialog.Content aria-describedby={undefined} onInteractOutside={(e) => { if (keep) e.preventDefault() }} className={cx('sheet fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-line bg-panel shadow-2xl', wide ? 'max-w-2xl' : 'max-w-md')}>
           <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-4">
             <div><Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>{text && <p className="mt-1 text-quiet">{text}</p>}</div>
             <Dialog.Close asChild><Button look="ghost" small icon={X} aria-label="Close" /></Dialog.Close>

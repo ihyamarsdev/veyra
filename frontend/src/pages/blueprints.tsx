@@ -1,11 +1,13 @@
-import { Copy, Layers, Plus, Star, Trash2, TriangleAlert, Upload, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronRight, Copy, Layers, Pencil, Plus, Star, Trash2, TriangleAlert, Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { can, useAct, useBlueprints, useCatalog, useGet, type Application, type Blueprint, type BlueprintVersion, type Finding, type Project } from '../api'
+import { useQuery } from '@tanstack/react-query'
+import { call, can, useAct, useBlueprints, useCatalog, useGet, type Application, type Blueprint, type BlueprintVersion, type Finding, type Project } from '../api'
 import { Canvas } from '../canvas'
 import { CloneForm } from './clone'
-import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
+import { AddService, ServiceActions, SettingsForm, StageForm, saving } from './service'
+import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service } from '../spec'
 import { Act, Ago, Button, Chip, Choice, Confirm, Empty, Form, Loaded, Page, Problem, Row, Rows, Sheet, Skeleton, Text, Unavailable, cx, person, slugify, useFields, useShell } from '../ui'
 
 const target = (b: Blueprint) => ({ organization_id: b.organization_id, project_id: b.project_id, application_id: b.application_id })
@@ -53,7 +55,8 @@ export function Blueprints() {
 
 const Fact = ({ label, children }: { label: string; children: ReactNode }) => <div className="flex justify-between gap-4 py-2.5"><dt className="shrink-0 text-quiet">{label}</dt><dd className="min-w-0 text-right break-words">{children}</dd></div>
 
-function Inspector({ spec, id, close }: { spec: Spec; id: string; close: () => void }) {
+function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; editable: boolean; id: string; close: () => void }) {
+  const spec = blueprint.draft
   const gateway = id.startsWith('gateway:')
   const name = gateway ? id.slice(8) : id
   const s = spec.services.find((x) => x.name === name)
@@ -71,6 +74,7 @@ function Inspector({ spec, id, close }: { spec: Spec; id: string; close: () => v
   return (
     <aside aria-label={`Details of ${name}`} onKeyDown={(e) => { if (e.key === 'Escape') close() }} className="absolute inset-y-0 right-0 z-20 w-full overflow-auto border-l border-line bg-panel shadow-2xl sm:w-96">
       <div className="flex items-center justify-between border-b border-line px-5 py-3.5"><h2 className="truncate">{gateway ? 'Preview gateway' : name}</h2><Button autoFocus look="ghost" small icon={X} aria-label="Close" onClick={close} /></div>
+      {editable && !gateway && <ServiceActions key={name} blueprint={blueprint} name={name} onGone={close} />}
       <dl className="divide-y divide-line px-5 py-2">{facts.map(([k, v]) => <Fact key={k} label={k}>{v}</Fact>)}</dl>
       {variables.length > 0 && <div className="border-t border-line px-5 py-4"><h3 className="mb-2 font-medium">Variables</h3><ul className="space-y-2.5">{variables.map((v) => (
         <li key={v.key}><code className="block text-xs break-all">{v.key}</code><span className="text-xs break-all text-quiet">{v.alias ? <>Reference to <code>{v.alias}</code></> : v.secret_ref ? `Secret ${v.secret_ref.name} in ${v.secret_ref.connection}` : v.generated ? `Random secret of ${v.generated} characters` : <code>{v.value || '(empty)'}</code>}</span></li>))}</ul></div>}
@@ -78,17 +82,23 @@ function Inspector({ spec, id, close }: { spec: Spec; id: string; close: () => v
   )
 }
 
-function Stages({ spec }: { spec: Spec }) {
+function Stages({ blueprint, editable, onOpen }: { blueprint: Blueprint; editable: boolean; onOpen: (service: string) => void }) {
+  const spec = blueprint.draft
+  const swapped = (i: number, by: number) => { const s = [...spec.stages]; [s[i], s[i + by]] = [s[i + by], s[i]]; return saving(blueprint, { ...spec, stages: s }) }
   const others = spec.services.filter((s) => s.type === 'job' && !s.hooks.includes('before_deploy'))
   const Card = ({ name }: { name: string }) => {
     const s = spec.services.find((x) => x.name === name)
-    return <li className="rounded-lg border border-line bg-card px-3.5 py-3"><p className="truncate font-medium">{name}</p><p className="text-[13px] text-quiet">{s ? { container: 'Container', database: 'Database', job: 'Job' }[s.type] : 'Unknown service'}{s && dependsOn(s).length > 0 && `, waits for ${dependsOn(s).join(', ')}`}</p></li>
+    return <li className="relative rounded-lg border border-line bg-card px-3.5 py-3 hover:border-accent/50"><button type="button" className="block max-w-full truncate font-medium after:absolute after:inset-0" onClick={() => onOpen(name)}>{name}</button><p className="text-[13px] text-quiet">{s ? { container: 'Container', database: 'Database', job: 'Job' }[s.type] : 'Unknown service'}{s && dependsOn(s).length > 0 && `, waits for ${dependsOn(s).join(', ')}`}</p></li>
   }
   return (
     <div className="space-y-6">
-      <p className="text-quiet">Stages run one after the other. Services within a stage start together, unless one waits for another.</p>
+      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-quiet">Stages run one after the other. Services within a stage start together, unless one waits for another.</p>{editable && <Sheet title="New stage" trigger={<Button small icon={Plus}>Add stage</Button>}><StageForm blueprint={blueprint} index={null} /></Sheet>}</div>
       <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {spec.stages.map((s, i) => <li key={i} className="panel p-4"><p className="mb-3 font-semibold"><span className="mr-2 font-mono text-xs text-quiet">{i + 1}</span>{s.name}</p><ul className="space-y-2">{s.services.map((n) => <Card key={n} name={n} />)}{!s.services.length && <li className="text-quiet">Empty</li>}</ul></li>)}
+        {spec.stages.map((s, i) => <li key={i} className="panel p-4"><p className="mb-3 font-semibold"><span className="mr-2 font-mono text-xs text-quiet">{i + 1}</span>{s.name}</p>{editable && <div className="-mt-1 mb-3 flex gap-1">
+          <Act small look="ghost" icon={ArrowLeft} aria-label={`Move ${s.name} earlier`} title="Earlier" disabled={i === 0} request={swapped(i, -1)} success="Draft saved" />
+          <Act small look="ghost" icon={ArrowRight} aria-label={`Move ${s.name} later`} title="Later" disabled={i === spec.stages.length - 1} request={swapped(i, 1)} success="Draft saved" />
+          <Sheet title={`Rename ${s.name}`} trigger={<Button small look="ghost" icon={Pencil} aria-label={`Rename ${s.name}`} title="Rename" />}><StageForm blueprint={blueprint} index={i} /></Sheet>
+          {!s.services.length && <Act small look="ghost" icon={Trash2} aria-label={`Remove ${s.name}`} title="Remove" request={saving(blueprint, { ...spec, stages: spec.stages.filter((_, n) => n !== i) })} success="Draft saved" />}</div>}<ul className="space-y-2">{s.services.map((n) => <Card key={n} name={n} />)}{!s.services.length && <li className="text-quiet">Empty</li>}</ul></li>)}
         <li className="panel border-dashed p-4"><p className="mb-3 font-semibold"><span className="mr-2 font-mono text-xs text-quiet">{spec.stages.length + 1}</span>Verification</p><p className="text-quiet">Checks HTTP, routing and TLS. Always last.</p></li>
       </ol>
       {others.length > 0 && <div><h2 className="mb-3">Outside a deployment</h2><ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{others.map((s) => <Card key={s.name} name={s.name} />)}</ul></div>}
@@ -96,8 +106,21 @@ function Stages({ spec }: { spec: Spec }) {
   )
 }
 
-const Findings = ({ rows }: { rows: Finding[] }) => (
-  <ul className="space-y-1.5">{rows.map((f, i) => <li key={i} className={cx('flex gap-2.5 rounded-lg px-3 py-2', f.severity === 'error' ? 'bg-bad-soft text-bad' : 'bg-raise text-warn')}><TriangleAlert size={15} className="mt-0.5 shrink-0" /><span className="min-w-0"><span className="sr-only">{f.severity}: </span><code className="text-xs break-all">{f.path}</code><span className="block text-ink">{f.message}</span></span></li>)}</ul>
+/** What stands between the draft and publishing. Checked again after every save. */
+function Mistakes({ b, onOpen }: { b: Blueprint; onOpen: (service: string) => void }) {
+  const found = useQuery({ queryKey: [`/blueprints/${b.id}/validate`, b.draft_revision], queryFn: () => call<Finding[]>('POST', `/blueprints/${b.id}/validate`, {}) })
+  const rows = found.data ?? [], errors = rows.filter((f) => f.severity === 'error').length
+  if (!rows.length || !b.draft.services.length) return null
+  return (
+    <details className="group border-b border-line bg-panel px-4 sm:px-6">
+      <summary className={cx('flex cursor-pointer items-center gap-2 py-2.5 font-medium', errors ? 'text-bad' : 'text-warn')}><TriangleAlert size={15} />{errors ? `${errors} ${errors === 1 ? 'thing' : 'things'} to fix before publishing` : `${rows.length} ${rows.length === 1 ? 'thing' : 'things'} to look at`}<ChevronRight size={15} className="transition-transform group-open:rotate-90" /></summary>
+      <div className="max-h-60 overflow-auto pb-4"><Findings rows={rows} onOpen={(path) => { const s = b.draft.services.find((s) => path === `services.${s.name}` || path.startsWith(`services.${s.name}.`)); return s && (() => onOpen(s.name)) }} /></div>
+    </details>
+  )
+}
+
+const Findings = ({ rows, onOpen }: { rows: Finding[]; onOpen?: (path: string) => (() => void) | undefined }) => (
+  <ul className="space-y-1.5">{rows.map((f, i) => <li key={i} className={cx('flex gap-2.5 rounded-lg px-3 py-2', f.severity === 'error' ? 'bg-bad-soft text-bad' : 'bg-raise text-warn')}><TriangleAlert size={15} className="mt-0.5 shrink-0" /><span className="min-w-0"><span className="sr-only">{f.severity}: </span><code className="text-xs break-all">{f.path}</code><span className="block text-ink">{f.message}</span></span>{onOpen?.(f.path) && <button type="button" className="link ml-auto shrink-0 self-start" onClick={onOpen(f.path)}>Show</button>}</li>)}</ul>
 )
 
 function Editor({ blueprint, editable }: { blueprint: Blueprint; editable: boolean }) {
@@ -180,29 +203,33 @@ function Opened({ b }: { b: Blueprint }) {
   const isDefault = project.data?.default_blueprint_id === b.id
   // Both sides come from the same server type, so equal content means equal text.
   const unpublished = versions.data && JSON.stringify(versions.data[0]?.spec) !== JSON.stringify(b.draft)
-  const tabs = ['Architecture', 'Stages', 'Definition', 'Versions']
+  const tabs = ['Architecture', 'Stages', 'Settings', 'Definition', 'Versions']
   const tab = tabs.find((t) => t === params.get('tab')) ?? 'Architecture'
+  const show = (service: string) => { setParams({ tab: 'Architecture' }, { replace: true }); setOpen(service) }
   return (
     <div className="flex h-[calc(100dvh-62px-3.5rem)] flex-col md:h-[calc(100dvh-62px)]">
       <h1 className="sr-only">{b.name}</h1>
       <div className="flex flex-wrap items-center justify-between gap-x-4 border-b border-line bg-panel px-4 sm:px-6">
-        <div role="tablist" aria-label="Blueprint" className="flex gap-5 overflow-x-auto">{tabs.map((t) => <button key={t} type="button" role="tab" aria-selected={t === tab} onClick={() => { setOpen(null); setParams({ tab: t }, { replace: true }) }} className={cx('h-[54px] shrink-0 border-b-2 font-medium -outline-offset-2', t === tab ? 'border-accent text-accent' : 'border-transparent text-quiet hover:text-ink')}>{t}</button>)}</div>
-        <div className="flex items-center gap-2 py-2.5">
+        <div role="tablist" aria-label="Blueprint" className="flex max-w-full gap-5 overflow-x-auto">{tabs.map((t) => <button key={t} type="button" role="tab" aria-selected={t === tab} onClick={() => { setOpen(null); setParams({ tab: t }, { replace: true }) }} className={cx('h-[54px] shrink-0 border-b-2 font-medium -outline-offset-2', t === tab ? 'border-accent text-accent' : 'border-transparent text-quiet hover:text-ink')}>{t}</button>)}</div>
+        <div className="flex flex-wrap items-center gap-2 py-2.5">
           <span className="text-quiet max-xl:hidden">{b.latest_version ? `Version ${b.latest_version}` : 'Not published'}{unpublished && b.latest_version > 0 && ', draft has changes'}</span>{isDefault && <Chip>Default</Chip>}
           {!isDefault && project.data && can(me, 'project.update', target(b)) && <Act small look="ghost" icon={Star} aria-label="Make default" title="Make default" request={['PUT', `/projects/${b.project_id}/default-blueprint`, { blueprint_id: b.id }]} success={`${b.name} is now the default`} />}
           {may('create') && <Sheet title="Duplicate blueprint" trigger={<Button small look="ghost" icon={Copy} aria-label="Duplicate" title="Duplicate" />}><Duplicate blueprint={b} /></Sheet>}
           {may('delete') && <Confirm small look="ghost" icon={Trash2} aria-label="Delete" request={['DELETE', `/blueprints/${b.id}`]} success={`${b.name} deleted`} title={`Delete ${b.name}?`} text="No new environments can start from it. Those that already run are not affected." action="Delete blueprint" onDone={() => go('/blueprints')} />}
+          {may('update') && <AddService blueprint={b} />}
           {b.latest_version > 0 && may('clone') && can(me, 'environment.create', target(b)) && <Sheet title="New environment" text={`Everything in ${b.name}, with data and passwords of its own.`} trigger={<Button small look={unpublished ? 'plain' : 'main'} icon={Plus}>Create environment</Button>}><CloneForm blueprint={b} /></Sheet>}
           {may('update') && unpublished && <Sheet title={`Publish ${b.name}`} trigger={<Button small look="main" icon={Upload}>Publish</Button>}><PublishForm blueprint={b} /></Sheet>}
         </div>
       </div>
+      {may('update') && <Mistakes b={b} onOpen={show} />}
       <div role="tabpanel" aria-label={tab} className="relative min-h-0 flex-1">
-        {tab === 'Architecture' ? (picture.nodes.length ? <><Canvas id={b.id} {...picture} selected={open} onOpen={setOpen} />{open && <Inspector spec={b.draft} id={open} close={() => setOpen(null)} />}</>
-          : <Empty icon={Layers} title="This blueprint is empty" action={may('update') && <button type="button" className="link" onClick={() => setParams({ tab: 'Definition' })}>Write its definition</button>}>Add services, and they appear here with their connections.</Empty>)
+        {tab === 'Architecture' ? (picture.nodes.length ? <><Canvas id={b.id} {...picture} selected={open} onOpen={setOpen} />{open && <Inspector blueprint={b} editable={may('update')} id={open} close={() => setOpen(null)} />}</>
+          : <Empty icon={Layers} title="This blueprint is empty" action={may('update') && <AddService blueprint={b} />}>Add services, and they appear here with their connections.</Empty>)
           : <div className="h-full overflow-auto"><div className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
-            {tab === 'Stages' && <Stages spec={b.draft} />}
+            {tab === 'Stages' && <Stages blueprint={b} editable={may('update')} onOpen={show} />}
+            {tab === 'Settings' && <SettingsForm key={JSON.stringify([b.draft.domain, b.draft.lifecycle])} blueprint={b} editable={may('update')} />}
             {tab === 'Definition' && <Editor blueprint={b} editable={may('update')} />}
-            {tab === 'Versions' && <div className="panel"><Loaded query={versions} empty={<Empty icon={Upload} title="Not published yet">Publishing the draft creates version 1.</Empty>}>{(rows) => <Rows>{rows.map((v) => <Row key={v.version} end={<span className="text-quiet"><Ago t={v.created_at} /> by {person(v.created_by)}</span>}><p className="font-medium">Version {v.version}</p><p className="text-quiet">{v.note || `${v.spec.services.length} services`}</p></Row>)}</Rows>}</Loaded></div>}
+            {tab === 'Versions' && <div className="panel"><Loaded query={versions} empty={<Empty icon={Upload} title="Not published yet">Publishing the draft creates version 1.</Empty>}>{(rows) => <Rows>{rows.map((v) => <Row key={v.version} end={<><span className="text-quiet"><Ago t={v.created_at} /> by {person(v.created_by)}</span>{may('update') && JSON.stringify(v.spec) !== JSON.stringify(b.draft) && <Confirm small request={saving(b, v.spec)} success={`The draft is version ${v.version} again`} title={`Go back to version ${v.version}?`} text="The draft is replaced. Changes in it that were never published are lost. Nothing changes for new environments until you publish." action="Replace draft">Use as draft</Confirm>}</>}><p className="font-medium">Version {v.version}</p><p className="text-quiet">{v.note || `${v.spec.services.length} services`}</p></Row>)}</Rows>}</Loaded></div>}
           </div></div>}
       </div>
     </div>

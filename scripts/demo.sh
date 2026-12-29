@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Veyra on this computer to click around in, with an emulated EKS and ECR (see e2e-floci.sh).
+#   scripts/demo.sh          builds everything from nothing, a few minutes; earlier demo data is lost
+#   scripts/demo.sh restart  after a code change: new server and pages, same data
+#   scripts/demo.sh stop     removes it all
+# Everything is kept in memory, so after the computer restarts it has to be made again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+state=$PWD/target/demo; mkdir -p "$state"
+
+halt() { [ ! -f "$state/pids" ] || while read -r p; do kill "$p" 2>/dev/null || true; done <"$state/pids"; rm -f "$state/pids"; }
+up() { local log=$1; shift; setsid nohup "$@" >"$state/$log.log" 2>&1 </dev/null & echo $! >>"$state/pids"; }
+serve() {
+  set -a; . "$state/env"; set +a
+  METRICS_ADDR=127.0.0.1:18091 up api target/debug/eph-api
+  local n=60; until curl -sf -o /dev/null http://127.0.0.1:18090/; do n=$((n - 1)); [ $n -gt 0 ] || { tail -5 "$state/api.log" >&2; exit 1; }; sleep .5; done
+  METRICS_ADDR=127.0.0.1:18092 up worker target/debug/eph-worker
+  METRICS_ADDR=127.0.0.1:18093 up scheduler target/debug/eph-scheduler
+  up relay node scripts/demo.mjs relay
+}
+build() { cargo build -q --bins & local rust=$!; (cd frontend && { [ -d node_modules ] || npm ci --silent; } && npm run --silent build >/dev/null); wait $rust; }
+
+case "${1:-start}" in
+  start)
+    build; halt; docker rm -f veyra-floci-web >/dev/null 2>&1 || true
+    TMPDIR=$state KEEP=1 scripts/e2e-floci.sh "$PWD/scripts/demo.sh" inside
+    echo "http://localhost:18090  demo@example.com  demo-password-local" ;;
+  restart)
+    [ -f "$state/pids" ] || { echo "no demo is running" >&2; exit 1; }
+    build; halt; sleep 1; serve ;;
+  stop)
+    halt; docker rm -f -v veyra-floci-web veyra-floci veyra-floci-pg >/dev/null 2>&1 || true; rm -rf "$state" ;;
+  inside) # called by e2e-floci.sh, once there is a cluster
+    docker exec veyra-floci-pg psql -q -U postgres -c 'create database demo'
+    (umask 077; { env | grep -E '^(AWS_|E2E_)[A-Z0-9_]*='; cat <<V
+DATABASE_URL=${TEST_DATABASE_URL%/*}/demo
+MASTER_KEY=$(openssl rand -base64 32)
+PUBLIC_URL=http://localhost:18090
+STATIC_DIR=$PWD/frontend/dist
+LISTEN_ADDR=127.0.0.1:18090
+REQUESTS_PER_MINUTE=6000
+V
+    } | sed -E "s/=(.*)/='\1'/" >"$state/env")
+    serve
+    docker run -d --name veyra-floci-web --network host alpine/socat:1.8.0.3 tcp-listen:80,bind=127.0.0.2,fork,reuseaddr tcp:127.0.0.1:58082 >/dev/null
+    node scripts/demo.mjs ;;
+  *) echo "usage: scripts/demo.sh [restart|stop]" >&2; exit 2 ;;
+esac

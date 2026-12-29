@@ -1,15 +1,15 @@
 /** A blueprint's content, as `crates/core/src/spec.rs` defines it. */
 type Amounts = { cpu?: string | null; memory?: string | null }
-export type Probe = { type: 'http' | 'https' | 'tcp'; path?: string | null; port?: number | null }
+export type Probe = { type: 'http' | 'https' | 'tcp'; path?: string | null; port?: number | null; [more: string]: unknown }
 export type Variable = { key: string; value?: string; alias?: string; secret_ref?: { connection: string; name: string }; generated?: number }
 type Image = { repository?: string; tag?: string; digest?: string; from?: string }
 type Common = { name: string; resources?: { requests?: Amounts; limits?: Amounts } }
 export type Container = Common & {
-  type: 'container'; image: Image; port: number; replicas?: number; command?: string[]; exposure?: 'public' | 'internal'
-  health?: { startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; depends_on?: string[]
+  type: 'container'; image: Image; port: number; replicas?: number; command?: string[]; args?: string[]; run_as_user?: number; required?: boolean; exposure?: 'public' | 'internal'
+  health?: { verify?: { path: string; expected_status?: number[] }; startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; depends_on?: string[]
 }
 export type Database = Common & { type: 'database'; engine: 'postgresql'; version: string; storage: { size: string; class?: string | null } }
-export type Job = Common & { type: 'job'; image: Image; command?: string[]; hooks: string[]; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
+export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
 export type Service = Container | Database | Job
 export type Spec = {
   services: Service[]; stages: { name: string; services: string[] }[]

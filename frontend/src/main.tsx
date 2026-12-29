@@ -48,7 +48,7 @@ createRoot(document.getElementById('root')!).render(
           </Route>
         </Routes>
       </BrowserRouter>
-      <Toaster position="top-center" toastOptions={{ style: { background: 'var(--veyra-surface)', color: 'var(--veyra-text)', borderColor: 'var(--veyra-border)', fontFamily: 'inherit' } }} />
+      <Toaster position="bottom-left" offset={{ left: 80, bottom: 72 }} toastOptions={{ style: { background: 'var(--veyra-surface)', color: 'var(--veyra-text)', borderColor: 'var(--veyra-border)', fontFamily: 'inherit' } }} />
     </QueryClientProvider>
   </StrictMode>,
 )
