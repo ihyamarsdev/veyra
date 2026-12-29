@@ -1,0 +1,8 @@
+apiVersion: v2
+name: veyra-agent
+description: Connects an existing cluster to Veyra through an outbound agent, with a pool of preview namespaces
+type: application
+version: 0.2.0
+appVersion: "0.2.0"
+# ValidatingAdmissionPolicy is stable from here on.
+kubeVersion: ">=1.30.0-0"

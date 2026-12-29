@@ -1,0 +1,15 @@
+[package]
+name = "eph-database"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+eph-core.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+utoipa.workspace = true
+uuid.workspace = true

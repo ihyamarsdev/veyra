@@ -1,0 +1,39 @@
+[package]
+name = "eph-api"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+eph-core.workspace = true
+eph-agent-protocol.workspace = true
+eph-registry.workspace = true
+eph-database.workspace = true
+eph-rbac.workspace = true
+eph-auth.workspace = true
+eph-queue.workspace = true
+eph-github.workspace = true
+eph-kubernetes.workspace = true
+eph-environment.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+hex.workspace = true
+hmac.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+tokio-tungstenite.workspace = true

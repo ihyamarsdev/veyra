@@ -1,0 +1,68 @@
+{{- /* What RBAC cannot express: which fields the agent may set. Evaluated inside the API server, so
+there is no webhook to fail, and only for this one ServiceAccount, so staging is never involved. */}}
+{{- $images := append .Values.workloads.allowedImages .Values.image.repository | uniq }}
+{{- define "agent.policy" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: veyra-agent-{{ .resource }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [{{ .group | quote }}]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [{{ .resource }}]
+  matchConditions:
+    - name: agent
+      expression: request.userInfo.username == {{ .user | quote }}
+  validations:
+    {{- range .rules }}
+    - expression: {{ index . 0 | quote }}
+      message: {{ index . 1 | quote }}
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: veyra-agent-{{ .resource }}
+spec:
+  policyName: veyra-agent-{{ .resource }}
+  validationActions: [Deny]
+{{- end }}
+{{- $user := include "agent.user" . }}
+{{- $owned := list "has(object.metadata.labels) && 'ephemeral.platform/environment' in object.metadata.labels && 'ephemeral.platform/service' in object.metadata.labels" "the owning environment and service must be labelled" }}
+{{- $unowned := list "!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)" "no owner references or finalizers" }}
+{{- $pod := list
+  (list "object.spec.template.spec.serviceAccountName == 'preview' && object.spec.template.spec.automountServiceAccountToken == false" "previews run as the powerless ServiceAccount")
+  (list "!has(object.spec.template.spec.volumes) || object.spec.template.spec.volumes.size() == 0" "previews mount nothing but a database's own volume")
+  (list "!has(object.spec.template.spec.imagePullSecrets) && object.spec.template.spec.containers.size() == 1" "one container, no pull secrets")
+  (list (printf "!has(object.spec.template.spec.initContainers) || object.spec.template.spec.initContainers.all(c, c.image.startsWith('%s@sha256:') && c.command == ['eph-agent', 'wait'])" .Values.image.repository) "nothing but the agent's own wait runs before it")
+  (list "!has(object.spec.template.spec.nodeName) && !has(object.spec.template.spec.priorityClassName) && !has(object.spec.template.spec.tolerations)" "no say in scheduling")
+  (list (printf "object.spec.template.spec.containers.all(c, %s.exists(i, c.image.startsWith(i + '@sha256:')))" (toJson $images | replace "\"" "'")) "images come from the allowlist, by digest")
+}}
+{{- include "agent.policy" (dict "user" $user "group" "apps" "resource" "deployments" "rules" (concat (list $owned $unowned
+  (list (printf "object.spec.replicas <= %v" (int .Values.workloads.maxReplicas)) "too many replicas")) $pod
+)) }}
+{{- include "agent.policy" (dict "user" $user "group" "batch" "resource" "jobs" "rules" (concat (list $owned $unowned
+  (list "!has(object.spec.parallelism) || object.spec.parallelism <= 1" "a job runs one pod at a time")) $pod
+)) }}
+{{- include "agent.policy" (dict "user" $user "group" "apps" "resource" "statefulsets" "rules" (concat (list $owned $unowned
+  (list "object.spec.replicas <= 1" "a database has one replica")
+  (list (printf "has(object.spec.volumeClaimTemplates) && object.spec.volumeClaimTemplates.size() == 1 && object.spec.volumeClaimTemplates.all(v, has(v.spec.storageClassName) && v.spec.storageClassName in %s)" (toJson .Values.databases.storageClasses | replace "\"" "'")) "storage classes come from the allowlist")
+  (list (printf "object.spec.volumeClaimTemplates.all(v, quantity(v.spec.resources.requests['storage']).compareTo(quantity('%s')) <= 0)" .Values.databases.maxStorage) "too much storage")) $pod
+)) }}
+{{- include "agent.policy" (dict "user" $user "group" "" "resource" "services" "rules" (list $owned $unowned
+  (list "object.spec.type == 'ClusterIP' && (!has(object.spec.externalIPs) || object.spec.externalIPs.size() == 0)" "previews are reached through the gateway only")
+)) }}
+{{- include "agent.policy" (dict "user" $user "group" "gateway.networking.k8s.io" "resource" "httproutes" "rules" (list $owned $unowned
+  (list (printf "has(object.spec.hostnames) && object.spec.hostnames.size() > 0 && object.spec.hostnames.all(h, h.endsWith('.%s') && !h.startsWith('*'))" .Values.preview.domain) "hosts must be under the preview domain")
+  (list (printf "has(object.spec.parentRefs) && object.spec.parentRefs.all(p, p.name == '%s' && has(p.namespace) && p.namespace == '%s')" .Values.gateway.name .Values.gateway.namespace) "routes attach to the approved gateway")
+  (list "object.spec.rules.all(r, !has(r.filters) && has(r.backendRefs) && r.backendRefs.all(b, !has(b.namespace) && (!has(b.kind) || b.kind == 'Service')))" "routes lead to the preview's own services")
+)) }}
+{{- include "agent.policy" (dict "user" $user "group" "" "resource" "secrets" "rules" (list $unowned
+  (list (printf "object.metadata.name == 'app' || (object.metadata.name == 'veyra-agent-identity' && object.metadata.namespace == '%s')" .Release.Namespace) "only the preview's own secret, and the agent's identity")
+  (list "object.type == 'Opaque'" "no service account tokens or registry logins")
+)) }}

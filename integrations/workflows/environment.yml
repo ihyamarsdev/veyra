@@ -1,0 +1,76 @@
+# Copy to .github/workflows/ and replace every value in capitals. Pin actions to a commit SHA.
+name: Veyra Environment
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [create, deploy, redeploy, start, stop, delete]
+        default: deploy
+      branch: {type: string, required: true}
+      commit_sha: {type: string, description: "Empty means the newest on the branch"}
+      blueprint: {type: string, description: "Empty means the default blueprint"}
+      name: {type: string, required: true, default: staging}
+      ttl: {type: string, default: 24h}
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: veyra-env-${{ inputs.name }}
+
+env:
+  VEYRA_API_URL: https://VEYRA_HOST
+  VEYRA_PROJECT: SERVICE
+  AWS_REGION: ap-southeast-3
+  IMAGE: ACCOUNT.dkr.ecr.ap-southeast-3.amazonaws.com/SERVICE
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      ACTION: ${{ inputs.action }}
+      BRANCH: ${{ inputs.branch }}
+      NAME: ${{ inputs.name }}
+      TTL: ${{ inputs.ttl }}
+      BLUEPRINT: ${{ inputs.blueprint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha || inputs.branch }}
+      - id: git
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - if: inputs.action == 'create' || inputs.action == 'deploy'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::ACCOUNT:role/github-ecr-push
+          aws-region: ${{ env.AWS_REGION }}
+      - if: inputs.action == 'create' || inputs.action == 'deploy'
+        uses: aws-actions/amazon-ecr-login@v2
+      - if: inputs.action == 'create' || inputs.action == 'deploy'
+        env:
+          SHA: ${{ steps.git.outputs.sha }}
+        run: |
+          docker manifest inspect "$IMAGE:$SHA" >/dev/null 2>&1 || {
+            docker build -t "$IMAGE:$SHA" .
+            docker push "$IMAGE:$SHA"
+          }
+      - uses: YOUR_ORG/setup-veyra@v1
+      - env:
+          SHA: ${{ steps.git.outputs.sha }}
+        run: |
+          veyra auth login --github-oidc
+          case "$ACTION" in
+            create)
+              veyra environment clone ${BLUEPRINT:+--blueprint "$BLUEPRINT"} --name "$NAME" \
+                --branch "$BRANCH" --commit "$SHA" --image "SERVICE=$SHA" --ttl "$TTL" ;;
+            deploy)
+              veyra environment deploy ${BLUEPRINT:+--blueprint "$BLUEPRINT"} --name "$NAME" \
+                --branch "$BRANCH" --commit "$SHA" --image "SERVICE=$SHA" --ttl "$TTL" --wait ;;
+            redeploy) veyra environment deploy --name "$NAME" --redeploy --wait ;;
+            start)    veyra environment start --name "$NAME" --wait ;;
+            stop)     veyra environment stop --name "$NAME" --wait ;;
+            delete)   veyra environment delete --name "$NAME" --yes ;;
+          esac

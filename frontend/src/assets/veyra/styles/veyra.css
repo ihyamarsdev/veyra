@@ -1,0 +1,50 @@
+/* Colors of the UI kit of 2026-12-28. `solid` fills buttons; `primary` is for text and lines. */
+@font-face { font-family: "DM Mono"; src: url("../fonts/DMMono_400Regular.ttf"); font-display: swap; }
+:root {
+  --veyra-primary: #6246d3;
+  --veyra-solid: #6345d0;
+  --veyra-tint: #ece8ff;
+  --veyra-background: #fafafd;
+  --veyra-canvas: #f4f5fa;
+  --veyra-dots: #d8d9e7;
+  --veyra-surface: #ffffff;
+  --veyra-card: #ffffff;
+  --veyra-text: #1c1d2c;
+  --veyra-muted: #626479;
+  --veyra-border: #dedfeb;
+  --veyra-outline: #cccdda;
+  --veyra-edge: #8266e5;
+  --veyra-ready: #037952;
+  --veyra-deploying: #235bb5;
+  --veyra-failed: #b52d3a;
+  --veyra-expired: #626479;
+  --veyra-warning: #955500;
+  --veyra-radius: 10px;
+  --veyra-font: Inter, system-ui, sans-serif;
+}
+[data-theme="dark"] {
+  --veyra-primary: #a995ff;
+  --veyra-solid: #7355e7;
+  --veyra-tint: #292341;
+  --veyra-background: #101015;
+  --veyra-canvas: #0d0e13;
+  --veyra-dots: #292a35;
+  --veyra-surface: #15161c;
+  --veyra-card: #191a21;
+  --veyra-text: #f2f2f7;
+  --veyra-muted: #9697ab;
+  --veyra-border: #2a2b35;
+  --veyra-outline: #373843;
+  --veyra-edge: #8e76e4;
+  --veyra-ready: #53dda2;
+  --veyra-deploying: #80b9ff;
+  --veyra-failed: #fd858b;
+  --veyra-expired: #9697ab;
+  --veyra-warning: #f7bd62;
+}
+.veyra-badge { display:inline-flex; gap:6px; align-items:center; padding:3px 8px; border-radius:6px; font-size:12px; background:color-mix(in srgb, currentColor 11%, transparent); }
+.veyra-ready { color:var(--veyra-ready); }
+.veyra-deploying { color:var(--veyra-deploying); }
+.veyra-failed { color:var(--veyra-failed); }
+.veyra-expired { color:var(--veyra-expired); }
+.veyra-warning { color:var(--veyra-warning); }

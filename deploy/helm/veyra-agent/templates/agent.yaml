@@ -1,0 +1,122 @@
+{{- if lt (len .Values.pool.namespaces) 2 }}{{ fail "verification needs at least two pool namespaces" }}{{ end }}
+{{- if has .Release.Namespace .Values.pool.namespaces }}{{ fail "the agent's namespace cannot be in the pool" }}{{ end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: veyra-agent
+  labels: {{- include "agent.labels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: veyra-agent
+  labels: {{- include "agent.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # Two agents would take the connection from each other.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "agent.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "agent.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: veyra-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: {{ include "agent.image" . }}
+          command: [eph-agent]
+          env:
+            - {name: VEYRA_URL, value: {{ required "veyra.url is required" .Values.veyra.url | quote }}}
+            - {name: CLUSTER_ID, value: {{ required "veyra.clusterId is required" .Values.veyra.clusterId | quote }}}
+            - name: AGENT_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - {name: PREVIEW_DOMAIN, value: {{ required "preview.domain is required" .Values.preview.domain | quote }}}
+            - {name: PREVIEW_SCHEME, value: {{ .Values.preview.scheme | quote }}}
+            - {name: GATEWAY_NAME, value: {{ required "gateway.name is required" .Values.gateway.name | quote }}}
+            - {name: GATEWAY_NAMESPACE, value: {{ required "gateway.namespace is required" .Values.gateway.namespace | quote }}}
+            - {name: GATEWAY_SECTION, value: {{ .Values.gateway.sectionName | quote }}}
+            - {name: POOL_NAMESPACES, value: {{ join "," .Values.pool.namespaces | quote }}}
+            - {name: ALLOWED_IMAGES, value: {{ join "," .Values.workloads.allowedImages | quote }}}
+            - {name: MAX_REPLICAS, value: {{ .Values.workloads.maxReplicas | quote }}}
+            - {name: MAX_CPU, value: {{ .Values.workloads.maxCpu | quote }}}
+            - {name: MAX_MEMORY, value: {{ .Values.workloads.maxMemory | quote }}}
+            - {name: STORAGE_CLASSES, value: {{ join "," .Values.databases.storageClasses | quote }}}
+            - {name: MAX_STORAGE, value: {{ .Values.databases.maxStorage | quote }}}
+            - {name: DATABASE_USER, value: {{ .Values.databases.runAsUser | quote }}}
+            - {name: OFFLINE_CLEANUP, value: {{ .Values.offlineCleanup | quote }}}
+            - {name: CANARY_IMAGE, value: {{ include "agent.image" . | quote }}}
+            - {name: STAGING_ENDPOINTS, value: {{ join "," .Values.verification.stagingEndpoints | quote }}}
+            - {name: GATEWAY_ADDRESS, value: {{ .Values.verification.gatewayAddress | quote }}}
+            {{- range $k, $v := .Values.extraEnv }}
+            - {name: {{ $k }}, value: {{ $v | quote }}}
+            {{- end }}
+          volumeMounts:
+            - {name: enrollment, mountPath: /enrollment, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: enrollment
+          secret:
+            secretName: {{ .Values.enrollment.secretName }}
+            # The agent keeps running on its own identity after this is removed.
+            optional: true
+            items: [{key: {{ .Values.enrollment.key }}, path: token}]
+---
+# Its identity and ledger, and nothing else in this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: veyra-agent
+rules:
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [veyra-agent-identity]
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [veyra-agent-ledger]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: veyra-agent
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: veyra-agent}
+subjects:
+  - {kind: ServiceAccount, name: veyra-agent, namespace: {{ .Release.Namespace }}}
+---
+# The only cluster-wide rules: read the pool namespaces and the storage classes for databases, by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: veyra-agent-pool
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: {{ toJson .Values.pool.namespaces }}
+    verbs: [get]
+  {{- with .Values.databases.storageClasses }}
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    resourceNames: {{ toJson . }}
+    verbs: [get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: veyra-agent-pool
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: veyra-agent-pool}
+subjects:
+  - {kind: ServiceAccount, name: veyra-agent, namespace: {{ .Release.Namespace }}}

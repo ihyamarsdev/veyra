@@ -1,0 +1,8 @@
+# Development settings. Load with: set -a; . deploy/dev/env; set +a
+DATABASE_URL=postgres://postgres:dev@127.0.0.1:5433/platform
+# Never use this key anywhere else. Create one with: openssl rand -base64 32
+MASTER_KEY=ZGV2LW9ubHktZGV2LW9ubHktZGV2LW9ubHktZGV2LTE=
+PUBLIC_URL=http://localhost:8090
+STATIC_DIR=frontend/dist
+LISTEN_ADDR=127.0.0.1:8090
+METRICS_ADDR=127.0.0.1:9190

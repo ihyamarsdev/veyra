@@ -1,0 +1,326 @@
+//! What the control plane and an agent say to each other over the agent's outbound WebSocket.
+//!
+//! An operation names a thing to do from a fixed list, with typed fields. There is no way to send
+//! a manifest, a command for the cluster or a change of permissions, and the agent checks every
+//! field against its own configuration before acting.
+use chrono::{DateTime, Utc};
+use eph_core::spec::Spec;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+pub const VERSION: u32 = 2;
+/// Still served, so that agents can be upgraded after the control plane.
+pub const OLDEST_VERSION: u32 = 1;
+pub const HEARTBEAT_SECS: u64 = 30;
+/// Three missed heartbeats.
+pub const OFFLINE_SECS: i64 = 90;
+pub const MAX_LOG_LINES: i64 = 1000;
+pub const MAX_LOG_BYTES: i64 = 256 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromAgent {
+    Hello { protocol: u32, agent_version: String, report: Report },
+    Heartbeat { report: Report },
+    /// The operation is written down and survives a restart.
+    Ack { operation_id: Uuid },
+    /// All steps of a plan so far. May get lost; the result says enough by itself.
+    Progress { operation_id: Uuid, steps: Vec<Step> },
+    Result { operation_id: Uuid, outcome: Outcome },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToAgent {
+    /// Answers a hello and each heartbeat. The time lets the agent notice a wrong clock.
+    Alive { time: DateTime<Utc> },
+    Operation(Box<Operation>),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Operation {
+    pub operation_id: Uuid,
+    pub organization_id: Uuid,
+    pub cluster_id: Uuid,
+    pub environment_id: Uuid,
+    /// Grows with every change to an environment; an agent never goes back.
+    pub generation: i64,
+    pub issued_at: DateTime<Utc>,
+    pub deadline: DateTime<Utc>,
+    pub action: Action,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // handled one at a time
+pub enum Action {
+    Deploy {
+        slot: Slot,
+        application_id: Uuid,
+        source: Source,
+        workload: Workload,
+        /// Absolute, so a retry does not lengthen a life.
+        expires_at: DateTime<Utc>,
+    },
+    /// Brings an environment of several services to what the plan says (PRD 2.3, 15.9).
+    Apply { slot: Slot, plan: Plan, expires_at: DateTime<Utc> },
+    /// Like `Apply`, after a `Stop`: runs the jobs for `before_start` instead of `before_deploy`.
+    Start { slot: Slot, plan: Plan, expires_at: DateTime<Utc> },
+    /// Removes the pods and keeps the data.
+    Stop { slot: Slot },
+    /// Ends a running plan. An exclusive job, such as a migration, is waited for unless forced.
+    Cancel {
+        slot: Slot,
+        #[serde(default)]
+        force: bool,
+    },
+    /// Runs one job of the plan again.
+    RunJob { slot: Slot, plan: Plan, job: String },
+    Restart {
+        slot: Slot,
+        /// Everything but the database without it.
+        #[serde(default)]
+        service: Option<String>,
+    },
+    Extend { slot: Slot, expires_at: DateTime<Utc> },
+    Cleanup {
+        slot: Slot,
+        /// Given if there are jobs to run before anything is deleted.
+        #[serde(default)]
+        plan: Option<Plan>,
+    },
+    /// Reads only: rollout state and quota use.
+    Status { slot: Slot },
+    /// Reads only.
+    Logs {
+        slot: Slot,
+        lines: i64,
+        /// A service or job; all of them without it.
+        #[serde(default)]
+        service: Option<String>,
+    },
+    /// Runs the acceptance checks in two borrowed slots.
+    Verify { slots: [Slot; 2] },
+}
+
+impl Action {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Deploy { .. } => "deploy",
+            Self::Apply { .. } => "apply",
+            Self::Start { .. } => "start",
+            Self::Stop { .. } => "stop",
+            Self::Cancel { .. } => "cancel",
+            Self::RunJob { .. } => "run_job",
+            Self::Restart { .. } => "restart",
+            Self::Extend { .. } => "extend",
+            Self::Cleanup { .. } => "cleanup",
+            Self::Status { .. } => "status",
+            Self::Logs { .. } => "logs",
+            Self::Verify { .. } => "verify",
+        }
+    }
+
+    /// Whether it changes the environment, and so must be recorded and ordered.
+    pub fn is_change(&self) -> bool {
+        !matches!(self, Self::Status { .. } | Self::Logs { .. } | Self::Verify { .. })
+    }
+
+    /// The oldest protocol whose agents understand it.
+    pub fn since(&self) -> u32 {
+        match self {
+            Self::Apply { .. } | Self::Start { .. } | Self::Stop { .. } | Self::Cancel { .. } | Self::RunJob { .. } => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// A pool namespace. The uid tells a recreated namespace from the one that was leased.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub namespace: String,
+    pub uid: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Source {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
+/// No `Debug`: it carries secret values.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Workload {
+    /// `registry/repository@sha256:...`
+    pub image: String,
+    pub port: u16,
+    pub replicas: u32,
+    pub health_path: Option<String>,
+    pub run_as_user: Option<i64>,
+    pub command: Vec<String>,
+    pub requests: Amounts,
+    pub limits: Amounts,
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+}
+
+/// An environment's services, with everything about them decided. No `Debug`: it carries secret values.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Plan {
+    /// As published. The expressions in its variables are not read; `values` has the results.
+    pub spec: Spec,
+    /// `registry/repository@sha256:...` for every service, databases included.
+    pub images: BTreeMap<String, String>,
+    /// For every public service.
+    #[serde(default)]
+    pub hostnames: BTreeMap<String, String>,
+    /// A database needs the secrets `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`.
+    #[serde(default)]
+    pub values: BTreeMap<String, Values>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Values {
+    pub variables: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub stage: String,
+    pub service: String,
+    pub status: StepStatus,
+    /// Why it failed or was skipped, with the end of the log.
+    pub message: String,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Amounts {
+    pub cpu: String,
+    pub memory: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Outcome {
+    Done {
+        #[serde(default)]
+        data: Value,
+    },
+    /// Refused by a local rule. Sending it again changes nothing.
+    Rejected { reason: String },
+    /// Carried out, and it did not work: an unhealthy application, or a slot that would not come clean.
+    Failed { reason: String },
+    /// The cluster was in the way; worth another try.
+    Retry { reason: String },
+}
+
+/// What an agent can offer, sent with every heartbeat.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub cluster_id: Uuid,
+    pub kubernetes_version: String,
+    /// Changes when the agent's configuration does, which voids an earlier verification.
+    pub fingerprint: String,
+    pub domain: String,
+    pub scheme: String,
+    pub gateway: String,
+    pub registries: Vec<String>,
+    pub slots: Vec<SlotReport>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SlotReport {
+    pub namespace: String,
+    pub uid: String,
+    /// Why it cannot be used, if so.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Verdict {
+    Pass,
+    /// Worth reading, does not block.
+    Warn,
+    Fail,
+    /// Could not be checked, which blocks like a failure.
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub verdict: Verdict,
+    pub message: String,
+    /// What to do about it.
+    #[serde(default)]
+    pub remedy: String,
+}
+
+impl Check {
+    pub fn new(name: &str, verdict: Verdict, message: impl Into<String>, remedy: &str) -> Self {
+        let remedy = if verdict == Verdict::Pass { String::new() } else { remedy.into() };
+        Self { name: name.into(), verdict, message: message.into(), remedy }
+    }
+}
+
+pub fn passed(checks: &[Check]) -> bool {
+    !checks.is_empty() && checks.iter().all(|c| matches!(c.verdict, Verdict::Pass | Verdict::Warn))
+}
+
+/// Both sides derive it from the id, so no caller can choose a name.
+pub fn hostname(environment: Uuid, domain: &str) -> String {
+    format!("env-{}.{domain}", &environment.simple().to_string()[..12])
+}
+
+/// `(registry, repository)` of an image pinned by digest.
+pub fn pinned_image(image: &str) -> Option<(&str, &str)> {
+    let (name, digest) = image.split_once("@sha256:")?;
+    let hex = digest.len() == 64 && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let (registry, repository) = name.split_once('/')?;
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b));
+    (hex && plain(registry) && plain(repository) && !repository.contains(':') && !repository.contains("..")).then_some((registry, repository))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_must_be_pinned() {
+        let d = "a".repeat(64);
+        assert_eq!(pinned_image(&format!("1.dkr.ecr.x.amazonaws.com/team/web@sha256:{d}")), Some(("1.dkr.ecr.x.amazonaws.com", "team/web")));
+        for bad in ["r/web:latest".to_string(), format!("web@sha256:{d}"), "r/web@sha256:abc".into(), format!("r/web:1@sha256:{d}"), format!("r/../x@sha256:{d}")] {
+            assert_eq!(pinned_image(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn unknown_or_missing_checks_block() {
+        let c = |v| Check::new("x", v, "", "");
+        assert!(passed(&[c(Verdict::Pass), c(Verdict::Warn)]));
+        for v in [Verdict::Fail, Verdict::Unknown] {
+            assert!(!passed(&[c(Verdict::Pass), c(v)]));
+        }
+        assert!(!passed(&[]));
+    }
+}

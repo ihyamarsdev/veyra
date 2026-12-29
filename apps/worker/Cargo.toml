@@ -1,0 +1,13 @@
+[package]
+name = "eph-worker"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+eph-core.workspace = true
+eph-queue.workspace = true
+eph-environment.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true

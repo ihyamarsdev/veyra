@@ -1,0 +1,90 @@
+# Copy to .github/workflows/ and replace every value in capitals. Pin actions to a commit SHA.
+name: Preview
+
+on:
+  pull_request:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+# Other labels get a group of their own, so that they do not cancel a running deployment.
+concurrency:
+  group: >-
+    veyra-pr-${{ github.event.pull_request.number }}-${{
+    github.event.label && github.event.label.name != 'pentest' && github.run_id || 'main' }}
+  cancel-in-progress: true
+
+env:
+  VEYRA_API_URL: https://VEYRA_HOST
+  VEYRA_PROJECT: SERVICE
+  AWS_REGION: ap-southeast-3
+  IMAGE: ACCOUNT.dkr.ecr.ap-southeast-3.amazonaws.com/SERVICE
+  SHA: ${{ github.event.pull_request.head.sha }}
+  PR: ${{ github.event.pull_request.number }}
+
+jobs:
+  deploy:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.action != 'closed' && github.event.action != 'unlabeled'
+      && contains(github.event.pull_request.labels.*.name, 'pentest')
+      && (github.event.action != 'labeled' || github.event.label.name == 'pentest')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::ACCOUNT:role/github-ecr-push
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        run: |
+          # Tags may be immutable, so a second run must not push again.
+          docker manifest inspect "$IMAGE:$SHA" >/dev/null 2>&1 || {
+            docker build -t "$IMAGE:$SHA" .
+            docker push "$IMAGE:$SHA"
+          }
+      - uses: YOUR_ORG/setup-veyra@v1
+      - name: Deploy
+        id: veyra
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          veyra auth login --github-oidc
+          veyra environment deploy --pr "$PR" --branch "$BRANCH" --commit "$SHA" \
+            --image "SERVICE=$SHA" --wait --timeout 25m --output json > result.json
+          echo "url=$(jq -r .preview_url result.json)" >> "$GITHUB_OUTPUT"
+      - name: Comment
+        if: always() && steps.veyra.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ steps.veyra.outcome }}
+          URL: ${{ steps.veyra.outputs.url }}
+        run: |
+          body="<!-- veyra-preview -->
+          **Preview:** ${RESULT} · \`${SHA:0:7}\` · ${URL:-not available} (VPN)"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- veyra-preview -->")) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$body"
+          fi
+
+  cleanup:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'pentest'))
+      || (github.event.action == 'unlabeled' && github.event.label.name == 'pentest'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: YOUR_ORG/setup-veyra@v1
+      - run: |
+          veyra auth login --github-oidc
+          veyra environment delete --pr "$PR" --yes

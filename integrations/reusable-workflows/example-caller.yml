@@ -1,0 +1,56 @@
+# A complete setup for one repository: previews for branches and pull requests.
+name: Preview
+
+on:
+  push:
+    branches: ["feature/**", "bugfix/**"]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  delete:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  EPHEMERAL_API_URL: https://platform.example.com
+
+# A newer commit replaces the wait for an older one.
+concurrency:
+  group: preview-${{ github.event_name }}-${{ github.head_ref || github.event.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - id: preview
+        uses: YOUR_ORG/ephemeral-action@v1
+        with:
+          action: deploy
+          project: ecommerce
+          application: storefront
+          branch: ${{ github.head_ref || github.ref_name }}
+          commit-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+          pr-number: ${{ github.event.pull_request.number }}
+      - run: curl --fail --silent --show-error "$URL"
+        env:
+          URL: ${{ steps.preview.outputs.url }}
+
+  cleanup:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action == 'closed'
+      && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'delete' && github.event.ref_type == 'branch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: YOUR_ORG/ephemeral-action@v1
+        with:
+          action: cleanup
+          project: ecommerce
+          application: storefront
+          branch: ${{ github.event_name == 'delete' && github.event.ref || '' }}
+          pr-number: ${{ github.event.pull_request.number }}

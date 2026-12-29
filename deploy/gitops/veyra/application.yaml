@@ -1,0 +1,31 @@
+# Example for a folder of its own in the GitOps repository, next to and independent of any other
+# preview tool's. Adjust every value in capitals. Review as a pull request.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: veyra-agent
+  namespace: argocd
+spec:
+  project: default
+  destination: {server: https://kubernetes.default.svc, namespace: veyra}
+  source:
+    repoURL: CHART_REPOSITORY
+    chart: veyra-agent
+    targetRevision: 0.2.0        # a fixed version
+    helm:
+      releaseName: veyra-agent
+      valuesObject:
+        veyra: {url: https://VEYRA_HOST, clusterId: CLUSTER_ID}
+        image: {repository: ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent, digest: "sha256:DIGEST"}
+        preview: {domain: PREVIEW_DOMAIN}
+        gateway: {name: GATEWAY, namespace: GATEWAY_NAMESPACE}
+        workloads:
+          allowedImages: [ACCOUNT.dkr.ecr.REGION.amazonaws.com/REPOSITORY]
+        databases:
+          storageClasses: []       # one with reclaimPolicy Delete, if previews have databases
+        verification:
+          stagingEndpoints: [SERVICE.STAGING_NAMESPACE.svc.cluster.local:80]
+  syncPolicy:
+    # Previews are not part of this Application, so self-healing never brings one back.
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]

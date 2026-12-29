@@ -1,0 +1,935 @@
+//! What a blueprint describes: services, their order and their variables (PRD 2.3, 29 to 35).
+//! Knows nothing of databases or clusters, so the API, workers and the agent can share it.
+use crate::{
+    naming::is_slug,
+    policy::{Cpu, Memory, Ttl},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use utoipa::ToSchema;
+
+const MAX_SERVICES: usize = 20;
+/// Leaves room in a DNS label for what Kubernetes appends to Job and Pod names.
+const MAX_NAME: usize = 30;
+// shortcut: one list for every installation, move it to the cluster's settings when two clusters differ.
+const POSTGRES: &[&str] = &["14", "15", "16", "17"];
+const DOMAIN_VARIABLES: &[&str] =
+    &["pr_number", "branch_slug", "environment_name", "project_name", "service_name", "blueprint_name"];
+
+/// Seconds, written as `5s` or `10m`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(try_from = "String", into = "String")]
+#[schema(value_type = String, example = "10s")]
+pub struct Seconds(pub u32);
+
+impl TryFrom<String> for Seconds {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        let parsed = match s.strip_suffix('m') {
+            Some(n) => n.parse::<u32>().ok().and_then(|n| n.checked_mul(60)),
+            None => s.strip_suffix('s').and_then(|n| n.parse().ok()),
+        };
+        parsed.filter(|n| *n <= 86_400).map(Self).ok_or(format!("invalid duration '{s}', expected for example 5s or 10m"))
+    }
+}
+impl From<Seconds> for String {
+    fn from(s: Seconds) -> Self {
+        if s.0 > 0 && s.0.is_multiple_of(60) { format!("{}m", s.0 / 60) } else { format!("{}s", s.0) }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Spec {
+    pub services: Vec<Service>,
+    /// Run one after the other. A final verification stage is implied.
+    pub stages: Vec<Stage>,
+    pub domain: Domain,
+    pub lifecycle: Lifecycle,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stage {
+    pub name: String,
+    #[serde(default)]
+    pub services: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lifecycle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_ttl: Option<Ttl>,
+}
+
+/// Templates for the one label in front of the cluster's domain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Domain {
+    #[schema(example = "pr-{{pr_number}}-{{project_name}}")]
+    pub pull_request: String,
+    pub branch: String,
+    pub named: String,
+}
+impl Default for Domain {
+    fn default() -> Self {
+        Self {
+            pull_request: "pr-{{pr_number}}-{{project_name}}".into(),
+            branch: "{{branch_slug}}-{{project_name}}".into(),
+            named: "{{environment_name}}-{{project_name}}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // a handful per blueprint
+pub enum Service {
+    Container(Container),
+    Database(Database),
+    Job(Job),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    pub name: String,
+    pub image: Image,
+    pub port: u16,
+    #[serde(default = "one")]
+    pub replicas: u32,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_as_user: Option<i64>,
+    #[serde(default)]
+    pub exposure: Exposure,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
+    pub health: Health,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
+    pub resources: Resources,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// When false, its failure is only a warning.
+    #[serde(default = "yes")]
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Database {
+    pub name: String,
+    pub engine: Engine,
+    pub version: String,
+    pub storage: Storage,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
+    pub resources: Resources,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub name: String,
+    pub image: Image,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_as_user: Option<i64>,
+    pub hooks: Vec<Hook>,
+    /// Database that no two jobs may change at the same time.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive: Option<String>,
+    #[serde(default = "ten_minutes")]
+    pub timeout: Seconds,
+    #[serde(default)]
+    pub retries: u32,
+    #[serde(default)]
+    pub on_failure: OnFailure,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
+    pub resources: Resources,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<Variable>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+}
+
+/// What was left out stays out when a spec is written back.
+fn unset<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+fn one() -> u32 {
+    1
+}
+fn yes() -> bool {
+    true
+}
+fn ten_minutes() -> Seconds {
+    Seconds(600)
+}
+
+/// Either `from` another service, or a repository of the cluster's registry with a tag or digest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Image {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// Defaults to the commit being deployed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Exposure {
+    /// Reached through the gateway.
+    Public,
+    #[default]
+    Internal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Postgresql,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Storage {
+    pub size: Memory,
+    /// The cluster's default without it.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Hook {
+    BeforeDeploy,
+    AfterDeploy,
+    BeforeStart,
+    BeforeDelete,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnFailure {
+    #[default]
+    Stop,
+    Continue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Resources {
+    #[serde(skip_serializing_if = "unset")]
+    pub requests: Amounts,
+    #[serde(skip_serializing_if = "unset")]
+    pub limits: Amounts,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Amounts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<Cpu>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Health {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup: Option<Probe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<Probe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liveness: Option<Probe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<Verify>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    #[serde(rename = "type")]
+    pub kind: ProbeKind,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The container's port without it.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_delay: Option<Seconds>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval: Option<Seconds>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Seconds>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_threshold: Option<u32>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success_threshold: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeKind {
+    Http,
+    Https,
+    Tcp,
+}
+
+/// Checked once after the rollout. Kubernetes probes accept any 2xx or 3xx and cannot be told otherwise.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Verify {
+    pub path: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expected_status: Vec<u16>,
+}
+
+/// Exactly one of `value`, `alias`, `secret_ref` and `generated`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Variable {
+    pub key: String,
+    /// Plain text, in which `${{ services.db.host }}` is replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Short for a value that is one reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<SecretRef>,
+    /// Length of a random secret made once per environment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecretRef {
+    pub connection: String,
+    pub name: String,
+}
+
+impl Service {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Container(c) => &c.name,
+            Self::Database(d) => &d.name,
+            Self::Job(j) => &j.name,
+        }
+    }
+    pub fn depends_on(&self) -> &[String] {
+        match self {
+            Self::Container(c) => &c.depends_on,
+            Self::Database(_) => &[],
+            Self::Job(j) => &j.depends_on,
+        }
+    }
+    pub fn variables(&self) -> &[Variable] {
+        match self {
+            Self::Container(c) => &c.variables,
+            Self::Database(_) => &[],
+            Self::Job(j) => &j.variables,
+        }
+    }
+    fn resources(&self) -> &Resources {
+        match self {
+            Self::Container(c) => &c.resources,
+            Self::Database(d) => &d.resources,
+            Self::Job(j) => &j.resources,
+        }
+    }
+    /// Whether a deployment runs it in one of the stages. Jobs for other hooks run on their own.
+    pub fn staged(&self) -> bool {
+        !matches!(self, Self::Job(j) if !j.hooks.contains(&Hook::BeforeDeploy))
+    }
+    fn attributes(&self) -> &'static [&'static str] {
+        match self {
+            Self::Container(c) if c.exposure == Exposure::Public => &["host", "port", "internal_url", "public_url"],
+            Self::Container(_) => &["host", "port", "internal_url"],
+            Self::Database(_) => &["host", "port", "database", "username", "password", "connection_url"],
+            Self::Job(_) => &[],
+        }
+    }
+}
+
+/// A piece of a value: text to keep, or the dotted path of a reference to replace.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    Reference(Vec<String>),
+}
+
+fn path(text: &str) -> Result<Vec<String>, String> {
+    let parts: Vec<String> = text.trim().split('.').map(str::to_owned).collect();
+    let plain = |p: &String| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+    if parts.len() > 1 && parts.iter().all(plain) { Ok(parts) } else { Err(format!("'{}' is not a reference", text.trim())) }
+}
+
+/// Splits a value at its `${{ ... }}`. `$${{` stands for a literal `${{`.
+pub fn parse(mut text: &str) -> Result<Vec<Part>, String> {
+    let (mut parts, mut plain) = (Vec::new(), String::new());
+    while let Some(at) = text.find("${{") {
+        if text[..at].ends_with('$') {
+            plain.push_str(&text[..at - 1]);
+            plain.push_str("${{");
+            text = &text[at + 3..];
+            continue;
+        }
+        plain.push_str(&text[..at]);
+        let (inside, rest) = text[at + 3..].split_once("}}").ok_or("a '${{' is never closed")?;
+        if !plain.is_empty() {
+            parts.push(Part::Text(std::mem::take(&mut plain)));
+        }
+        parts.push(Part::Reference(path(inside)?));
+        text = rest;
+    }
+    plain.push_str(text);
+    if !plain.is_empty() {
+        parts.push(Part::Text(plain));
+    }
+    Ok(parts)
+}
+
+impl Variable {
+    pub fn parts(&self) -> Result<Vec<Part>, String> {
+        match (&self.alias, &self.value) {
+            (Some(a), _) => Ok(vec![Part::Reference(path(a)?)]),
+            (_, Some(v)) => parse(v),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// Blocks publishing.
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Finding {
+    pub severity: Severity,
+    /// Where, such as `services.web.depends_on`.
+    pub path: String,
+    pub message: String,
+}
+
+/// The first cycle in a graph, as `a, b, a`.
+fn cycle<'a>(edges: &BTreeMap<&'a str, Vec<&'a str>>) -> Option<Vec<&'a str>> {
+    fn visit<'a>(at: &'a str, edges: &BTreeMap<&'a str, Vec<&'a str>>, trail: &mut Vec<&'a str>, done: &mut BTreeSet<&'a str>) -> bool {
+        if let Some(start) = trail.iter().position(|n| *n == at) {
+            trail.drain(..start);
+            trail.push(at);
+            return true;
+        }
+        if done.contains(at) {
+            return false;
+        }
+        trail.push(at);
+        if edges.get(at).into_iter().flatten().any(|next| visit(next, edges, trail, done)) {
+            return true;
+        }
+        trail.pop();
+        done.insert(at);
+        false
+    }
+    let (mut trail, mut done) = (Vec::new(), BTreeSet::new());
+    edges.keys().any(|n| visit(n, edges, &mut trail, &mut done)).then_some(trail)
+}
+
+fn plain(s: &str, extra: &[u8]) -> bool {
+    !s.is_empty() && s.len() <= 200 && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+}
+
+struct Report(Vec<Finding>);
+impl Report {
+    fn error(&mut self, path: impl Into<String>, message: impl Into<String>) {
+        self.0.push(Finding { severity: Severity::Error, path: path.into(), message: message.into() });
+    }
+    fn warn(&mut self, path: impl Into<String>, message: impl Into<String>) {
+        self.0.push(Finding { severity: Severity::Warning, path: path.into(), message: message.into() });
+    }
+}
+
+impl Spec {
+    pub fn service(&self, name: &str) -> Option<&Service> {
+        self.services.iter().find(|s| s.name() == name)
+    }
+
+    /// Everything wrong with the spec on its own, errors first. Limits of a cluster are checked when one is known.
+    pub fn check(&self) -> Vec<Finding> {
+        let mut r = Report(Vec::new());
+        if self.services.is_empty() {
+            r.error("services", "add at least one service");
+        }
+        if self.services.len() > MAX_SERVICES {
+            r.error("services", format!("at most {MAX_SERVICES} services fit in one environment"));
+        }
+        let mut names = BTreeSet::new();
+        for s in &self.services {
+            let at = format!("services.{}", s.name());
+            if !is_slug(s.name()) || s.name().len() > MAX_NAME || !s.name().starts_with(|c: char| c.is_ascii_lowercase()) {
+                r.error(&at, format!("a name is 1 to {MAX_NAME} lowercase letters, digits and dashes, starting with a letter"));
+            }
+            if !names.insert(s.name()) {
+                r.error(&at, "another service has this name");
+            }
+            self.check_service(s, &at, &mut r);
+            self.check_variables(s, &at, &mut r);
+        }
+        self.check_order(&mut r);
+        self.check_domain(&mut r);
+        if self.services.iter().filter(|s| matches!(s, Service::Database(_))).count() > 1 {
+            r.error("services", "an environment can hold one database");
+        }
+        if !self.services.is_empty() && self.public().next().is_none() {
+            r.warn("services", "no service is public, so the environment has no preview URL");
+        }
+        r.0.sort_by_key(|f| f.severity);
+        r.0
+    }
+
+    pub fn public(&self) -> impl Iterator<Item = &Container> {
+        self.services.iter().filter_map(|s| match s {
+            Service::Container(c) if c.exposure == Exposure::Public => Some(c),
+            _ => None,
+        })
+    }
+
+    fn check_service(&self, s: &Service, at: &str, r: &mut Report) {
+        let (requests, limits) = (&s.resources().requests, &s.resources().limits);
+        if matches!((requests.cpu, limits.cpu), (Some(a), Some(b)) if a > b)
+            || matches!((requests.memory, limits.memory), (Some(a), Some(b)) if a > b)
+        {
+            r.error(format!("{at}.resources"), "a request is larger than its limit");
+        }
+        match s {
+            Service::Container(c) => {
+                self.check_image(&c.image, at, r);
+                check_user(c.run_as_user, at, r);
+                if c.port == 0 {
+                    r.error(format!("{at}.port"), "a port is 1 to 65535");
+                }
+                if !(1..=50).contains(&c.replicas) {
+                    r.error(format!("{at}.replicas"), "replicas are 1 to 50");
+                }
+                for (name, probe) in [("startup", &c.health.startup), ("readiness", &c.health.readiness), ("liveness", &c.health.liveness)] {
+                    if let Some(p) = probe {
+                        check_probe(name, p, &format!("{at}.health.{name}"), r);
+                    }
+                }
+                if c.health.readiness.is_none() {
+                    r.warn(format!("{at}.health"), "without a readiness check, a TCP connection counts as ready");
+                }
+                if let Some(v) = &c.health.verify {
+                    let at = format!("{at}.health.verify");
+                    if c.exposure != Exposure::Public {
+                        r.error(&at, "only a public service is verified over HTTP");
+                    }
+                    if !v.path.starts_with('/') {
+                        r.error(&at, "the path must start with /");
+                    }
+                    if v.expected_status.iter().any(|c| !(100..600).contains(c)) {
+                        r.error(&at, "a status is 100 to 599");
+                    }
+                }
+            }
+            Service::Database(d) => {
+                if !POSTGRES.contains(&d.version.as_str()) {
+                    r.error(format!("{at}.version"), format!("supported PostgreSQL versions are {}", POSTGRES.join(", ")));
+                }
+                if d.storage.class.as_ref().is_some_and(|c| !plain(c, b"-.")) {
+                    r.error(format!("{at}.storage.class"), "not a storage class name");
+                }
+            }
+            Service::Job(j) => {
+                self.check_image(&j.image, at, r);
+                check_user(j.run_as_user, at, r);
+                if j.hooks.is_empty() {
+                    r.error(format!("{at}.hooks"), "choose when the job runs");
+                }
+                if !(1..=1800).contains(&j.timeout.0) {
+                    r.error(format!("{at}.timeout"), "a timeout is 1s to 30m");
+                }
+                if j.retries > 10 {
+                    r.error(format!("{at}.retries"), "at most 10 retries");
+                }
+                if let Some(db) = &j.exclusive
+                    && !matches!(self.service(db), Some(Service::Database(_)))
+                {
+                    r.error(format!("{at}.exclusive"), format!("'{db}' is not a database here"));
+                }
+            }
+        }
+    }
+
+    fn check_image(&self, i: &Image, at: &str, r: &mut Report) {
+        let at = format!("{at}.image");
+        match (&i.from, &i.repository) {
+            (Some(from), None) if i.tag.is_none() && i.digest.is_none() => match self.service(from) {
+                Some(Service::Container(c)) if c.image.from.is_none() => {}
+                _ => r.error(at, format!("'{from}' is not a container with an image of its own")),
+            },
+            (None, Some(repository)) => {
+                if !plain(repository, b"._-/") || repository.split('/').any(|p| p.is_empty() || p == "..") {
+                    r.error(&at, "write the repository as it is named in the registry, without a host or tag");
+                }
+                if i.tag.is_some() && i.digest.is_some() {
+                    r.error(&at, "give a tag or a digest, not both");
+                }
+                if let Some(tag) = &i.tag {
+                    let fine = match parse(tag) {
+                        Ok(parts) => parts.iter().all(|p| match p {
+                            Part::Text(t) => plain(t, b"._-"),
+                            Part::Reference(p) => p.join(".") == "deployment.commit_sha",
+                        }),
+                        Err(_) => false,
+                    };
+                    if !fine || tag.is_empty() {
+                        r.error(&at, "a tag is plain text, and may contain ${{ deployment.commit_sha }}");
+                    }
+                }
+                if i.digest.as_deref().is_some_and(|d| !d.strip_prefix("sha256:").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))) {
+                    r.error(&at, "a digest looks like sha256:...");
+                }
+            }
+            _ => r.error(at, "give either a repository, or the service to take the image from"),
+        }
+    }
+
+    fn check_variables(&self, s: &Service, at: &str, r: &mut Report) {
+        let keys: BTreeSet<&str> = s.variables().iter().map(|v| v.key.as_str()).collect();
+        if keys.len() != s.variables().len() {
+            r.error(format!("{at}.variables"), "a key appears twice");
+        }
+        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for v in s.variables() {
+            let at = format!("{at}.variables.{}", v.key);
+            if !plain(&v.key, b"_") || v.key.starts_with(|c: char| c.is_ascii_digit()) {
+                r.error(&at, "a key has letters, digits and underscores, and does not start with a digit");
+            }
+            let given = [v.value.is_some(), v.alias.is_some(), v.secret_ref.is_some(), v.generated.is_some()];
+            if given.iter().filter(|g| **g).count() != 1 {
+                r.error(&at, "give exactly one of value, alias, secret_ref and generated");
+            }
+            if v.generated.is_some_and(|n| !(16..=128).contains(&n)) {
+                r.error(&at, "a generated secret has 16 to 128 characters");
+            }
+            if v.secret_ref.as_ref().is_some_and(|s| !is_slug(&s.connection) || !plain(&s.name, b"_")) {
+                r.error(&at, "name the secret connection and the key in it");
+            }
+            let parts = match v.parts() {
+                Ok(p) => p,
+                Err(why) => {
+                    r.error(&at, why);
+                    continue;
+                }
+            };
+            let secret_name = ["PASSWORD", "TOKEN", "SECRET", "PRIVATE_KEY"].iter().any(|w| v.key.to_uppercase().ends_with(w));
+            if secret_name && v.value.is_some() && !parts.iter().any(|p| matches!(p, Part::Reference(_))) {
+                r.warn(&at, "looks like a secret in plain text; use a secret reference");
+            }
+            for p in &parts {
+                let Part::Reference(p) = p else { continue };
+                let whole = p.join(".");
+                match p.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["services", name, attribute] => match self.service(name) {
+                        None => r.error(&at, format!("'{whole}': there is no service '{name}'")),
+                        Some(target) if !target.attributes().contains(&attribute) => {
+                            let have = target.attributes();
+                            r.error(&at, match have.is_empty() {
+                                true => format!("'{whole}': a job has nothing to refer to"),
+                                false => format!("'{whole}': '{name}' has {}", have.join(", ")),
+                            });
+                        }
+                        _ => {}
+                    },
+                    ["environment", "id" | "name" | "public_url" | "expires_at"] => {}
+                    ["deployment", "commit_sha" | "branch" | "number"] => {}
+                    ["variables", key] => match keys.get(key) {
+                        Some(key) => edges.entry(&v.key).or_default().push(key),
+                        None => r.error(&at, format!("'{whole}': this service has no variable '{key}'")),
+                    },
+                    _ => r.error(&at, format!("'{whole}' is unknown; use services, environment, deployment or variables")),
+                }
+            }
+        }
+        if let Some(c) = cycle(&edges) {
+            r.error(format!("{at}.variables"), format!("variables refer to each other in a circle: {}", c.join(" → ")));
+        }
+    }
+
+    fn check_order(&self, r: &mut Report) {
+        let mut place: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut titles = BTreeSet::new();
+        for (i, stage) in self.stages.iter().enumerate() {
+            let at = format!("stages.{}", stage.name);
+            if stage.name.trim().is_empty() || stage.name.len() > 60 || !titles.insert(&stage.name) {
+                r.error(&at, "every stage needs a name of its own");
+            }
+            if stage.name.eq_ignore_ascii_case("verification") {
+                r.error(&at, "the verification stage is always added at the end");
+            }
+            for name in &stage.services {
+                match self.service(name) {
+                    None => r.error(&at, format!("there is no service '{name}'")),
+                    Some(s) if !s.staged() => r.error(&at, format!("job '{name}' does not run before a deployment, so it has no stage")),
+                    Some(s) => {
+                        if place.insert(s.name(), i).is_some() {
+                            r.error(&at, format!("'{name}' is in more than one place"));
+                        }
+                    }
+                }
+            }
+        }
+        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for s in &self.services {
+            let at = format!("services.{}.depends_on", s.name());
+            if s.staged() && !place.contains_key(s.name()) {
+                r.error(format!("services.{}", s.name()), "put it in a stage");
+            }
+            for d in s.depends_on() {
+                let Some(target) = self.service(d) else {
+                    r.error(&at, format!("there is no service '{d}'"));
+                    continue;
+                };
+                if !target.staged() {
+                    r.error(&at, format!("job '{d}' does not run before a deployment"));
+                    continue;
+                }
+                edges.entry(s.name()).or_default().push(target.name());
+                if let (Some(mine), Some(theirs)) = (place.get(s.name()), place.get(d.as_str()))
+                    && theirs > mine
+                {
+                    r.error(&at, format!(
+                        "needs '{d}', which is in the later stage '{}'",
+                        self.stages[*theirs].name
+                    ));
+                }
+            }
+        }
+        if let Some(c) = cycle(&edges) {
+            r.error("services", format!("services wait for each other in a circle: {}", c.join(" → ")));
+        }
+    }
+
+    fn check_domain(&self, r: &mut Report) {
+        let several = self.public().count() > 1;
+        for (name, template) in [("pull_request", &self.domain.pull_request), ("branch", &self.domain.branch), ("named", &self.domain.named)] {
+            let at = format!("domain.{name}");
+            let (mut used, mut rest, mut fixed) = (Vec::new(), template.as_str(), String::new());
+            while let Some((before, after)) = rest.split_once("{{") {
+                fixed.push_str(before);
+                let Some((variable, after)) = after.split_once("}}") else { break };
+                used.push(variable.trim());
+                rest = after;
+            }
+            fixed.push_str(rest);
+            if let Some(v) = used.iter().find(|v| !DOMAIN_VARIABLES.contains(v)) {
+                r.error(&at, format!("'{v}' is unknown; use {}", DOMAIN_VARIABLES.join(", ")));
+            }
+            if !fixed.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || template.is_empty() {
+                r.error(&at, "besides variables, use lowercase letters, digits and dashes; a wildcard certificate covers no dots");
+            }
+            if several && !used.contains(&"service_name") {
+                r.error(&at, "several services are public, so include {{service_name}}");
+            }
+        }
+    }
+}
+
+fn check_user(user: Option<i64>, at: &str, r: &mut Report) {
+    if user.is_some_and(|u| !(1..=i64::from(i32::MAX)).contains(&u)) {
+        r.error(format!("{at}.run_as_user"), "a user is a positive number; root is not allowed");
+    }
+}
+
+fn check_probe(name: &str, p: &Probe, at: &str, r: &mut Report) {
+    match (p.kind, &p.path) {
+        (ProbeKind::Tcp, Some(_)) => r.error(at, "a TCP check has no path"),
+        (ProbeKind::Http | ProbeKind::Https, path) if !path.as_ref().is_some_and(|p| p.starts_with('/')) => {
+            r.error(at, "an HTTP check needs a path that starts with /");
+        }
+        _ => {}
+    }
+    if p.port == Some(0) {
+        r.error(at, "a port is 1 to 65535");
+    }
+    if [p.interval, p.timeout].iter().flatten().any(|s| s.0 == 0) || [p.failure_threshold, p.success_threshold].contains(&Some(0)) {
+        r.error(at, "interval, timeout and thresholds start at 1");
+    }
+    // Kubernetes refuses anything else.
+    if name != "readiness" && p.success_threshold.is_some_and(|n| n > 1) {
+        r.error(at, "only readiness can need more than one success");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// The example of PRD 2.3, 29.3.
+    fn example() -> Value {
+        json!({
+            "services": [
+                {"name": "postgres", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "10Gi"}},
+                {"name": "rust-mock", "type": "container", "image": {"repository": "rust-mock", "tag": "1.4.2"}, "port": 8081,
+                 "health": {"readiness": {"type": "tcp"}}},
+                {"name": "migrate", "type": "job", "image": {"from": "web"}, "command": ["/app/migrate", "up"],
+                 "hooks": ["before_deploy", "before_start"], "exclusive": "postgres", "timeout": "10m", "depends_on": ["postgres"],
+                 "variables": [{"key": "DATABASE_URL", "alias": "services.postgres.connection_url"}]},
+                {"name": "web", "type": "container", "image": {"repository": "team/web", "tag": "${{ deployment.commit_sha }}"},
+                 "port": 8080, "exposure": "public", "depends_on": ["postgres", "rust-mock", "migrate"],
+                 "health": {"readiness": {"type": "http", "path": "/health", "interval": "5s"}, "verify": {"path": "/health", "expected_status": [200]}},
+                 "variables": [
+                    {"key": "MOCK", "value": "http://${{ services.rust-mock.host }}:8081/v1"},
+                    {"key": "APP_URL", "alias": "environment.public_url"},
+                    {"key": "COPY", "alias": "variables.MOCK"},
+                    {"key": "APP_SECRET", "secret_ref": {"connection": "doppler-preview", "name": "APP_SECRET"}}]}
+            ],
+            "stages": [
+                {"name": "Infrastructure", "services": ["postgres", "rust-mock"]},
+                {"name": "Initialization", "services": ["migrate"]},
+                {"name": "Application", "services": ["web"]}
+            ]
+        })
+    }
+
+    fn errors(v: Value) -> Vec<Finding> {
+        let spec: Spec = serde_json::from_value(v).unwrap();
+        spec.check().into_iter().filter(|f| f.severity == Severity::Error).collect()
+    }
+
+    /// Changes one place in the example and expects exactly that to be reported.
+    fn breaks(pointer: &str, value: Value, at: &str, says: &str) {
+        let mut v = example();
+        *v.pointer_mut(pointer).unwrap_or_else(|| panic!("{pointer}")) = value;
+        let found = errors(v);
+        assert!(found.iter().any(|f| f.path == at && f.message.contains(says)), "{pointer}: {found:?}");
+    }
+
+    #[test]
+    fn the_example_is_valid_and_survives_storage() {
+        let spec: Spec = serde_json::from_value(example()).unwrap();
+        assert_eq!(spec.check(), vec![]);
+        let written = serde_json::to_value(&spec).unwrap();
+        assert_eq!(serde_json::from_value::<Spec>(written.clone()).unwrap(), spec);
+        assert_eq!(written["services"][0]["storage"], json!({"size": "10Gi"}), "written back as it was given");
+        assert!(!written.to_string().contains("null"));
+        assert!(serde_json::from_value::<Spec>(json!({"services": [{"type": "job", "name": "x", "surprise": 1}]})).is_err());
+    }
+
+    #[test]
+    fn order_is_enforced() {
+        breaks("/services/2/depends_on", json!(["web"]), "services", "migrate → web → migrate");
+        breaks("/services/2/depends_on", json!(["web"]), "services.migrate.depends_on", "later stage 'Application'");
+        breaks("/services/3/depends_on", json!(["nope"]), "services.web.depends_on", "no service 'nope'");
+        breaks("/stages/2/services", json!([]), "services.web", "put it in a stage");
+        breaks("/stages/2/services", json!(["web", "migrate"]), "stages.Application", "more than one place");
+        breaks("/stages/2/name", json!("Verification"), "stages.Verification", "always added");
+        breaks("/services/2/hooks", json!(["before_delete"]), "stages.Initialization", "has no stage");
+        // Within one stage, services may wait for each other.
+        let mut v = example();
+        v["stages"] = json!([{"name": "All", "services": ["web", "migrate", "rust-mock", "postgres"]}]);
+        assert_eq!(errors(v), vec![]);
+    }
+
+    #[test]
+    fn references_are_checked() {
+        let var = "/services/3/variables/0/value";
+        breaks(var, json!("${{ services.gone.host }}"), "services.web.variables.MOCK", "no service 'gone'");
+        breaks(var, json!("${{ services.rust-mock.password }}"), "services.web.variables.MOCK", "'rust-mock' has host, port, internal_url");
+        breaks(var, json!("${{ services.rust-mock.public_url }}"), "services.web.variables.MOCK", "has host");
+        breaks(var, json!("${{ services.migrate.host }}"), "services.web.variables.MOCK", "a job has nothing");
+        breaks(var, json!("${{ variables.COPY }}"), "services.web.variables", "COPY → MOCK → COPY");
+        breaks(var, json!("${{ other.thing }}"), "services.web.variables.MOCK", "unknown");
+        breaks(var, json!("${{ services.rust-mock.host"), "services.web.variables.MOCK", "never closed");
+        breaks("/services/3/variables/0", json!({"key": "MOCK"}), "services.web.variables.MOCK", "exactly one");
+    }
+
+    #[test]
+    fn values_split_into_parts() {
+        let reference = |s: &str| Part::Reference(s.split('.').map(Into::into).collect());
+        let text = |s: &str| Part::Text(s.into());
+        assert_eq!(parse("a ${{ x.y }} b${{p.q}}").unwrap(), [text("a "), reference("x.y"), text(" b"), reference("p.q")]);
+        assert_eq!(parse("$${{ x.y }}").unwrap(), [text("${{ x.y }}")]);
+        assert_eq!(parse("").unwrap(), []);
+        assert_eq!(parse("cost: $5").unwrap(), [text("cost: $5")]);
+        for bad in ["${{ }}", "${{ x }}", "${{ a..b }}", "${{ a.b; c.d }}"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unsafe_or_impossible_services_are_refused() {
+        breaks("/services/3/image", json!({"repository": "evil.example/web:1"}), "services.web.image", "without a host");
+        breaks("/services/3/image", json!({"repository": "team/web", "tag": "${{ services.postgres.password }}"}), "services.web.image", "commit_sha");
+        breaks("/services/2/image", json!({"from": "postgres"}), "services.migrate.image", "not a container");
+        breaks("/services/2/image", json!({}), "services.migrate.image", "either a repository");
+        breaks("/services/0/version", json!("9.6"), "services.postgres.version", "supported");
+        breaks("/services/2/exclusive", json!("web"), "services.migrate.exclusive", "not a database");
+        breaks("/services/2/timeout", json!("60m"), "services.migrate.timeout", "30m");
+        breaks("/services/1/name", json!("Rust_Mock"), "services.Rust_Mock", "lowercase");
+        breaks("/services/1/name", json!("web"), "services.web", "another service");
+        breaks("/services/1/health/readiness", json!({"type": "http"}), "services.rust-mock.health.readiness", "needs a path");
+        let mut v = example();
+        v["services"][3]["run_as_user"] = json!(0);
+        v["services"][3]["resources"] = json!({"requests": {"cpu": "2"}, "limits": {"cpu": "1"}});
+        v["domain"] = json!({"branch": "{{branch}}.x"});
+        let found = errors(v);
+        for at in ["services.web.run_as_user", "services.web.resources", "domain.branch"] {
+            assert!(found.iter().any(|f| f.path == at), "{at}: {found:?}");
+        }
+        assert_eq!(found.iter().filter(|f| f.path == "domain.branch").count(), 2);
+    }
+
+    #[test]
+    fn plain_secrets_only_warn() {
+        let mut v = example();
+        v["services"][3]["variables"][3] = json!({"key": "API_TOKEN", "value": "abc"});
+        let found = serde_json::from_value::<Spec>(v).unwrap().check();
+        assert!(matches!(&found[..], [f] if f.severity == Severity::Warning && f.path.ends_with("API_TOKEN")), "{found:?}");
+    }
+}

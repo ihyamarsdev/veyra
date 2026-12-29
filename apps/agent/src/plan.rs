@@ -1,0 +1,465 @@
+//! What a plan becomes: the local rules it must pass, the order of its steps and the objects for
+//! each service. Nothing here talks to the cluster.
+use crate::{cluster::{SERVICE_ACCOUNT, admissible}, config::Config};
+use eph_agent_protocol::{Plan, Values};
+use eph_core::{
+    crypto::sha256_hex,
+    spec::{self, Container, Database, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec},
+};
+use eph_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, MANAGER};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// On every object, next to the environment.
+pub const SERVICE_LABEL: &str = "ephemeral.platform/service";
+/// On services whose failure is only a warning.
+pub const OPTIONAL_LABEL: &str = "ephemeral.platform/optional";
+/// On jobs that must not run beside each other.
+pub const EXCLUSIVE_LABEL: &str = "ephemeral.platform/exclusive";
+/// Version and storage of a database, which cannot change once it holds data.
+pub const DATABASE_ANNOTATION: &str = "ephemeral.platform/database";
+pub const POSTGRES_PORT: u16 = 5432;
+const CREDENTIALS: [&str; 3] = ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"];
+
+/// Checks a plan against local rules, before anything is applied.
+pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
+    if let Some(f) = p.spec.check().into_iter().find(|f| f.severity == Severity::Error) {
+        return Err(format!("{}: {}", f.path, f.message));
+    }
+    let mut hosts = BTreeSet::new();
+    for s in &p.spec.services {
+        let name = s.name();
+        let fail = |why: String| format!("{name}: {why}");
+        let image = p.images.get(name).ok_or_else(|| fail("no image was given".into()))?;
+        let (replicas, user, resources) = match s {
+            Service::Container(s) => (s.replicas, s.run_as_user, &s.resources),
+            Service::Job(s) => (1, s.run_as_user, &s.resources),
+            Service::Database(s) => (1, None, &s.resources),
+        };
+        let limits = &resources.limits;
+        admissible(c, image, replicas, user, limits.cpu, limits.memory).map_err(fail)?;
+        match s {
+            Service::Container(s) if s.exposure == Exposure::Public => {
+                let host = p.hostnames.get(name).ok_or_else(|| fail("no hostname was given".into()))?;
+                // One label, as a wildcard certificate covers no more.
+                let label = host.strip_suffix(&c.domain).and_then(|h| h.strip_suffix('.')).unwrap_or_default();
+                if label.is_empty() || label.len() > 63 || !label.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')) || label.starts_with('-') || label.ends_with('-') {
+                    return Err(fail(format!("{host} is not a name directly under {}", c.domain)));
+                }
+                if !hosts.insert(host) {
+                    return Err(fail(format!("{host} is used twice")));
+                }
+            }
+            Service::Database(d) => {
+                let default = c.storage_classes.first().ok_or_else(|| fail("this cluster offers no storage for databases".into()))?;
+                let class = d.storage.class.as_ref().unwrap_or(default);
+                if !c.storage_classes.contains(class) {
+                    return Err(fail(format!("storage class {class} is not allowed on this cluster")));
+                }
+                if d.storage.size > c.max_storage {
+                    return Err(fail(format!("this cluster allows up to {} storage", c.max_storage)));
+                }
+                let given = p.values.get(name).map(|v| &v.secrets);
+                if CREDENTIALS.iter().any(|k| given.and_then(|v| v.get(*k)).is_none_or(String::is_empty)) {
+                    return Err(fail("its credentials are missing".into()));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub fn storage_class<'a>(c: &'a Config, d: &'a Database) -> &'a str {
+    d.storage.class.as_ref().or(c.storage_classes.first()).map_or("", String::as_str)
+}
+
+pub fn database(p: &Plan) -> Option<&Database> {
+    p.spec.services.iter().find_map(|s| match s { Service::Database(d) => Some(d), _ => None })
+}
+
+pub fn jobs(spec: &Spec, hook: Hook) -> impl Iterator<Item = &Job> {
+    spec.services.iter().filter_map(move |s| match s { Service::Job(j) if j.hooks.contains(&hook) => Some(j), _ => None })
+}
+
+#[derive(Clone, Copy)]
+pub enum Work<'a> {
+    Start(&'a Service),
+    Job(&'a Job, Hook),
+    /// Takes away what the plan no longer has.
+    Prune,
+    Verify(&'a Container),
+}
+
+pub struct Task<'a> {
+    pub stage: &'a str,
+    pub service: &'a str,
+    pub work: Work<'a>,
+    /// Positions of the tasks it waits for.
+    pub needs: Vec<usize>,
+    /// Whether its failure ends the plan.
+    pub required: bool,
+    /// Whether the ones waiting for it go on after its failure.
+    pub lenient: bool,
+}
+
+/// The steps of a deployment (`BeforeDeploy`) or a start (`BeforeStart`), stage after stage.
+pub fn tasks(spec: &Spec, hook: Hook) -> Vec<Vec<Task<'_>>> {
+    let place = |name: &str| spec.stages.iter().position(|s| s.services.iter().any(|n| n == name));
+    let mut placed: Vec<Vec<&Service>> = spec.stages.iter().map(|s| s.services.iter().filter_map(|n| spec.service(n)).collect()).collect();
+    // A job only for starting has no stage of its own; it follows what it depends on.
+    for s in spec.services.iter().filter(|s| !s.staged() && matches!(s, Service::Job(j) if j.hooks.contains(&hook))) {
+        let stage = s.depends_on().iter().filter_map(|d| place(d)).max().unwrap_or(0);
+        if let Some(p) = placed.get_mut(stage) {
+            p.push(s);
+        }
+    }
+    let runs = |s: &Service| !matches!(s, Service::Job(j) if !j.hooks.contains(&hook));
+    let order: Vec<&str> = placed.iter().flatten().filter(|s| runs(s)).map(|s| s.name()).collect();
+    let mut out: Vec<Vec<Task>> = Vec::new();
+    for (stage, services) in spec.stages.iter().zip(&placed) {
+        out.push(services.iter().filter(|s| runs(s)).map(|s| {
+            let (work, required, lenient) = match s {
+                Service::Job(j) => (Work::Job(j, hook), j.on_failure == OnFailure::Stop, j.on_failure == OnFailure::Continue),
+                Service::Container(c) => (Work::Start(s), c.required, false),
+                Service::Database(_) => (Work::Start(s), true, false),
+            };
+            // A job that sits this one out holds nobody up.
+            let needs = s.depends_on().iter().filter_map(|d| order.iter().position(|n| n == d)).collect();
+            Task { stage: &stage.name, service: s.name(), work, needs, required, lenient }
+        }).collect());
+    }
+    let alone = |stage, service, work, required| Task { stage, service, work, needs: Vec::new(), required, lenient: false };
+    out.push(vec![alone("Verification", "", Work::Prune, true)]);
+    out.push(spec.services.iter().filter_map(|s| match s {
+        Service::Container(c) if c.exposure == Exposure::Public => Some(Task {
+            needs: order.iter().position(|n| *n == c.name).into_iter().collect(),
+            ..alone("Verification", &c.name, Work::Verify(c), c.required)
+        }),
+        _ => None,
+    }).collect());
+    if hook == Hook::BeforeDeploy {
+        out.push(jobs(spec, Hook::AfterDeploy).map(|j| alone("After deploy", &j.name, Work::Job(j, Hook::AfterDeploy), j.on_failure == OnFailure::Stop)).collect());
+    }
+    out
+}
+
+/// The same for the same operation, so an agent that restarted finds the job it already created.
+pub fn job_name(service: &str, generation: i64, hook: Option<Hook>) -> String {
+    let when = match hook {
+        Some(Hook::BeforeDeploy) => "before-deploy",
+        Some(Hook::AfterDeploy) => "after-deploy",
+        Some(Hook::BeforeStart) => "before-start",
+        Some(Hook::BeforeDelete) => "before-delete",
+        None => "again",
+    };
+    format!("{service}-{generation}-{when}")
+}
+
+/// Turns services into objects.
+pub struct Objects<'a> {
+    pub config: &'a Config,
+    pub plan: &'a Plan,
+    pub environment: Uuid,
+    /// Makes versions unguessable, as they depend on secret values and anyone may read a label.
+    pub key: &'a str,
+}
+
+impl Objects<'_> {
+    pub fn labels(&self, service: &str) -> Value {
+        json!({ENVIRONMENT_LABEL: self.environment, SERVICE_LABEL: service, "app.kubernetes.io/managed-by": MANAGER})
+    }
+
+    /// Both maps of the namespace's one ConfigMap and one Secret, as `service.KEY`.
+    pub fn values(&self) -> Values {
+        let mut all = Values::default();
+        for (service, v) in self.plan.values.iter().filter(|(s, _)| self.plan.spec.service(s).is_some()) {
+            all.variables.extend(v.variables.iter().map(|(k, v)| (format!("{service}.{k}"), v.clone())));
+            all.secrets.extend(v.secrets.iter().map(|(k, v)| (format!("{service}.{k}"), v.clone())));
+        }
+        all
+    }
+
+    /// Where a service has to get through to before it can do its work.
+    fn targets<'a>(&self, needs: impl Iterator<Item = &'a String>) -> Vec<String> {
+        needs.collect::<BTreeSet<_>>().into_iter().filter_map(|n| match self.plan.spec.service(n)? {
+            Service::Database(_) => Some(format!("{n}:{POSTGRES_PORT}")),
+            Service::Container(c) => Some(format!("{n}:{}", c.port)),
+            Service::Job(_) => None,
+        }).collect()
+    }
+
+    /// One container under restricted Pod Security, which sees its own values only.
+    fn pod(&self, name: &str, user: Option<i64>, resources: &spec::Resources, port: Option<u16>, targets: &[String]) -> Value {
+        let empty = Values::default();
+        let v = self.plan.values.get(name).unwrap_or(&empty);
+        let mut env: Vec<Value> = Vec::new();
+        for k in v.variables.keys().filter(|k| !v.secrets.contains_key(*k)) {
+            env.push(json!({"name": k, "valueFrom": {"configMapKeyRef": {"name": APP, "key": format!("{name}.{k}")}}}));
+        }
+        for k in v.secrets.keys() {
+            env.push(json!({"name": k, "valueFrom": {"secretKeyRef": {"name": APP, "key": format!("{name}.{k}")}}}));
+        }
+        let mut container = json!({
+            "name": name, "image": self.plan.images[name], "imagePullPolicy": "IfNotPresent", "resources": resources,
+            "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
+        });
+        if let Some(port) = port {
+            container["ports"] = json!([{"containerPort": port, "protocol": "TCP"}]);
+            if !v.variables.contains_key("PORT") && !v.secrets.contains_key("PORT") {
+                env.push(json!({"name": "PORT", "value": port.to_string()}));
+            }
+        }
+        container["env"] = env.into();
+        let mut security = json!({"runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}});
+        if let Some(user) = user {
+            security["runAsUser"] = user.into();
+        }
+        let mut pod = json!({
+            "serviceAccountName": SERVICE_ACCOUNT, "automountServiceAccountToken": false, "enableServiceLinks": false,
+            "securityContext": security, "containers": [container],
+        });
+        if !targets.is_empty() {
+            pod["initContainers"] = json!([{
+                "name": "veyra-wait", "image": self.config.canary_image, "imagePullPolicy": "IfNotPresent",
+                "command": ["eph-agent", "wait"], "args": targets,
+                "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}, "limits": {"cpu": "100m", "memory": "64Mi"}},
+                "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
+            }]);
+        }
+        pod
+    }
+
+    /// A pod template labelled with its version: unchanged input gives an unchanged template, and no rollout.
+    fn template(&self, name: &str, pod: Value) -> Value {
+        let values = self.plan.values.get(name).map(|v| json!([v.variables, v.secrets]));
+        let version = &sha256_hex(&format!("{}\n{pod}\n{}", self.key, json!(values)))[..16];
+        json!({"metadata": {"labels": {"app": name, DEPLOYMENT_LABEL: version}}, "spec": pod})
+    }
+
+    pub fn container(&self, c: &Container) -> Value {
+        let mut pod = self.pod(&c.name, c.run_as_user, &c.resources, Some(c.port), &self.targets(c.depends_on.iter()));
+        let container = &mut pod["containers"][0];
+        for (key, words) in [("command", &c.command), ("args", &c.args)] {
+            if !words.is_empty() {
+                container[key] = json!(words);
+            }
+        }
+        let tcp = spec::Probe { kind: ProbeKind::Tcp, path: None, port: None, initial_delay: None, interval: None, timeout: None, failure_threshold: None, success_threshold: None };
+        let ready = c.health.readiness.as_ref().unwrap_or(&tcp);
+        container["readinessProbe"] = probe(ready, c.port);
+        // Four minutes to come up, as with a single application.
+        container["startupProbe"] = match &c.health.startup {
+            Some(p) => probe(p, c.port),
+            None => probe(&spec::Probe { interval: Some(spec::Seconds(5)), failure_threshold: Some(48), success_threshold: None, ..ready.clone() }, c.port),
+        };
+        if let Some(p) = &c.health.liveness {
+            container["livenessProbe"] = probe(p, c.port);
+        }
+        let mut labels = self.labels(&c.name);
+        if !c.required {
+            labels[OPTIONAL_LABEL] = "true".into();
+        }
+        json!({"metadata": {"labels": labels}, "spec": {
+            "replicas": c.replicas, "progressDeadlineSeconds": 300, "revisionHistoryLimit": 2,
+            "selector": {"matchLabels": {"app": c.name}}, "template": self.template(&c.name, pod),
+        }})
+    }
+
+    pub fn service(&self, name: &str, port: u16) -> Value {
+        json!({"metadata": {"labels": self.labels(name)},
+            "spec": {"type": "ClusterIP", "selector": {"app": name}, "ports": [{"port": port, "targetPort": port, "protocol": "TCP"}]}})
+    }
+
+    /// Compared before a database is applied again.
+    pub fn database_shape(&self, d: &Database) -> String {
+        format!("{} {} {}", d.version, d.storage.size, storage_class(self.config, d))
+    }
+
+    pub fn database(&self, d: &Database) -> Value {
+        const DATA: &str = "/var/lib/postgresql/data";
+        let user = self.config.database_user;
+        let mut pod = self.pod(&d.name, Some(user), &d.resources, None, &[]);
+        pod["securityContext"]["fsGroup"] = user.into();
+        let container = &mut pod["containers"][0];
+        container["ports"] = json!([{"containerPort": POSTGRES_PORT, "protocol": "TCP"}]);
+        // Below the mount, which may contain lost+found.
+        container["env"].as_array_mut().expect("array").push(json!({"name": "PGDATA", "value": format!("{DATA}/pgdata")}));
+        container["volumeMounts"] = json!([{"name": "data", "mountPath": DATA}]);
+        // Over TCP: while the image sets the database up, it listens on a socket only.
+        let check = json!({"exec": {"command": ["sh", "-c", "pg_isready -q -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]}, "periodSeconds": 3, "timeoutSeconds": 3});
+        container["startupProbe"] = check.clone();
+        container["startupProbe"]["failureThreshold"] = 80.into();
+        container["readinessProbe"] = check;
+        json!({"metadata": {"labels": self.labels(&d.name), "annotations": {DATABASE_ANNOTATION: self.database_shape(d)}}, "spec": {
+            "replicas": 1, "serviceName": d.name, "revisionHistoryLimit": 2,
+            "selector": {"matchLabels": {"app": d.name}}, "template": self.template(&d.name, pod),
+            "volumeClaimTemplates": [{
+                "metadata": {"name": "data", "labels": self.labels(&d.name)},
+                "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": storage_class(self.config, d), "resources": {"requests": {"storage": d.storage.size}}},
+            }],
+        }})
+    }
+
+    pub fn job(&self, j: &Job, name: &str, generation: i64) -> Value {
+        let mut pod = self.pod(&j.name, j.run_as_user, &j.resources, None, &self.targets(j.depends_on.iter().chain(&j.exclusive)));
+        pod["restartPolicy"] = "Never".into();
+        for (key, words) in [("command", &j.command), ("args", &j.args)] {
+            if !words.is_empty() {
+                pod["containers"][0][key] = json!(words);
+            }
+        }
+        let mut labels = self.labels(&j.name);
+        labels[DEPLOYMENT_LABEL] = generation.to_string().into();
+        if let Some(database) = &j.exclusive {
+            labels[EXCLUSIVE_LABEL] = database.as_str().into();
+        }
+        json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "labels": labels}, "spec": {
+            // No expiry: a finished job is how a restarted agent knows not to run it twice.
+            "backoffLimit": j.retries, "activeDeadlineSeconds": j.timeout.0,
+            // A retry never overlaps the attempt before it.
+            "podReplacementPolicy": "Failed",
+            "template": {"metadata": {"labels": {"app": j.name}}, "spec": pod},
+        }})
+    }
+}
+
+fn probe(p: &spec::Probe, port: u16) -> Value {
+    let port = p.port.unwrap_or(port);
+    let mut out = match p.kind {
+        ProbeKind::Tcp => json!({"tcpSocket": {"port": port}}),
+        ProbeKind::Http => json!({"httpGet": {"path": p.path, "port": port}}),
+        ProbeKind::Https => json!({"httpGet": {"path": p.path, "port": port, "scheme": "HTTPS"}}),
+    };
+    let seconds = |s: Option<spec::Seconds>| s.map(|s| s.0);
+    for (key, value) in [
+        ("initialDelaySeconds", seconds(p.initial_delay)), ("periodSeconds", Some(seconds(p.interval).unwrap_or(5))),
+        ("timeoutSeconds", seconds(p.timeout)), ("failureThreshold", p.failure_threshold), ("successThreshold", p.success_threshold),
+    ] {
+        if let Some(value) = value {
+            out[key] = value.into();
+        }
+    }
+    out
+}
+
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use k8s_openapi::api::{apps::v1::{Deployment, StatefulSet}, batch::v1::Job as KubeJob};
+
+    fn config() -> Config {
+        Config {
+            url: String::new(), cluster_id: Uuid::nil(), namespace: "veyra".into(), token_file: String::new(), domain: "preview.test".into(),
+            scheme: "https".into(), gateway: "g".into(), gateway_namespace: "gs".into(), gateway_section: None, pool: vec!["p1".into()],
+            images: vec!["r.test/web".into(), "r.test/postgres".into()], max_replicas: 2,
+            max_cpu: "1".to_owned().try_into().unwrap(), max_memory: "1Gi".to_owned().try_into().unwrap(),
+            storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,
+            offline_cleanup: true, canary_image: "r.test/agent".into(), staging: vec![], gateway_address: None,
+        }
+    }
+
+    pub fn plan() -> Value {
+        let image = |r: &str| format!("r.test/{r}@sha256:{}", "a".repeat(64));
+        json!({
+            "spec": {
+                "services": [
+                    {"name": "db", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "1Gi"}},
+                    {"name": "migrate", "type": "job", "image": {"from": "web"}, "hooks": ["before_deploy", "after_deploy"], "exclusive": "db", "depends_on": ["db"]},
+                    {"name": "warm", "type": "job", "image": {"from": "web"}, "hooks": ["before_start"], "depends_on": ["db"], "on_failure": "continue"},
+                    {"name": "web", "type": "container", "image": {"repository": "web"}, "port": 8080, "exposure": "public", "depends_on": ["db", "migrate"]},
+                ],
+                "stages": [{"name": "Data", "services": ["db"]}, {"name": "Init", "services": ["migrate"]}, {"name": "App", "services": ["web"]}],
+            },
+            "images": {"db": image("postgres"), "migrate": image("web"), "warm": image("web"), "web": image("web")},
+            "hostnames": {"web": "shop-one.preview.test"},
+            "values": {
+                "db": {"secrets": {"POSTGRES_DB": "app", "POSTGRES_USER": "app", "POSTGRES_PASSWORD": "pw"}},
+                "web": {"variables": {"MODE": "a"}, "secrets": {"DATABASE_URL": "postgres://app:pw@db/app"}},
+            },
+        })
+    }
+
+    fn verdict(change: impl Fn(&mut Value)) -> Result<(), String> {
+        let mut v = plan();
+        change(&mut v);
+        check(&config(), &serde_json::from_value(v).unwrap())
+    }
+
+    #[test]
+    fn local_rules_come_first() {
+        assert_eq!(verdict(|_| {}), Ok(()));
+        let evil = format!("evil.test/web@sha256:{}", "a".repeat(64));
+        for (pointer, value, says) in [
+            ("/images/web", json!(evil), "allowlist"),
+            ("/images/db", json!("r.test/postgres:16"), "digest"),
+            ("/images", json!({}), "no image"),
+            ("/hostnames/web", json!("api.staging.test"), "directly under"),
+            ("/hostnames/web", json!("a.b.preview.test"), "directly under"),
+            ("/hostnames/web", json!("xpreview.test"), "directly under"),
+            ("/hostnames", json!({}), "no hostname"),
+            ("/spec/services/0/storage", json!({"size": "11Gi"}), "up to 10Gi"),
+            ("/spec/services/0/storage", json!({"size": "1Gi", "class": "io2"}), "not allowed"),
+            ("/values/db/secrets/POSTGRES_PASSWORD", json!(""), "credentials"),
+            ("/spec/services/3/depends_on", json!(["nope"]), "no service 'nope'"),
+        ] {
+            let why = verdict(|v| *v.pointer_mut(pointer).unwrap() = value.clone()).unwrap_err();
+            assert!(why.contains(says), "{pointer}: {why}");
+        }
+        assert!(verdict(|v| v["spec"]["services"][3]["replicas"] = 3.into()).unwrap_err().contains("replicas"));
+        assert!(verdict(|v| v["spec"]["services"][3]["resources"] = json!({"limits": {"memory": "2Gi"}})).unwrap_err().contains("memory"));
+        let none = Config { storage_classes: vec![], ..config() };
+        assert!(check(&none, &serde_json::from_value(plan()).unwrap()).unwrap_err().contains("no storage"));
+    }
+
+    #[test]
+    fn hooks_decide_which_jobs_run_and_where() {
+        let p: Plan = serde_json::from_value(plan()).unwrap();
+        let names = |hook| -> Vec<(String, Vec<String>)> {
+            tasks(&p.spec, hook).iter().filter(|s| !s.is_empty()).map(|s| (s[0].stage.into(), s.iter().map(|t| t.service.into()).collect())).collect()
+        };
+        let row = |stage: &str, services: &[&str]| (stage.to_owned(), services.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(names(Hook::BeforeDeploy), [
+            row("Data", &["db"]), row("Init", &["migrate"]), row("App", &["web"]), row("Verification", &[""]), row("Verification", &["web"]), row("After deploy", &["migrate"])]);
+        assert_eq!(names(Hook::BeforeStart), [row("Data", &["db", "warm"]), row("App", &["web"]), row("Verification", &[""]), row("Verification", &["web"])]);
+        // On a start the migration does not run, so the application waits for the database alone.
+        let start = tasks(&p.spec, Hook::BeforeStart);
+        assert_eq!(start[2][0].needs, [0]);
+        assert!(start[0][1].lenient && !start[0][1].required);
+    }
+
+    #[test]
+    fn objects_are_typed_correctly_and_change_only_with_their_input() {
+        let version = |change: &dyn Fn(&mut Value)| {
+            let mut v = plan();
+            change(&mut v);
+            let (p, c) = (serde_json::from_value::<Plan>(v).unwrap(), config());
+            let o = Objects { config: &c, plan: &p, environment: Uuid::nil(), key: "k" };
+            let Some(Service::Container(web)) = p.spec.service("web") else { unreachable!() };
+            let d: Deployment = serde_json::from_value(o.container(web)).unwrap();
+            d.spec.template.metadata.unwrap().labels.unwrap()[DEPLOYMENT_LABEL].clone()
+        };
+        let base = version(&|_| {});
+        assert_eq!(base, version(&|v| v["values"]["db"]["secrets"]["POSTGRES_DB"] = "other".into()), "another service's value");
+        assert_ne!(base, version(&|v| v["values"]["web"]["secrets"]["DATABASE_URL"] = "x".into()));
+        assert_ne!(base, version(&|v| v["images"]["web"] = format!("r.test/web@sha256:{}", "b".repeat(64)).into()));
+
+        let (p, c) = (serde_json::from_value::<Plan>(plan()).unwrap(), config());
+        let o = Objects { config: &c, plan: &p, environment: Uuid::nil(), key: "k" };
+        let (Some(Service::Database(db)), Some(Service::Job(migrate))) = (p.spec.service("db"), p.spec.service("migrate")) else { unreachable!() };
+        let s: StatefulSet = serde_json::from_value(o.database(db)).unwrap();
+        let pod = s.spec.template.spec.unwrap();
+        assert_eq!(pod.security_context.unwrap().fs_group, Some(999));
+        assert!(pod.containers[0].env.iter().flatten().filter(|e| e.value.is_some()).all(|e| e.name == "PGDATA"), "values come from the secret");
+        let j: KubeJob = serde_json::from_value(o.job(migrate, &job_name("migrate", 7, Some(Hook::BeforeDeploy)), 7)).unwrap();
+        assert_eq!(j.metadata.name.as_deref(), Some("migrate-7-before-deploy"));
+        assert_eq!(j.metadata.labels.unwrap()[EXCLUSIVE_LABEL], "db");
+        let wait = &j.spec.unwrap().template.spec.unwrap().init_containers.unwrap()[0];
+        assert_eq!(wait.args.as_deref(), Some(&["db:5432".to_owned()][..]), "named twice, waited for once");
+        assert_eq!(o.values().secrets.keys().collect::<Vec<_>>(), ["db.POSTGRES_DB", "db.POSTGRES_PASSWORD", "db.POSTGRES_USER", "web.DATABASE_URL"]);
+        // Kubernetes adds up to 11 characters for a pod, within 63.
+        assert!(job_name(&"x".repeat(30), 999_999, Some(Hook::BeforeDelete)).len() <= 52);
+    }
+}

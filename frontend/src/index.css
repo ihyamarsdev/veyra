@@ -1,0 +1,64 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+/* The Veyra asset kit owns every color and the radius; this file only derives from it. */
+@import "./assets/veyra/styles/veyra.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --on-primary: #fff;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --on-primary: var(--veyra-background);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", var(--veyra-font);
+  --font-mono: "DM Mono", ui-monospace, monospace;
+  --radius-lg: var(--veyra-radius);
+  --radius-xl: var(--veyra-radius);
+  --color-bg: var(--veyra-background); --color-panel: var(--veyra-surface); --color-line: var(--veyra-border);
+  --color-ink: var(--veyra-text); --color-quiet: var(--veyra-muted);
+  --color-raise: color-mix(in srgb, var(--veyra-text) 6%, var(--veyra-surface));
+  --color-accent: var(--veyra-primary); --color-on-accent: var(--on-primary);
+  --color-accent-soft: var(--veyra-tint); --color-solid: var(--veyra-solid); --color-edge: var(--veyra-edge);
+  --color-card: var(--veyra-card); --color-outline: var(--veyra-outline);
+  --color-ok: var(--veyra-ready); --color-ok-soft: color-mix(in srgb, var(--veyra-ready) 12%, var(--veyra-surface));
+  --color-busy: var(--veyra-deploying); --color-busy-soft: color-mix(in srgb, var(--veyra-deploying) 12%, var(--veyra-surface));
+  --color-warn: var(--veyra-warning);
+  --color-warn-soft: color-mix(in srgb, var(--veyra-warning) 12%, var(--veyra-surface));
+  --color-bad: var(--veyra-failed); --color-bad-soft: color-mix(in srgb, var(--veyra-failed) 9%, var(--veyra-surface));
+}
+
+@layer base {
+  body { @apply bg-bg text-ink text-sm antialiased; }
+  h1 { @apply text-xl font-semibold tracking-tight; }
+  h2 { @apply text-[15px] font-semibold; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  /* Same weight as the kit's own icons. */
+  .lucide { stroke-width: 1.7; }
+  :focus-visible { outline: 2px solid var(--veyra-primary); outline-offset: 2px; }
+}
+
+@layer components {
+  .panel { @apply rounded-xl border border-line bg-panel; }
+  .input { @apply h-9 w-full rounded-lg border border-line bg-panel px-3 placeholder:text-quiet/70 hover:border-quiet/50 focus:border-accent focus:outline-none focus:ring-3 focus:ring-accent/20; }
+  .canvas { background: radial-gradient(var(--veyra-dots) 1px, transparent 1.1px) var(--veyra-canvas); touch-action: none; }
+  .rail-item { @apply relative grid size-10 shrink-0 place-items-center rounded-[10px] text-quiet transition-colors hover:bg-raise hover:text-ink; }
+  .rail-item[aria-current="page"] { @apply bg-accent-soft text-accent; }
+  .crumb { @apply flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 font-medium hover:bg-raise; }
+  .link { @apply font-medium text-accent hover:underline underline-offset-3; }
+  .menu { @apply z-50 min-w-52 rounded-xl border border-line bg-panel p-1 shadow-xl shadow-black/10; }
+  .menu-item { @apply flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 outline-none data-[highlighted]:bg-raise; }
+}
+
+@keyframes slide-in { from { transform: translateX(2rem); opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+.sheet { animation: slide-in .18s ease-out; }
+.veil { animation: fade-in .18s ease-out; }
+@keyframes burn { 0% { background-color: #7864ff; transform: none; } .5%, 1.5% { background-color: #fff; transform: scaleY(1.25); } 4%, 90% { background-color: rgb(120 100 255 / .16); transform: none; } 100% { background-color: #7864ff; } }
+.burn { animation: burn 90s linear infinite; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }

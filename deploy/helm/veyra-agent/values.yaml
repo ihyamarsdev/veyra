@@ -1,0 +1,77 @@
+veyra:
+  url: ""                     # https://veyra.example.com, reached outbound on 443
+  clusterId: ""               # shown after registration
+
+image:
+  repository: ""              # in ECR, so that starting it also proves nodes can pull
+  digest: ""                  # sha256:...
+
+# Secret in this release's namespace that your secret sync (Doppler) fills. Never put the token here.
+enrollment:
+  secretName: veyra-enrollment
+  key: token
+
+preview:
+  domain: ""                  # must equal the domain reserved in Veyra
+  scheme: https               # http only without TLS on the gateway
+
+# An existing Gateway. Its listener must admit routes from namespaces labelled
+# veyra.dev/preview-pool: "true". This chart installs no Gateway, CRD, controller or webhook.
+gateway:
+  name: ""
+  namespace: ""
+  sectionName: ""
+
+pool:
+  namespaces: [veyra-preview-01, veyra-preview-02, veyra-preview-03]
+  quota:
+    requests.cpu: "1"
+    requests.memory: 2Gi
+    limits.cpu: "3"
+    limits.memory: 4Gi
+    pods: "10"
+    # One database per preview.
+    persistentvolumeclaims: "1"
+    requests.storage: 10Gi
+  containerDefaults:
+    limits: {cpu: 500m, memory: 512Mi}
+    requests: {cpu: 100m, memory: 128Mi}
+
+workloads:
+  # registry/repository without a tag, for example
+  # 123456789012.dkr.ecr.ap-southeast-3.amazonaws.com/storefront
+  # Include your mirror of the official postgres image if previews have databases.
+  allowedImages: []
+  maxReplicas: 2
+  maxCpu: "1"                 # per container
+  maxMemory: 1Gi
+
+databases:
+  # Storage classes with reclaimPolicy Delete, the default first. Empty: no databases.
+  storageClasses: []
+  maxStorage: 10Gi
+  runAsUser: 999              # postgres in the Debian image; 70 in the Alpine one
+
+network:
+  # Who may reach previews. Default: every pod in the Gateway's namespace. Set NetworkPolicy peers
+  # if the proxy runs elsewhere, such as ipBlocks of the load balancer's subnets.
+  ingressPeers: []
+  dns:
+    namespace: kube-system
+    podLabels: {k8s-app: kube-dns}
+  # Everything not listed is blocked, the public internet and staging's public addresses included.
+  egressCidrs: []
+
+verification:
+  # host:port of staging services that previews must not reach. Tested, not just assumed.
+  stagingEndpoints: []
+  # ip:port of the gateway, if the preview domain does not resolve inside the cluster.
+  gatewayAddress: ""
+
+# End expired previews while Veyra is unreachable.
+offlineCleanup: true
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+extraEnv: {}

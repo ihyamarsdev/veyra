@@ -1,0 +1,65 @@
+# Apply this to every cluster the platform should deploy to, then register the
+# cluster with the token from the `ephemeral-platform-token` secret.
+# It cannot read secrets, cannot exec into pods and cannot touch RBAC.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ephemeral-platform
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ephemeral-platform
+  namespace: ephemeral-platform
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ephemeral-platform-token
+  namespace: ephemeral-platform
+  annotations:
+    kubernetes.io/service-account.name: ephemeral-platform
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ephemeral-platform
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list, create, patch, delete]
+  - apiGroups: [""]
+    resources: [nodes, pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/log, resourcequotas]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [serviceaccounts, resourcequotas, limitranges, configmaps, services]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, create, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [create, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ephemeral-platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ephemeral-platform
+subjects:
+  - kind: ServiceAccount
+    name: ephemeral-platform
+    namespace: ephemeral-platform

@@ -1,0 +1,167 @@
+//! Who is calling: people by password or OIDC login, workflows through GitHub OIDC, other CI by credential.
+pub mod ci;
+pub mod oidc;
+pub mod password;
+
+use eph_core::{
+    Error, Result,
+    crypto::{random_token, sha256_hex},
+    policy::Ttl,
+};
+use eph_rbac::{Grant, Grants, Target};
+use sqlx::{FromRow, PgPool, types::Json};
+use uuid::Uuid;
+
+pub const SESSION_HOURS: i32 = 12;
+
+#[derive(Clone, Debug)]
+pub struct Principal {
+    pub kind: Kind,
+    /// Recorded in audit logs and as the creator of things.
+    pub name: String,
+    pub grants: Grants,
+    /// The session began with a second factor, as the identity provider attests.
+    pub mfa: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Kind {
+    User(Uuid),
+    /// A GitHub workflow run, or an external CI credential when `claims` is `None`.
+    Ci(Box<CiIdentity>),
+}
+
+#[derive(Clone, Debug)]
+pub struct CiIdentity {
+    pub organization_id: Uuid,
+    pub project_id: Uuid,
+    pub application_id: Option<Uuid>,
+    /// Branch globs this identity may act on.
+    pub branches: Vec<String>,
+    pub max_ttl: Option<Ttl>,
+    pub claims: Option<ci::Claims>,
+}
+
+impl Principal {
+    pub fn user_id(&self) -> Result<Uuid> {
+        match self.kind {
+            Kind::User(id) => Ok(id),
+            Kind::Ci(_) => Err(Error::forbidden("this operation needs a signed-in user")),
+        }
+    }
+
+    pub fn require(&self, permission: &str, target: &Target) -> Result<()> {
+        self.grants.require(permission, target)
+    }
+}
+
+pub async fn create_session(db: &PgPool, user: Uuid, mfa: bool) -> anyhow::Result<String> {
+    let token = random_token("ephu_");
+    sqlx::query("insert into user_sessions (token_hash, user_id, expires_at, mfa) values ($1, $2, now() + make_interval(hours => $3), $4)")
+        .bind(sha256_hex(&token))
+        .bind(user)
+        .bind(SESSION_HOURS)
+        .bind(mfa)
+        .execute(db)
+        .await?;
+    Ok(token)
+}
+
+pub async fn delete_session(db: &PgPool, token: &str) -> anyhow::Result<()> {
+    sqlx::query("delete from user_sessions where token_hash = $1").bind(sha256_hex(token)).execute(db).await?;
+    Ok(())
+}
+
+pub async fn user_principal(db: &PgPool, session: &str) -> Result<Principal> {
+    let user: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "select u.id, u.email, s.mfa from user_sessions s join users u on u.id = s.user_id
+         where s.token_hash = $1 and s.expires_at > now()",
+    )
+    .bind(sha256_hex(session))
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let (id, email, mfa) = user.ok_or(Error::Unauthorized)?;
+    let grants = eph_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
+    Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa })
+}
+
+pub const TOKEN_PREFIX: &str = "ephp_";
+
+/// A person's own token, for the command line. It can do what the person can, except what asks for
+/// a second factor, which a terminal cannot show.
+pub async fn token_principal(db: &PgPool, token: &str) -> Result<Principal> {
+    let user: Option<(Uuid, String)> = sqlx::query_as(
+        "update user_tokens t set last_used_at = now() from users u where u.id = t.user_id and t.token_hash = $1 and t.expires_at > now() returning u.id, u.email",
+    )
+    .bind(sha256_hex(token))
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let (id, email) = user.ok_or(Error::Unauthorized)?;
+    let grants = eph_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
+    Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa: false })
+}
+
+#[derive(FromRow)]
+struct CiRow {
+    organization_id: Uuid,
+    project_id: Uuid,
+    application_id: Option<Uuid>,
+    permissions: Vec<String>,
+    branches: Vec<String>,
+    max_ttl: Option<String>,
+    claims: Option<Json<ci::Claims>>,
+    name: String,
+}
+
+/// Resolves a bearer token. Policies are read on every request, so narrowing or
+/// deleting one takes effect on sessions already issued.
+pub async fn ci_principal(db: &PgPool, token: &str) -> Result<Principal> {
+    let row: Option<CiRow> = if token.starts_with(ci::SESSION_PREFIX) {
+        sqlx::query_as(
+            "select p.organization_id, p.project_id, p.application_id, p.permissions, p.branches, p.max_ttl, s.claims,
+                 p.repository as name
+             from ci_sessions s join ci_trust_policies p on p.id = s.trust_policy_id
+             where s.token_hash = $1 and s.expires_at > now()",
+        )
+    } else {
+        sqlx::query_as(
+            "update api_credentials set last_used_at = now()
+             where token_hash = $1 and expires_at > now() and revoked_at is null
+             returning organization_id, project_id, application_id, permissions, array['**'] as branches,
+                 null as max_ttl, null::jsonb as claims, name",
+        )
+    }
+    .bind(sha256_hex(token))
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let r = row.ok_or(Error::Unauthorized)?;
+    let name = match &r.claims {
+        Some(c) => format!("workflow:{}@{} by {}", c.repository, c.workflow_file().unwrap_or("?"), c.actor),
+        None => format!("credential:{}", r.name),
+    };
+    let (scope_type, scope_id) = match r.application_id {
+        Some(id) => ("application", id),
+        None => ("project", r.project_id),
+    };
+    Ok(Principal {
+        mfa: false,
+        name,
+        grants: Grants(vec![Grant {
+            organization_id: r.organization_id,
+            scope_type: scope_type.into(),
+            scope_id,
+            permissions: r.permissions,
+        }]),
+        kind: Kind::Ci(Box::new(CiIdentity {
+            organization_id: r.organization_id,
+            project_id: r.project_id,
+            application_id: r.application_id,
+            branches: r.branches,
+            max_ttl: r.max_ttl.and_then(|t| t.parse().ok()),
+            claims: r.claims.map(|c| c.0),
+        })),
+    })
+}

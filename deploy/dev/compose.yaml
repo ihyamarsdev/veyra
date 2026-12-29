@@ -1,0 +1,9 @@
+# PostgreSQL for local development. See README.md.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: {POSTGRES_PASSWORD: dev, POSTGRES_DB: platform}
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [postgres:/var/lib/postgresql/data]
+volumes:
+  postgres:

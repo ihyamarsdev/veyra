@@ -1,0 +1,29 @@
+name: Set up veyra
+description: Puts the veyra command on the PATH, fetched from the Veyra server it will talk to.
+inputs:
+  api-url:
+    description: Platform URL; defaults to the VEYRA_API_URL environment variable
+  sha256:
+    description: Expected checksum of the binary, to refuse any other until you change this
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        URL: ${{ inputs.api-url || env.VEYRA_API_URL }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        [ -n "$URL" ] || { echo "::error::Set the api-url input or VEYRA_API_URL"; exit 1; }
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) name=veyra-linux-amd64 ;;
+          Linux-aarch64) name=veyra-linux-arm64 ;;
+          *) echo "::error::veyra is offered for Linux runners only"; exit 1 ;;
+        esac
+        dir="$RUNNER_TEMP/veyra-bin"; mkdir -p "$dir"
+        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --output "$dir/veyra" "${URL%/}/cli/$name"
+        # A server without this file answers with its web page.
+        [ "$(head -c 4 "$dir/veyra" | tail -c 3)" = ELF ] || { echo "::error::$URL does not offer $name"; exit 1; }
+        [ -z "$SHA256" ] || echo "$SHA256  $dir/veyra" | sha256sum --check --quiet
+        chmod +x "$dir/veyra"; echo "$dir" >>"$GITHUB_PATH"
+        "$dir/veyra" --version

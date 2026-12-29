@@ -1,0 +1,70 @@
+use anyhow::{Context, Result, bail};
+use eph_api::{App, Inner, link_url, metrics_router, router};
+use eph_auth::{
+    oidc::{Issuer, Login},
+    password,
+};
+use eph_core::{config, telemetry};
+use eph_environment::Engine;
+use std::net::SocketAddr;
+use tokio::net::TcpListener;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let _telemetry = telemetry::init("api")?;
+    let engine = Engine::from_env().await?;
+    let db = engine.db.clone();
+    let public_url = config::required("PUBLIC_URL")?.trim_end_matches('/').to_owned();
+    // For the owner who is locked out and has nobody to ask.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {}
+        ["password-link", email] => {
+            let user = sqlx::query_scalar("select id from users where email = $1")
+                .bind(email.to_lowercase())
+                .fetch_optional(&db)
+                .await?
+                .context("no such user")?;
+            let token = password::create_link(&mut *db.acquire().await?, user).await?;
+            println!("{}", link_url(&public_url, &token));
+            return Ok(());
+        }
+        _ => bail!("usage: eph-api [password-link EMAIL]"),
+    }
+    let login = match config::optional("OIDC_ISSUER") {
+        None => None,
+        Some(issuer) => Some(Login {
+            // Kept verbatim: an issuer is compared character by character.
+            issuer: Issuer::new(issuer)?,
+            client_id: config::required("OIDC_CLIENT_ID")?,
+            client_secret: config::required("OIDC_CLIENT_SECRET")?,
+            redirect_uri: format!("{public_url}/api/v1/auth/callback"),
+        }),
+    };
+    // With an identity provider, passwords and the open setup page must be asked for.
+    let password_login = config::or("PASSWORD_LOGIN", if login.is_some() { "false" } else { "true" }) == "true";
+    if login.is_none() && !password_login {
+        bail!("nobody could sign in: set OIDC_ISSUER or PASSWORD_LOGIN=true");
+    }
+    let app = App::new(Inner {
+        engine,
+        login,
+        cluster_admin_mfa: config::or("CLUSTER_ADMIN_MFA", "false") == "true",
+        password_login,
+        github_oidc: Issuer::new(config::or("GITHUB_OIDC_ISSUER", "https://token.actions.githubusercontent.com"))?,
+        ci_audience: config::or("CI_OIDC_AUDIENCE", &public_url),
+        public_url,
+        webhook_secret: config::optional("GITHUB_WEBHOOK_SECRET"),
+        trust_proxy: config::or("TRUST_PROXY", "false") == "true",
+        requests_per_minute: config::or("REQUESTS_PER_MINUTE", "600").parse()?,
+        static_dir: config::optional("STATIC_DIR"),
+    });
+    let metrics = TcpListener::bind(config::or("METRICS_ADDR", "0.0.0.0:9090")).await?;
+    tokio::spawn(async move { axum::serve(metrics, metrics_router(db)).await });
+    let listener = TcpListener::bind(config::or("LISTEN_ADDR", "0.0.0.0:8080")).await?;
+    tracing::info!("listening on {}", listener.local_addr()?);
+    axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(telemetry::shutdown_signal())
+        .await?;
+    Ok(())
+}

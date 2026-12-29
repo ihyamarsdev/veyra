@@ -1,0 +1,55 @@
+# Copy to .github/workflows/ of a shared repository. Callers use it with
+#   uses: YOUR_ORG/workflows/.github/workflows/deploy-preview.yml@v1
+# and must themselves grant `id-token: write`. The platform's trust policy matches the
+# *calling* workflow's file name.
+name: Deploy Preview
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        required: true
+        type: string
+      application:
+        required: true
+        type: string
+      branch:
+        required: true
+        type: string
+      commit-sha:
+        type: string
+      pr-number:
+        type: string
+      ttl:
+        type: string
+      api-url:
+        required: true
+        type: string
+    outputs:
+      environment-id:
+        value: ${{ jobs.deploy.outputs.environment-id }}
+      url:
+        value: ${{ jobs.deploy.outputs.url }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    outputs:
+      environment-id: ${{ steps.deploy.outputs.environment-id }}
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - id: deploy
+        uses: YOUR_ORG/ephemeral-action@v1
+        with:
+          action: deploy
+          api-url: ${{ inputs.api-url }}
+          project: ${{ inputs.project }}
+          application: ${{ inputs.application }}
+          branch: ${{ inputs.branch }}
+          commit-sha: ${{ inputs.commit-sha }}
+          pr-number: ${{ inputs.pr-number }}
+          ttl: ${{ inputs.ttl }}

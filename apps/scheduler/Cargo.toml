@@ -1,0 +1,12 @@
+[package]
+name = "eph-scheduler"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+eph-core.workspace = true
+eph-environment.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true

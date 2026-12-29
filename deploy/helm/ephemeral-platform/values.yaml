@@ -1,0 +1,33 @@
+image:
+  repository: ghcr.io/YOUR_ORG/ephemeral-platform
+  tag: ""          # defaults to the chart's appVersion
+
+# Name of an existing Secret whose keys are environment variables. Required keys:
+#   DATABASE_URL, MASTER_KEY
+# with single sign-on also:
+#   OIDC_CLIENT_SECRET
+# and with the GitHub App also:
+#   GITHUB_APP_PRIVATE_KEY, GITHUB_APP_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET
+existingSecret: ephemeral-platform
+
+# Non-secret configuration, see docs/configuration.md. PUBLIC_URL is derived from the host.
+# For single sign-on set OIDC_ISSUER and OIDC_CLIENT_ID.
+config: {}
+
+api:
+  replicas: 2
+worker:
+  replicas: 2
+  concurrency: 8
+scheduler:
+  replicas: 1      # more are safe, only one works at a time
+
+ingress:
+  host: platform.example.com
+  className: ""
+  annotations: {}
+  tlsSecretName: ephemeral-platform-tls
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 512Mi}
