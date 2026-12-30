@@ -127,6 +127,9 @@ export function put(spec: Spec, old: string | null, service: Service, stage: str
   return { ...spec, services, stages }
 }
 
+/** Takes a stage to another position; those in between make room. */
+export const reorder = (spec: Spec, from: number, to: number): Spec => ({ ...spec, stages: spec.stages.toSpliced(from, 1).toSpliced(to, 0, spec.stages[from]) })
+
 /** Nothing waits for it afterwards. Variables that point to it stay, and are reported as mistakes. */
 export function drop(spec: Spec, name: string): Spec {
   return {

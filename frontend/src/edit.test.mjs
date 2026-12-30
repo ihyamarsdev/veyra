@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { blank, drop, fromFields, line, put, stageOf, toFields, users, words } from './edit.ts'
+import { blank, drop, fromFields, line, put, reorder, stageOf, toFields, users, words } from './edit.ts'
 import { starter } from './spec.ts'
 
 const plain = (v) => JSON.parse(JSON.stringify(v))
@@ -49,4 +49,10 @@ test('services find their stage, and leave it', () => {
   const full = starter('shop'), left = drop(full, 'postgres')
   assert.deepEqual([find(left, 'migrate').exclusive, find(left, 'shop').depends_on, left.stages[0].services], [undefined, ['migrate'], []])
   assert.deepEqual([users(full, 'postgres'), users(full, 'shop')], [['migrate', 'shop'], ['migrate']])
+})
+
+test('a stage goes where it is put', () => {
+  const s = { services: [], stages: ['a', 'b', 'c'].map((name) => ({ name, services: [] })) }
+  const order = (from, to) => reorder(s, from, to).stages.map((x) => x.name).join('')
+  assert.deepEqual([order(0, 2), order(2, 0), order(1, 2), order(1, 1)], ['bca', 'cab', 'acb', 'abc'])
 })

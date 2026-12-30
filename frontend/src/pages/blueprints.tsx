@@ -1,13 +1,14 @@
-import { ArrowLeft, ArrowRight, ChevronRight, Copy, Layers, Pencil, Plus, Star, Trash2, TriangleAlert, Upload, X } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ArrowLeft, ArrowRight, ChevronRight, Copy, GripVertical, Layers, Pencil, Plus, Star, Trash2, TriangleAlert, Upload, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useQuery } from '@tanstack/react-query'
 import { call, can, useAct, useBlueprints, useCatalog, useGet, type Application, type Blueprint, type BlueprintVersion, type Finding, type Project } from '../api'
 import { Canvas } from '../canvas'
+import { put, reorder } from '../edit'
 import { CloneForm } from './clone'
 import { AddService, ServiceActions, SettingsForm, StageForm, saving } from './service'
-import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service } from '../spec'
+import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
 import { Act, Ago, Button, Chip, Choice, Confirm, Empty, Form, Loaded, Page, Problem, Row, Rows, Sheet, Skeleton, Text, Unavailable, cx, person, slugify, useFields, useShell } from '../ui'
 
 const target = (b: Blueprint) => ({ organization_id: b.organization_id, project_id: b.project_id, application_id: b.application_id })
@@ -82,26 +83,103 @@ function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; e
   )
 }
 
+type Held = { stage: number } | { service: string }
+
+/** Lets a stage or service be carried to another place, and shows where it would go. `drop` gets what was carried and the stage it is over, if any. */
+function useCarry(drop: (held: Held, over: number | null) => void) {
+  const start = useRef<{ held: Held; box: Element; pointer: number; x: number; y: number } | null>(null)
+  const carried = useRef(false)
+  const [now, setNow] = useState<{ held: Held; dx: number; dy: number; over: number | null } | null>(null)
+  const down = (held: Held) => (e: PointerEvent) => {
+    const t = e.target as Element
+    carried.current = false
+    // A finger scrolls, unless it is on the handle. What happens in a panel opened from here arrives too.
+    if (e.button !== 0 || !e.currentTarget.contains(t) || (e.pointerType === 'touch' && !t.closest('[data-grip]')) || ('stage' in held && t.closest('button'))) return
+    e.stopPropagation()
+    start.current = { held, box: e.currentTarget, pointer: e.pointerId, x: e.clientX, y: e.clientY }
+  }
+  const move = (e: PointerEvent) => {
+    const s = start.current
+    if (!s || s.pointer !== e.pointerId) return
+    const dx = e.clientX - s.x, dy = e.clientY - s.y
+    if (!carried.current && Math.hypot(dx, dy) < 5) return
+    if (!carried.current) { carried.current = true; s.box.setPointerCapture(e.pointerId) }
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-stage]')?.dataset.stage
+    setNow({ held: s.held, dx, dy, over: over === undefined ? null : Number(over) })
+  }
+  const up = (e: PointerEvent) => {
+    if (start.current?.pointer !== e.pointerId) return
+    start.current = null
+    if (now) drop(now.held, e.type === 'pointerup' ? now.over : null)
+    setNow(null)
+  }
+  return { now, carried, down, area: { onPointerMove: move, onPointerUp: up, onPointerCancel: up } }
+}
+
+/** Moves what changed its place from where it was. Only after `look`, just before the change. */
+function useGlide() {
+  const area = useRef<HTMLDivElement>(null), before = useRef(new Map<string, DOMRect>())
+  const all = () => [...area.current?.querySelectorAll<HTMLElement>('[data-glide]') ?? []]
+  const look = () => { before.current = new Map(all().map((e) => [e.dataset.glide!, e.getBoundingClientRect()])) }
+  useLayoutEffect(() => {
+    if (!before.current.size) return
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    for (const e of all()) {
+      const was = before.current.get(e.dataset.glide!), is = e.getBoundingClientRect()
+      if (!was || still || (was.x === is.x && was.y === is.y)) continue
+      e.animate([{ transform: `translate(${was.x - is.x}px, ${was.y - is.y}px)` }, { transform: 'none' }], { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)' })
+    }
+    before.current.clear()
+  })
+  return { area, look }
+}
+
 function Stages({ blueprint, editable, onOpen }: { blueprint: Blueprint; editable: boolean; onOpen: (service: string) => void }) {
-  const spec = blueprint.draft
-  const swapped = (i: number, by: number) => { const s = [...spec.stages]; [s[i], s[i + by]] = [s[i + by], s[i]]; return saving(blueprint, { ...spec, stages: s }) }
+  const act = useAct()
+  // Shown at once, until the server's answer replaces the draft it was made from.
+  const [ahead, setAhead] = useState<{ revision: number; spec: Spec } | null>(null)
+  const saved = ahead?.revision !== blueprint.draft_revision
+  const spec = saved ? blueprint.draft : ahead!.spec, movable = editable && saved
+  const { area, look } = useGlide()
+  const save = (next: Spec) => {
+    setAhead({ revision: blueprint.draft_revision, spec: next })
+    act.mutate(saving(blueprint, next), { onSuccess: () => toast.success('Draft saved'), onError: (e) => { look(); setAhead(null); toast.error(e.message) } })
+  }
+  const carry = useCarry((held, over) => {
+    look()
+    if (over === null) return
+    if ('stage' in held) { if (held.stage !== over) save(reorder(spec, held.stage, over)); }
+    else {
+      const service = spec.services.find((s) => s.name === held.service)
+      if (service && !spec.stages[over].services.includes(held.service)) save(put(spec, held.service, service, spec.stages[over].name))
+    }
+  })
+  const { now } = carry, held = now?.held
+  const shift = now ? { transform: `translate(${now.dx}px, ${now.dy}px)` } : undefined
+  const lifted = 'pointer-events-none z-20 shadow-xl shadow-black/20'
   const others = spec.services.filter((s) => s.type === 'job' && !s.hooks.includes('before_deploy'))
-  const Card = ({ name }: { name: string }) => {
-    const s = spec.services.find((x) => x.name === name)
-    return <li className="relative rounded-lg border border-line bg-card px-3.5 py-3 hover:border-accent/50"><button type="button" className="block max-w-full truncate font-medium after:absolute after:inset-0" onClick={() => onOpen(name)}>{name}</button><p className="text-[13px] text-quiet">{s ? { container: 'Container', database: 'Database', job: 'Job' }[s.type] : 'Unknown service'}{s && dependsOn(s).length > 0 && `, waits for ${dependsOn(s).join(', ')}`}</p></li>
+  const grip = <span data-grip aria-hidden className="relative z-10 -my-1 -ml-1.5 shrink-0 cursor-grab touch-none p-1 text-quiet/60"><GripVertical size={15} /></span>
+  // Not a component: made anew with each render, it would lose what is being carried.
+  const card = (name: string, loose: boolean) => {
+    const s = spec.services.find((x) => x.name === name), mine = held && 'service' in held && held.service === name
+    return <li key={name} data-glide={`service ${name}`} onPointerDown={loose ? carry.down({ service: name }) : undefined} style={mine ? shift : undefined} className={cx('relative flex items-start rounded-lg border border-line bg-card px-3.5 py-3 hover:border-accent/50', loose && 'select-none', mine && lifted)}>{loose && grip}<div className="min-w-0"><button type="button" className="block max-w-full truncate font-medium after:absolute after:inset-0" onClick={() => { if (!carry.carried.current) onOpen(name) }}>{name}</button><p className="text-[13px] text-quiet">{s ? { container: 'Container', database: 'Database', job: 'Job' }[s.type] : 'Unknown service'}{s && dependsOn(s).length > 0 && `, waits for ${dependsOn(s).join(', ')}`}</p></div></li>
   }
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-quiet">Stages run one after the other. Services within a stage start together, unless one waits for another.</p>{editable && <Sheet title="New stage" trigger={<Button small icon={Plus}>Add stage</Button>}><StageForm blueprint={blueprint} index={null} /></Sheet>}</div>
-      <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {spec.stages.map((s, i) => <li key={i} className="panel p-4"><p className="mb-3 font-semibold"><span className="mr-2 font-mono text-xs text-quiet">{i + 1}</span>{s.name}</p>{editable && <div className="-mt-1 mb-3 flex gap-1">
-          <Act small look="ghost" icon={ArrowLeft} aria-label={`Move ${s.name} earlier`} title="Earlier" disabled={i === 0} request={swapped(i, -1)} success="Draft saved" />
-          <Act small look="ghost" icon={ArrowRight} aria-label={`Move ${s.name} later`} title="Later" disabled={i === spec.stages.length - 1} request={swapped(i, 1)} success="Draft saved" />
+      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-quiet">Stages run one after the other. Services within a stage start together, unless one waits for another.{editable && ' Drag a stage to change the order, or a service to another stage.'}</p>{editable && <Sheet title="New stage" trigger={<Button small icon={Plus}>Add stage</Button>}><StageForm blueprint={blueprint} index={null} /></Sheet>}</div>
+      <div ref={area} {...carry.area} className={cx(now && 'cursor-grabbing')}><ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {spec.stages.map((s, i) => {
+          const name = `${s.name} ${spec.stages.slice(0, i).filter((x) => x.name === s.name).length}`
+          const mine = held && 'stage' in held && held.stage === i, target = now?.over === i && !mine && !(held && 'service' in held && s.services.includes(held.service))
+          return <li key={name} data-stage={i} data-glide={`stage ${name}`} onPointerDown={movable ? carry.down({ stage: i }) : undefined} style={mine ? shift : undefined}
+            className={cx('panel relative p-4 transition-[box-shadow,border-color]', movable && 'cursor-grab select-none', mine && lifted, held && 'service' in held && s.services.includes(held.service) && 'z-20', target && 'border-accent ring-3 ring-accent/20')}><p className="mb-3 flex items-center font-semibold">{movable && grip}<span className="mr-2 font-mono text-xs text-quiet">{i + 1}</span><span className="min-w-0 truncate">{s.name}</span></p>{editable && <div className="-mt-1 mb-3 flex gap-1">
+          <Button small look="ghost" icon={ArrowLeft} aria-label={`Move ${s.name} earlier`} title="Earlier" disabled={i === 0 || !saved} onClick={() => { look(); save(reorder(spec, i, i - 1)) }} />
+          <Button small look="ghost" icon={ArrowRight} aria-label={`Move ${s.name} later`} title="Later" disabled={i === spec.stages.length - 1 || !saved} onClick={() => { look(); save(reorder(spec, i, i + 1)) }} />
           <Sheet title={`Rename ${s.name}`} trigger={<Button small look="ghost" icon={Pencil} aria-label={`Rename ${s.name}`} title="Rename" />}><StageForm blueprint={blueprint} index={i} /></Sheet>
-          {!s.services.length && <Act small look="ghost" icon={Trash2} aria-label={`Remove ${s.name}`} title="Remove" request={saving(blueprint, { ...spec, stages: spec.stages.filter((_, n) => n !== i) })} success="Draft saved" />}</div>}<ul className="space-y-2">{s.services.map((n) => <Card key={n} name={n} />)}{!s.services.length && <li className="text-quiet">Empty</li>}</ul></li>)}
+          {!s.services.length && <Act small look="ghost" icon={Trash2} aria-label={`Remove ${s.name}`} title="Remove" request={saving(blueprint, { ...spec, stages: spec.stages.filter((_, n) => n !== i) })} success="Draft saved" />}</div>}<ul className="space-y-2">{s.services.map((n) => card(n, movable))}{!s.services.length && <li className="text-quiet">Empty</li>}</ul></li> })}
         <li className="panel border-dashed p-4"><p className="mb-3 font-semibold"><span className="mr-2 font-mono text-xs text-quiet">{spec.stages.length + 1}</span>Verification</p><p className="text-quiet">Checks HTTP, routing and TLS. Always last.</p></li>
-      </ol>
-      {others.length > 0 && <div><h2 className="mb-3">Outside a deployment</h2><ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{others.map((s) => <Card key={s.name} name={s.name} />)}</ul></div>}
+      </ol></div>
+      {others.length > 0 && <div><h2 className="mb-3">Outside a deployment</h2><ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{others.map((s) => card(s.name, false))}</ul></div>}
     </div>
   )
 }
