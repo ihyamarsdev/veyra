@@ -1521,6 +1521,50 @@ async fn namespaces_on_request() {
     assert_eq!((add(&engineer, "pre-2").await, engineer.status(Method::POST, &format!("/clusters/{cluster}/slots/pre-2/clean"), Value::Null).await), (409, 409), "it is on its way out");
 }
 
+/// Every encrypted column, filled by the code that normally fills it, moves to a new key.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_master_key_is_replaced() {
+    let p = Platform::start().await;
+    p.worker.abort();
+    let s = p.seed().await;
+    let put = async |path: String| assert_eq!(s.owner.status(Method::PUT, &path, json!({"value": "v", "secret": true})).await, 204);
+    let env = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "a"})).await);
+    for scope in [format!("/organizations/{}", s.org), format!("/projects/{}", s.project), format!("/applications/{}", s.app), format!("/environments/{env}")] {
+        put(format!("{scope}/variables/KEY")).await;
+    }
+    assert_eq!(s.owner.status(Method::PATCH, &format!("/applications/{}", s.app), json!({"registry": {"server": "ghcr.io", "username": "u", "password": "p"}})).await, 200);
+    assert_eq!(s.owner.status(Method::POST, &format!("/projects/{}/secret-connections", s.project), json!({"name": "vault", "token": "dp.st.preview"})).await, 204);
+    s.owner.post(&format!("/organizations/{}/notifications", s.org), json!({"name": "x", "kind": "webhook", "url": "http://127.0.0.1:9", "events": ["ready"]})).await;
+    behind_an_agent(&p, &s).await;
+    let spec = json!({"services": [{"name": "db", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "1Gi"}},
+        {"name": "web", "type": "container", "image": {"repository": "web", "tag": "v1"}, "port": 80, "exposure": "public"}], "stages": [{"name": "All", "services": ["db", "web"]}]});
+    let b = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": "full", "name": "Full", "application_id": s.app, "spec": spec})).await);
+    s.owner.post(&format!("/blueprints/{b}/publish"), json!({"draft_revision": 1})).await;
+    s.owner.post(&format!("/blueprints/{b}/clone"), json!({"name": "one", "deploy": false})).await;
+    let users: Vec<Uuid> = sqlx::query_scalar("insert into users (email) values ('a@x.test'), ('b@x.test') returning id").fetch_all(&p.db).await.unwrap();
+    for user in &users {
+        eph_auth::second_factor::begin(&p.db, &p.engine.cipher, *user).await.unwrap();
+    }
+    sqlx::query("update users set totp = totp_pending, totp_pending = null where id = $1").bind(users[0]).execute(&p.db).await.unwrap();
+
+    let (old, new) = (BASE64_STANDARD.encode([1u8; 32]), BASE64_STANDARD.encode([2u8; 32]));
+    let with = |cipher: Cipher| Engine { cipher, ..p.engine.clone() };
+    let run = async |e: Engine| e.renew_secrets().await.unwrap();
+    // The new key alone reads nothing, says so, and harms nothing.
+    assert!(run(with(Cipher::new(&new).unwrap())).await.iter().all(|r| r.renewed == 0 && r.unreadable > 0));
+    let first = run(with(Cipher::new(&new).unwrap().reading(Some(&old)).unwrap())).await;
+    for r in &first {
+        assert!(r.renewed > 0 && r.unreadable == 0, "{}: {} renewed, {} unreadable", r.place, r.renewed, r.unreadable);
+    }
+    assert!(run(with(Cipher::new(&new).unwrap())).await.iter().all(|r| r.renewed == 0 && r.unreadable == 0), "the old key is not needed any more");
+    assert!(run(p.engine.clone()).await.iter().all(|r| r.unreadable > 0), "and opens nothing");
+    // One that is added later and forgotten here would be lost with the old key.
+    let columns: Vec<String> = sqlx::query_scalar("select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and (column_name like '%encrypted%' or column_name like 'totp%' and data_type = 'text') order by 1").fetch_all(&p.db).await.unwrap();
+    let mut places: Vec<String> = first.into_iter().map(|r| r.place).collect();
+    places.sort();
+    assert_eq!(places, columns);
+}
+
 /// People hear of what they chose, once, wherever they asked for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn notifications() {

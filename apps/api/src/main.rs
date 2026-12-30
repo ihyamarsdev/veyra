@@ -37,11 +37,25 @@ async fn main() -> Result<()> {
             println!("{email} signs in with the password alone now");
             return Ok(());
         }
+        ["rotate-key"] => {
+            if config::optional("MASTER_KEY_PREVIOUS").is_none() {
+                bail!("set MASTER_KEY to the new key and MASTER_KEY_PREVIOUS to the old one first");
+            }
+            let places = engine.renew_secrets().await?;
+            for p in &places {
+                println!("{:<42}{:>6} renewed{:>6} unreadable", p.place, p.renewed, p.unreadable);
+            }
+            if places.iter().any(|p| p.unreadable > 0) {
+                bail!("some values fit neither key and were left alone, keep the old key until they are set again");
+            }
+            println!("Everything uses the new key. Run this once more after the last process with the old key is gone, then remove MASTER_KEY_PREVIOUS.");
+            return Ok(());
+        }
         ["setup-code"] => {
             println!("{setup_code}");
             return Ok(());
         }
-        _ => bail!("usage: eph-api [password-link EMAIL | second-factor-off EMAIL | setup-code]"),
+        _ => bail!("usage: eph-api [password-link EMAIL | second-factor-off EMAIL | setup-code | rotate-key]"),
     }
     let login = match config::optional("OIDC_ISSUER") {
         None => None,

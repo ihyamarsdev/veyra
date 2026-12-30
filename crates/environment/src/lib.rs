@@ -3,6 +3,7 @@
 mod agents;
 mod announce;
 mod blueprint;
+mod keys;
 mod reconcile;
 mod schedule;
 mod status;
@@ -10,6 +11,7 @@ mod worker;
 
 pub use announce::{EVENTS, Outside, channel_context};
 pub use agents::{blocked, is_online, renewing};
+pub use keys::Renewed;
 pub use blueprint::{CloneRequest, ImageChoice, Overrides, VariableChoice};
 pub use status::{ACTIVE, transition};
 pub use worker::Registry;
@@ -253,7 +255,7 @@ impl Engine {
         eph_database::migrate(&db).await?;
         Ok(Self {
             platform: eph_database::platform_id(&db).await?,
-            cipher: Cipher::new(&config::required("MASTER_KEY")?)?,
+            cipher: Cipher::new(&config::required("MASTER_KEY")?)?.reading(config::optional("MASTER_KEY_PREVIOUS").as_deref())?,
             github: GitHub::new(config::GitHubConfig::from_env()?)?,
             orphan_grace: chrono::Duration::minutes(10),
             http: http_client(),
