@@ -1,6 +1,6 @@
 use crate::{
     App,
-    error::{ApiError, Result},
+    error::{ApiError, Denial, Result},
     extract::{Caller, RequestId},
 };
 use axum::{
@@ -78,6 +78,25 @@ pub async fn rate_limit(State(app): State<App>, request: Request, next: Next) ->
         return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], axum::Json(body)).into_response();
     }
     next.run(request).await
+}
+
+/// Records what was refused for lack of a permission. Repeats within the hour are left out, as a
+/// page left open asks again every few seconds.
+pub async fn denials(State(app): State<App>, request: Request, next: Next) -> Response {
+    let what = format!("{} {}", request.method(), request.uri().path());
+    let response = next.run(request).await;
+    if let Some(d) = response.extensions().get::<Denial>() {
+        let saved = sqlx::query(
+            "insert into audit_logs (organization_id, actor, action, resource_type, resource_id, metadata)
+             select $1, $2, 'access.refuse', 'request', $3, jsonb_build_object('reason', $4::text)
+             where not exists (select 1 from audit_logs where organization_id = $1 and actor = $2 and action = 'access.refuse'
+                 and resource_id = $3 and created_at > now() - interval '1 hour')",
+        );
+        if let Err(e) = saved.bind(d.organization).bind(&d.actor).bind(&what).bind(&d.message).execute(app.db()).await {
+            tracing::error!("recording a refusal: {e:#}");
+        }
+    }
+    response
 }
 
 /// With an `Idempotency-Key`, a repeated POST returns the first response instead of acting again.

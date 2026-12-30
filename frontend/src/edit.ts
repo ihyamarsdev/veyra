@@ -141,3 +141,11 @@ export function drop(spec: Spec, name: string): Spec {
 /** Who would miss a service: by variable or by taking its image. */
 export const users = (spec: Spec, name: string) => spec.services.filter((s) => s.type !== 'database' && s.name !== name
   && (s.image.from === name || s.variables?.some((v) => `${v.alias ?? ''} ${v.value ?? ''}`.includes(`services.${name}.`)))).map((s) => s.name)
+
+/** A browser and its system in a few words, from what it calls itself. */
+export function browser(agent: string) {
+  const first = (names: [RegExp, string][]) => names.find(([is]) => is.test(agent))?.[1]
+  const name = first([[/Edg/, 'Edge'], [/OPR/, 'Opera'], [/Firefox|FxiOS/, 'Firefox'], [/Chrome|CriOS/, 'Chrome'], [/Safari/, 'Safari']])
+  const system = first([[/Android/, 'Android'], [/iPhone|iPad/, 'iOS'], [/Windows/, 'Windows'], [/Mac OS/, 'macOS'], [/Linux/, 'Linux']])
+  return name ? name + (system ? ` on ${system}` : '') : 'Unknown browser'
+}

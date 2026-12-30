@@ -48,7 +48,7 @@ async function until(what, check) {
 async function fill() {
   const kubectl = (args, input) => execFileSync('kubectl', ['--kubeconfig', env.E2E_KUBECONFIG, ...args], { input })
   const repositories = ['storefront', 'postgres']
-  await call('POST', '/auth/setup', { email: 'demo@example.com', name: 'Demo Owner', password: 'demo-password-local' })
+  await call('POST', '/auth/setup', { code: env.SETUP_CODE, email: 'demo@example.com', name: 'Demo Owner', password: 'demo-password-local' })
   const org = (await call('POST', '/organizations', { slug: 'demo', name: 'Demo Org' })).id
   const role = await call('POST', '/registries/ecr', { organization_id: org, role_arn: 'arn:aws:iam::123456789012:role/veyra-ecr', region: 'ap-southeast-3', repositories })
   execFileSync('terraform', [`-chdir=${env.E2E_ROLE_MODULE}`, 'apply', '-auto-approve', '-input=false', '-var=name=veyra-ecr', '-var=trusted_principal_arn=arn:aws:iam::123456789012:user/veyra-worker',

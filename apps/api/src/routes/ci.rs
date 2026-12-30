@@ -464,7 +464,7 @@ async fn create_policy(State(app): State<App>, caller: Caller, Path(id): Path<Uu
     }
     b.branches.iter().chain(&b.workflows).try_for_each(|g| validate_glob(g))?;
     rbac::validate(&b.permissions, rbac::CI_ALLOWED)?;
-    caller.grants.require_all(&b.permissions, &target)?;
+    caller.require_all(&b.permissions, &target)?;
     let mut tx = app.db().begin().await?;
     let policy: TrustPolicy = sqlx::query_as(
         "insert into ci_trust_policies (organization_id, project_id, application_id, repository, repository_id, branches,
@@ -557,7 +557,7 @@ async fn create_credential(State(app): State<App>, caller: Caller, Path(id): Pat
         return Err(Error::invalid("permissions cannot be empty").into());
     }
     rbac::validate(&b.permissions, rbac::CI_ALLOWED)?;
-    caller.grants.require_all(&b.permissions, &target)?;
+    caller.require_all(&b.permissions, &target)?;
     let token = random_token("eph_");
     let mut tx = app.db().begin().await?;
     let credential: Credential = sqlx::query_as(

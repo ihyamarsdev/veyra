@@ -1,10 +1,10 @@
 //! Signing in from a terminal: it shows a code, its person approves the code in the browser, and
 //! the terminal collects a token of its own.
-use crate::{App, error::Result, extract::Caller};
+use crate::{App, error::Result, extract::{Caller, in_browser}};
 use axum::{
     Json,
     extract::{ConnectInfo, Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
 use eph_auth::TOKEN_PREFIX;
@@ -105,14 +105,6 @@ async fn collect(State(app): State<App>, Json(b): Json<Collect>) -> Result<Json<
     Ok(Json(Collected { access_token: Some(token) }))
 }
 
-/// Only the browser approves. A token that could would renew itself for ever.
-fn in_browser(caller: &Caller, headers: &HeaderMap) -> Result<Uuid> {
-    if headers.contains_key(header::AUTHORIZATION) {
-        return Err(Error::forbidden("approve this in the browser").into());
-    }
-    Ok(caller.user_id()?)
-}
-
 #[derive(Serialize, ToSchema)]
 struct Waiting {
     name: String,
@@ -121,7 +113,7 @@ struct Waiting {
 /// Who is asking, before anything is approved.
 #[utoipa::path(get, path = "/auth/device/{code}", responses((status = 200, body = Waiting)))]
 async fn look(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, caller: Caller, Path(code): Path<String>) -> Result<Json<Waiting>> {
-    in_browser(&caller, &headers)?;
+    in_browser(&app, &caller, &headers)?;
     slow_down(&app, peer, &headers)?;
     let name = sqlx::query_scalar("select name from device_logins where user_code = $1 and expires_at > now() and user_id is null").bind(code).fetch_optional(app.db()).await?;
     Ok(Json(Waiting { name: name.ok_or(Error::NotFound("code"))? }))
@@ -129,12 +121,15 @@ async fn look(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>
 
 #[utoipa::path(post, path = "/auth/device/{code}", responses((status = 204)))]
 async fn approve(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, caller: Caller, Path(code): Path<String>) -> Result<StatusCode> {
-    let user = in_browser(&caller, &headers)?;
+    let (user, _) = in_browser(&app, &caller, &headers)?;
     slow_down(&app, peer, &headers)?;
-    let done = sqlx::query("update device_logins set user_id = $2 where user_code = $1 and expires_at > now() and user_id is null").bind(code).bind(user).execute(app.db()).await?;
-    if done.rows_affected() == 0 {
-        return Err(Error::NotFound("code").into());
-    }
+    let name: Option<String> = sqlx::query_scalar("update device_logins set user_id = $2 where user_code = $1 and expires_at > now() and user_id is null returning name")
+        .bind(code)
+        .bind(user)
+        .fetch_optional(app.db())
+        .await?;
+    let name = name.ok_or(Error::NotFound("code"))?;
+    eph_database::audit_person(app.db(), user, "terminal.approve", serde_json::json!({"name": name})).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

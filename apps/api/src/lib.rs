@@ -24,7 +24,9 @@ pub struct Inner {
     /// Single sign-on, if an identity provider is configured.
     pub login: Option<Login>,
     pub password_login: bool,
-    /// Managing clusters needs a single sign-on session that proves a second factor.
+    /// Asked of whoever creates the first account.
+    pub setup_code: String,
+    /// Managing clusters needs a session that began with a second factor.
     pub cluster_admin_mfa: bool,
     pub github_oidc: Issuer,
     /// Audience GitHub workflows must request.
@@ -83,6 +85,7 @@ pub fn router(app: App) -> Router {
         .merge(routes::auth::router())
         .merge(routes::password::router())
         .merge(routes::devices::router())
+        .merge(routes::security::router())
         .merge(routes::organizations::router())
         .merge(routes::projects::router())
         .merge(routes::shared::router())
@@ -98,6 +101,7 @@ pub fn router(app: App) -> Router {
 
     let api = api
         .route("/openapi.json", get(move || async move { axum::Json(openapi) }))
+        .layer(from_fn_with_state(app.clone(), middleware::denials))
         .layer(from_fn_with_state(app.clone(), middleware::rate_limit))
         // Outside the limiter: a dropped webhook is a lost environment.
         .merge(routes::integrations::webhooks())
@@ -112,6 +116,10 @@ pub fn router(app: App) -> Router {
     if let Some(dir) = &app.static_dir {
         let index = ServeFile::new(format!("{dir}/index.html"));
         root = root.fallback_service(ServeDir::new(dir).fallback(index));
+    }
+    if app.public_url.starts_with("https://") {
+        // Not for subdomains: previews may live there without HTTPS.
+        root = root.layer(SetResponseHeaderLayer::overriding(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000")));
     }
     let fixed = |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     root.layer(DefaultBodyLimit::max(1 << 20))

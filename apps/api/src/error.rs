@@ -8,6 +8,14 @@ use serde_json::json;
 
 pub type Result<T, E = ApiError> = std::result::Result<T, E>;
 
+/// Who was refused what for lack of a permission.
+#[derive(Clone)]
+pub struct Denial {
+    pub message: String,
+    pub organization: uuid::Uuid,
+    pub actor: String,
+}
+
 #[derive(Debug)]
 pub struct ApiError(pub Error);
 
@@ -38,7 +46,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code) = match &self.0 {
             Error::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Error::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
+            Error::Forbidden(_) | Error::Denied { .. } => (StatusCode::FORBIDDEN, "forbidden"),
             Error::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Error::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
             Error::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
@@ -52,6 +60,11 @@ impl IntoResponse for ApiError {
             }
             e => e.to_string(),
         };
-        (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()
+        let mut response = (status, Json(json!({"error": {"code": code, "message": message}}))).into_response();
+        if let Error::Denied { message, organization, actor } = self.0 {
+            // Picked up by `middleware::denials`, which can reach the database.
+            response.extensions_mut().insert(Denial { message, organization, actor });
+        }
+        response
     }
 }

@@ -63,7 +63,7 @@ fn admin(app: &App, caller: &Caller, organization: Uuid, permission: &str) -> Re
     caller.require(permission, &Target::organization(organization))?;
     caller.user_id()?;
     if app.cluster_admin_mfa && !caller.mfa {
-        return Err(Error::forbidden("sign in through single sign-on with a second factor to manage clusters").into());
+        return Err(Error::forbidden("managing clusters takes a second factor: turn it on under Security, or sign in through single sign-on that asks for one").into());
     }
     Ok(())
 }

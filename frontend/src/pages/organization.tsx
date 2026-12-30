@@ -5,12 +5,17 @@ import { usePolicy } from '../policy'
 import { Variables } from './variables'
 import { Ago, Avatar, Button, Confirm, Empty, Form, Loaded, Page, Panel, Row, Rows, Tabs, Text, buttonClass, person, useFields, useShell } from '../ui'
 
-const done: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', archive: 'archived', deploy: 'deployed', restart: 'restarted', extend: 'extended', add: 'added', remove: 'removed', assign: 'gave out', unassign: 'took back', run: 'ran', revoke: 'revoked', set: 'set', publish: 'published', register: 'registered', pair: 'made a token for', enroll: 'installed the agent on', verify: 'tested', drain: 'started to disconnect', disconnect: 'disconnected', clean_slot: 'cleaned a namespace of' }
-const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team' }
+const done: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', archive: 'archived', deploy: 'deployed', restart: 'restarted', extend: 'extended', add: 'added', remove: 'removed', assign: 'gave out', unassign: 'took back', run: 'ran', revoke: 'revoked', set: 'set', publish: 'published', register: 'registered', pair: 'made a token for', enroll: 'installed the agent on', verify: 'tested', drain: 'started to disconnect', disconnect: 'disconnected', clean_slot: 'cleaned a namespace of', approve: 'signed in', enable: 'turned on', disable: 'turned off' }
+/** What people do with their own account reads better whole. */
+const whole: Record<string, string> = { 'session.start': 'signed in', 'session.end': 'signed out another browser', 'password.change': 'changed the password', 'access.refuse': 'was refused' }
+const refusals: Record<string, string> = { password: 'a wrong password', code: 'a wrong code', locked: 'too many attempts, locked for 15 minutes' }
+const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team', terminal: 'terminal', second_factor: 'two-step sign-in' }
 
 /** An audit entry as a sentence. */
 export function Sentence({ log }: { log: AuditLog }) {
   const parts = log.action.split('.'), m = log.metadata as Record<string, string | undefined>
+  if (log.action === 'session.refuse') return <>Sign-in as <span className="font-medium wrap-anywhere">{person(log.actor)}</span> was refused: {refusals[m.reason!] ?? m.reason}</>
+  if (whole[log.action]) return <><span className="font-medium wrap-anywhere">{person(log.actor)}</span> {whole[log.action]}{log.action === 'access.refuse' && `: ${m.reason}`}</>
   const what = m.name ?? m.slug ?? m.key ?? m.email ?? m.repository ?? m.account ?? m.source?.replace(/^\w+:/, '') ?? m.role ?? (log.resource_type === 'environment' ? log.resource_id.slice(0, 8) : '')
   const shown = /^[0-9a-f-]{36}$/.test(what) ? '' : what
   return <><span className="font-medium wrap-anywhere">{person(log.actor)}</span> {done[parts.at(-1)!] ?? parts.at(-1)} {parts[1] === 'ttl' ? 'the time of environment' : parts[1] === 'job' ? 'job' : parts[1] === 'namespace' ? 'namespace' : parts[1] === 'member' ? 'a member of team' : nouns[parts[0]] ?? parts[0]} <span className="font-medium wrap-anywhere">{shown}</span></>
@@ -22,7 +27,7 @@ export function Audit() {
   const before = pages.at(-1)
   const list = useGet<AuditLog[]>(`/audit-logs?organization_id=${org.id}${before ? `&before=${before}` : ''}`)
   return (
-    <Page title="Activity" text="Every change, and who made it.">
+    <Page title="Activity" text="Every change and sign-in, and who made it.">
       <div className="panel"><Loaded query={list} empty={<Empty icon={Activity} title="Nothing older" />}>{(rows) => <Rows>{rows.map((l) => (
         <Row key={l.id} end={<span className="text-quiet"><Ago t={l.created_at} /></span>}><div className="flex items-start gap-3"><Avatar name={person(l.actor)} /><div className="min-w-0"><p className="pt-1.5"><Sentence log={l} /></p>
           <details className="mt-1 text-[13px] text-quiet"><summary className="cursor-pointer hover:text-ink">Details</summary><pre className="mt-2 rounded-lg bg-raise p-3 font-mono text-xs break-all whitespace-pre-wrap text-ink">{JSON.stringify({ action: l.action, [l.resource_type]: l.resource_id, ...l.metadata }, (_, x) => (x === null ? undefined : x), 2)}</pre></details></div></div></Row>))}</Rows>}</Loaded></div>

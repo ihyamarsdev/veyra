@@ -100,6 +100,7 @@ struct Platform {
     engine: Engine,
     github: Calls,
     server: Server,
+    worker: tokio::task::AbortHandle,
 }
 
 /// The API's listener, which a test can take away and bring back.
@@ -201,6 +202,7 @@ impl Platform {
                 redirect_uri: format!("{url}/api/v1/auth/callback"),
             }),
             password_login: true,
+            setup_code: "from-the-log".into(),
             cluster_admin_mfa: false,
             github_oidc: Issuer::new(idp.clone()).unwrap(),
             ci_audience: "eph".into(),
@@ -223,8 +225,8 @@ impl Platform {
             // Infrastructure errors would be retried for minutes; a test wants to hear of them now.
             async move { if cluster || job.kind == "webhook" || job.kind == "notify" { engine.handle(job).await.inspect_err(|e| eprintln!("job failed: {e:#}")) } else { Ok(()) } }
         };
-        tokio::spawn(eph_queue::run(db.clone(), 4, |_, _| {}, handler, std::future::pending()));
-        Self { url, idp, db, engine, github: calls, server }
+        let worker = tokio::spawn(eph_queue::run(db.clone(), 4, |_, _| {}, handler, std::future::pending())).abort_handle();
+        Self { url, idp, db, engine, github: calls, server, worker }
     }
 
     fn client(&self, header: &'static str, value: String) -> Client {
@@ -518,11 +520,13 @@ async fn password_accounts() {
     };
     let methods = nobody.get("/auth/methods").await;
     assert_eq!(methods, json!({"password": true, "sso": true, "setup": true}));
-    let account = |email: &str, password: &str| json!({"email": email, "name": "Ann", "password": password});
+    let account = |email: &str, password: &str| json!({"code": "from-the-log", "email": email, "name": "Ann", "password": password});
     let (good, new) = ("correct horse battery", "another fine password");
     assert_eq!(enter("/auth/setup", account("ann@acme.test", "short")).await.err(), Some(422));
     let forged = nobody.send_with(Method::POST, "/auth/setup", account("evil@x.test", good), &[("origin", "https://evil.test")]).await;
     assert_eq!(forged.0, 403);
+    let guess = json!({"code": "guess", "email": "evil@x.test", "name": "x", "password": good});
+    assert_eq!(enter("/auth/setup", guess).await.err(), Some(403));
     let ann = enter("/auth/setup", account(" Ann@Acme.test", good)).await.unwrap();
     assert_eq!(enter("/auth/setup", account("evil@x.test", good)).await.err(), Some(409));
     assert_eq!(nobody.get("/auth/methods").await["setup"], false);
@@ -575,6 +579,118 @@ async fn password_accounts() {
     }
     let (status, body) = nobody.send(Method::POST, "/auth/password", json!({"email": "ann@acme.test", "password": good})).await;
     assert_eq!((status, body["error"]["message"].as_str()), (403, Some("too many attempts, wait a minute")));
+}
+
+/// What an authenticator app shows for `secret`, some 30-second steps from now.
+fn app_code(secret: &str, ahead: i64) -> String {
+    let bits: String = secret.bytes().map(|c| format!("{:05b}", b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".iter().position(|l| *l == c).unwrap())).collect();
+    let key: Vec<u8> = bits.as_bytes().as_chunks::<8>().0.iter().map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 2).unwrap()).collect();
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&key).unwrap();
+    mac.update(&(Utc::now().timestamp() / 30 + ahead).to_be_bytes());
+    let d = mac.finalize().into_bytes();
+    let at = usize::from(d[19] & 15);
+    format!("{:06}", (u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) & 0x7fff_ffff) % 1_000_000)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_factor_sessions_and_records() {
+    let p = Platform::start().await;
+    let nobody = p.client("x-none", "1".into());
+    let post = |path: &'static str, body: Value| {
+        let (p, c) = (&p, nobody.clone());
+        async move {
+            let r = c.http.post(format!("{}/api/v1{path}", p.url)).header("origin", &p.url).header("user-agent", "Firefox/1").json(&body).send().await.unwrap();
+            let (status, session) = (r.status().as_u16(), r.headers().get("set-cookie").map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned()));
+            (status, session.map(|s| p.client("cookie", s)), r.json::<Value>().await.unwrap_or_default())
+        }
+    };
+    let pass = "correct horse battery";
+    let ann = post("/auth/setup", json!({"code": "from-the-log", "email": "ann@acme.test", "name": "Ann", "password": pass})).await.1.unwrap();
+    let org = id(&ann.post("/organizations", json!({"slug": "acme", "name": "Acme"})).await);
+    let login = |code: Value| post("/auth/password", json!({"email": "ann@acme.test", "password": pass, "code": code}));
+
+    // Sessions can be seen and ended, one or all others.
+    let (second, third) = (login(Value::Null).await.1.unwrap(), login(Value::Null).await.1.unwrap());
+    let list = ann.get("/me/sessions").await;
+    assert_eq!((list.as_array().unwrap().len(), &list[0]["current"], &list[1]["user_agent"], &list[1]["address"]), (3, &json!(true), &json!("Firefox/1"), &json!("127.0.0.1")));
+    assert!(!list.to_string().contains("ephu_"));
+    let own = second.get("/me/sessions").await;
+    assert_eq!(ann.status(Method::DELETE, &format!("/me/sessions/{}", id(&own[0])), Value::Null).await, 204);
+    assert_eq!((second.status(Method::GET, "/me", Value::Null).await, third.status(Method::GET, "/me", Value::Null).await), (401, 200));
+    let eve = p.login("eve@other.test").await;
+    assert_eq!(eve.status(Method::DELETE, &format!("/me/sessions/{}", id(&list[0])), Value::Null).await, 204);
+    assert_eq!(ann.status(Method::DELETE, "/me/sessions", Value::Null).await, 204);
+    assert_eq!((ann.status(Method::GET, "/me", Value::Null).await, third.status(Method::GET, "/me", Value::Null).await), (200, 401));
+
+    // A second factor takes the password to begin, and is off until the app proves it works.
+    assert_eq!(ann.status(Method::POST, "/me/second-factor", json!({"password": "wrong wrong wrong"})).await, 403);
+    let secret = ann.post("/me/second-factor", json!({"password": pass})).await["secret"].as_str().unwrap().to_owned();
+    assert_eq!(ann.status(Method::POST, "/me/second-factor/confirm", json!({"code": "000"})).await, 422);
+    assert_eq!(login(Value::Null).await.0, 204);
+    let codes = ann.post("/me/second-factor/confirm", json!({"code": app_code(&secret, 0)})).await["codes"].clone();
+    assert_eq!((codes.as_array().unwrap().len(), ann.get("/me").await["second_factor"].clone()), (8, json!(true)));
+    let stored: String = sqlx::query_scalar("select totp || (select string_agg(code_hash, '') from recovery_codes) from users where totp is not null").fetch_one(&p.db).await.unwrap();
+    assert!(!stored.contains(&secret) && !stored.contains(&codes[0].as_str().unwrap().replace('-', "")));
+
+    // From now on the password alone opens nothing, and no code works twice.
+    let (status, session, body) = login(Value::Null).await;
+    assert_eq!((status, session.is_none(), body), (200, true, json!({"needs_code": true})));
+    assert_eq!(login(json!(app_code(&secret, 0))).await.0, 403, "used to turn it on");
+    let next = app_code(&secret, 1);
+    assert_eq!(login(json!(next)).await.0, 204);
+    assert_eq!(login(json!(next)).await.0, 403);
+    assert_eq!(login(codes[0].clone()).await.0, 204);
+    assert_eq!(login(codes[0].clone()).await.0, 403);
+    // Nor does a password link go around it.
+    let user: Uuid = sqlx::query_scalar("select id from users where email = 'ann@acme.test'").fetch_one(&p.db).await.unwrap();
+    let link = eph_auth::password::create_link(&mut p.db.acquire().await.unwrap(), user).await.unwrap();
+    let (status, session, _) = post("/auth/link", json!({"token": link, "password": pass})).await;
+    assert_eq!((status, session.is_none()), (200, true));
+    let ann = login(codes[1].clone()).await.1.unwrap();
+
+    // An administrator can take it off someone who may do less, and nobody else can.
+    let bob = ann.post(&format!("/organizations/{org}/members"), json!({"email": "bob@acme.test"})).await["user_id"].as_str().unwrap().to_owned();
+    let bob_client = p.login("bob@acme.test").await;
+    let factor = |who: &str| format!("/organizations/{org}/members/{who}/second-factor");
+    assert_eq!(bob_client.status(Method::DELETE, &factor(&user.to_string()), Value::Null).await, 404);
+    assert_eq!(ann.status(Method::DELETE, &factor(&bob), Value::Null).await, 204);
+    assert_eq!(ann.status(Method::POST, "/me/second-factor/off", json!({"password": pass})).await, 422);
+    assert_eq!(ann.status(Method::POST, "/me/second-factor/off", json!({"password": pass, "code": codes[2]})).await, 204);
+    assert_eq!(login(Value::Null).await.0, 204);
+
+    // Being refused for lack of a permission is recorded once an hour.
+    let roles = ann.get(&format!("/roles?organization_id={org}")).await;
+    let viewer = id(roles.as_array().unwrap().iter().find(|r| r["name"] == "Viewer").unwrap());
+    ann.post("/role-assignments", json!({"organization_id": org, "role_id": viewer, "user_id": bob, "scope_type": "organization", "scope_id": org})).await;
+    for _ in 0..3 {
+        assert_eq!(bob_client.status(Method::DELETE, &format!("/organizations/{org}"), Value::Null).await, 403);
+    }
+    let log = ann.get(&format!("/audit-logs?organization_id={org}")).await;
+    let count = |action: &str| log.as_array().unwrap().iter().filter(|l| l["action"] == action).count();
+    assert_eq!((count("access.refuse"), count("second_factor.enable"), count("password.change")), (1, 1, 1));
+    assert!(count("session.start") >= 5 && count("session.end") == 2 && count("session.refuse") >= 4, "{log:#}");
+    assert!(!log.to_string().contains(&secret) && !log.to_string().contains(pass));
+}
+
+/// Many addresses guessing at one account are stopped together; others are not affected.
+#[tokio::test(flavor = "multi_thread")]
+async fn guesses_are_counted_per_account() {
+    let p = Platform::start().await;
+    let nobody = p.client("x-none", "1".into());
+    let pass = "correct horse battery";
+    let enter = async |path: &str, body: Value| nobody.send(Method::POST, path, body).await;
+    assert_eq!(enter("/auth/setup", json!({"code": "from-the-log", "email": "ann@acme.test", "name": "Ann", "password": pass})).await.0, 204);
+    for email in ["ann@acme.test", "ghost@acme.test"] {
+        let cipher = &p.engine.cipher;
+        let guesses = (0..25).map(|_| eph_auth::password::login(&p.db, cipher, email, "wrong wrong wrong", None));
+        let answers: Vec<_> = futures::future::join_all(guesses).await.into_iter().map(|r| match r { Ok(eph_auth::password::Outcome::Refused { why, user, .. }) => (why, user.is_some()), _ => panic!("let in") }).collect();
+        assert_eq!(answers.iter().filter(|a| a.0 == "password").count(), 10);
+        let recorded = answers.iter().filter(|a| a.1).count();
+        assert_eq!(recorded, if email.starts_with("ann") { 11 } else { 0 });
+    }
+    assert_eq!(enter("/auth/password", json!({"email": "ann@acme.test", "password": pass})).await.0, 403, "right, but too late");
+    sqlx::query("update sign_in_failures set since = now() - interval '16 minutes'").execute(&p.db).await.unwrap();
+    assert_eq!(enter("/auth/password", json!({"email": "ann@acme.test", "password": pass})).await.0, 204);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1334,6 +1450,8 @@ async fn a_lost_worker_is_taken_over() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_renewed_on_a_full_cluster() {
     let p = Platform::start().await;
+    // It would take jobs from the queue while this counts them.
+    p.worker.abort();
     let s = p.seed().await;
     let cluster = behind_an_agent(&p, &s).await;
     let create = async |name: &str| s.owner.send(Method::POST, &format!("/applications/{}/environments", s.app), json!({"name": name, "ttl": "5h"})).await;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { blank, drop, fromFields, line, put, reorder, stageOf, toFields, users, words } from './edit.ts'
+import { blank, browser, drop, fromFields, line, put, reorder, stageOf, toFields, users, words } from './edit.ts'
 import { starter } from './spec.ts'
 
 const plain = (v) => JSON.parse(JSON.stringify(v))
@@ -55,4 +55,11 @@ test('a stage goes where it is put', () => {
   const s = { services: [], stages: ['a', 'b', 'c'].map((name) => ({ name, services: [] })) }
   const order = (from, to) => reorder(s, from, to).stages.map((x) => x.name).join('')
   assert.deepEqual([order(0, 2), order(2, 0), order(1, 2), order(1, 1)], ['bca', 'cab', 'acb', 'abc'])
+})
+
+test('a browser is named from what it calls itself', () => {
+  assert.equal(browser('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'), 'Chrome on Linux')
+  assert.equal(browser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'), 'Safari on macOS')
+  assert.equal(browser('Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36 EdgA/140.0'), 'Edge on Android')
+  assert.equal(browser('curl/8'), 'Unknown browser')
 })

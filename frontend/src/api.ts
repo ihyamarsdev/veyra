@@ -2,7 +2,7 @@ import type { Spec } from './spec'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 
 export type Grant = { organization_id: string; scope_type: string; scope_id: string; permissions: string[] }
-export type Me = { id: string; name: string; has_password: boolean; grants: Grant[] }
+export type Me = { id: string; name: string; has_password: boolean; second_factor: boolean; grants: Grant[] }
 export type Org = { id: string; slug: string; name: string; policy: object }
 export type Project = { id: string; organization_id: string; cluster_id: string | null; slug: string; name: string; policy: object; default_blueprint_id: string | null }
 export type Application = {
@@ -21,6 +21,8 @@ export type Step = { stage: string; service: string; status: 'pending' | 'runnin
 /** A job run on its own, outside a deployment. */
 export type JobRun = { job: string; status: 'running' | 'succeeded' | 'failed'; message: string; started_at: string; finished_at: string | null }
 export type Device = { id: string; name: string; expires_at: string; last_used_at: string | null }
+/** A browser the person is signed in with. */
+export type Session = { id: string; address: string; user_agent: string; created_at: string; last_used_at: string; current: boolean }
 export type SecretConnection = { name: string; created_at: string }
 export type Deployment = {
   id: string; number: number; commit_sha: string | null; image: string | null; status: string; trigger: string
@@ -50,7 +52,7 @@ export type Blueprint = {
 }
 export type BlueprintVersion = { version: number; spec: Spec; note: string; created_by: string; created_at: string }
 export type Finding = { severity: 'error' | 'warning'; path: string; message: string }
-export type Member = { user_id: string; email: string; name: string; active: boolean }
+export type Member = { user_id: string; email: string; name: string; active: boolean; second_factor: boolean }
 export type Team = { id: string; name: string }
 export type Role = { id: string; name: string; description: string; builtin: boolean; parent_role_id: string | null; permissions: string[] }
 export type Assignment = { id: string; role_id: string; user_id: string | null; team_id: string | null; scope_type: string; scope_id: string }

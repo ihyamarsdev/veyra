@@ -1,5 +1,5 @@
 import { Terminal } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { useAct, useGet, type Device } from '../api'
 import { Ago, Button, Confirm, Empty, Loaded, Page, Panel, Problem, Row, Rows, Text, useFields, when } from '../ui'
@@ -28,20 +28,24 @@ function Approve({ given }: { given: string }) {
   )
 }
 
-export function Devices() {
-  const [params] = useSearchParams()
+/** Where the veyra command is signed in. */
+export function Terminals({ action }: { action?: ReactNode }) {
   const list = useGet<Device[]>('/me/devices', 5)
   return (
-    <Page title="Terminals" text="Where the veyra command is signed in as you.">
-      <div className="space-y-6">
-        <Panel title="Sign in a terminal"><Approve given={params.get('code') ?? ''} /></Panel>
-        <Panel flush title="Signed in">
-          <Loaded query={list} empty={<Empty icon={Terminal} title="None">Run <code>veyra auth login</code> in a terminal to add one.</Empty>}>{(rows) => <Rows>{rows.map((d) => (
-            <Row key={d.id} end={<Confirm small request={['DELETE', `/me/devices/${d.id}`]} success={`${d.name} signed out`} title={`Sign out ${d.name}?`} text="Its next command will be refused." action="Sign out">Sign out</Confirm>}>
-              <p className="font-medium">{d.name}</p><p className="text-quiet">{d.last_used_at ? <>Used <Ago t={d.last_used_at} /></> : 'Not used yet'}. Ends {when(d.expires_at)}.</p>
-            </Row>))}</Rows>}</Loaded>
-        </Panel>
-      </div>
+    <Panel flush title="Terminals" action={action}>
+      <Loaded query={list} empty={<Empty icon={Terminal} title="None">Run <code>veyra auth login</code> in a terminal to add one.</Empty>}>{(rows) => <Rows>{rows.map((d) => (
+        <Row key={d.id} end={<Confirm small request={['DELETE', `/me/devices/${d.id}`]} success={`${d.name} signed out`} title={`Sign out ${d.name}?`} text="Its next command will be refused." action="Sign out">Sign out</Confirm>}>
+          <p className="font-medium">{d.name}</p><p className="text-quiet">{d.last_used_at ? <>Used <Ago t={d.last_used_at} /></> : 'Not used yet'}. Ends {when(d.expires_at)}.</p>
+        </Row>))}</Rows>}</Loaded>
+    </Panel>
+  )
+}
+
+export function Devices() {
+  const [params] = useSearchParams()
+  return (
+    <Page title="Sign in a terminal" back={['/security', 'Security']} text="For the veyra command.">
+      <div className="space-y-6"><Panel><Approve given={params.get('code') ?? ''} /></Panel><Terminals /></div>
     </Page>
   )
 }

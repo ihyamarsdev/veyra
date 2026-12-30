@@ -10,6 +10,7 @@ pub mod organizations;
 pub mod password;
 pub mod projects;
 pub mod rbac;
+pub mod security;
 pub mod shared;
 
 use crate::{App, error::Result};

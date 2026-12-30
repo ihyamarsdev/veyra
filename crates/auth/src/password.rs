@@ -4,9 +4,10 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
+use crate::second_factor;
 use eph_core::{
     Error, Result,
-    crypto::{random_token, sha256_hex},
+    crypto::{Cipher, random_token, sha256_hex},
 };
 use sqlx::{PgConnection, PgPool};
 use std::sync::LazyLock;
@@ -15,6 +16,8 @@ use uuid::Uuid;
 
 const MIN_LENGTH: usize = 12;
 const LINK_HOURS: i32 = 72;
+/// Wrong passwords or codes for one account before it takes a break of up to 15 minutes. Sessions go on.
+const FAILURES: i32 = 10;
 /// Each hash takes about 19 MiB, so a burst of logins must not run all at once.
 static HASHING: Semaphore = Semaphore::const_new(4);
 /// Verified when the account does not exist, so that takes as long as a wrong password.
@@ -58,18 +61,48 @@ pub fn normalize_email(email: &str) -> Result<String> {
     Ok(email)
 }
 
-/// The user, if the password is right. A wrong one says nothing about whether the account exists.
-pub async fn login(db: &PgPool, email: &str, password: &str) -> Result<Uuid> {
-    let row: Option<(Uuid, Option<String>)> = sqlx::query_as("select id, password_hash from users where email = $1")
-        .bind(email.trim().to_lowercase())
-        .fetch_optional(db)
-        .await
-        .context("loading user")?;
-    let (id, stored) = row.unzip();
-    match (verify(password, stored.flatten()).await?, id) {
-        (true, Some(id)) => Ok(id),
-        _ => Err(Error::forbidden("the email or password is wrong")),
+pub enum Outcome {
+    In { user: Uuid, mfa: bool },
+    /// The password is right and a code is still missing.
+    NeedsCode,
+    /// `user` is set when the refusal belongs in the records.
+    Refused { user: Option<Uuid>, why: &'static str, message: &'static str },
+}
+
+/// Checks a password, and a code for those who have a second factor. A refusal says nothing about
+/// whether the account exists.
+pub async fn login(db: &PgPool, cipher: &Cipher, email: &str, password: &str, code: Option<&str>) -> Result<Outcome> {
+    let email = normalize_email(email)?;
+    // Counted before checking, so that many guesses at once do not slip through together.
+    let tries: i32 = sqlx::query_scalar(
+        "insert into sign_in_failures as f (email, failures) values ($1, 1) on conflict (email) do update set
+             failures = case when f.since < now() - interval '15 minutes' then 1 else f.failures + 1 end,
+             since = case when f.since < now() - interval '15 minutes' then now() else f.since end
+         returning failures",
+    )
+    .bind(&email)
+    .fetch_one(db)
+    .await
+    .context("counting attempts")?;
+    let row: Option<(Uuid, Option<String>, Option<String>)> =
+        sqlx::query_as("select id, password_hash, totp from users where email = $1").bind(&email).fetch_optional(db).await.context("loading user")?;
+    let (user, stored, totp) = row.map_or((None, None, None), |(u, p, t)| (Some(u), p, t));
+    if tries > FAILURES {
+        // Recorded once, not for every try that follows.
+        let user = user.filter(|_| tries == FAILURES + 1);
+        return Ok(Outcome::Refused { user, why: "locked", message: "too many attempts for this account, wait 15 minutes" });
     }
+    let (true, Some(id)) = (verify(password, stored).await?, user) else {
+        return Ok(Outcome::Refused { user, why: "password", message: "the email or password is wrong" });
+    };
+    if let Some(totp) = &totp {
+        let Some(code) = code.filter(|c| !c.trim().is_empty()) else { return Ok(Outcome::NeedsCode) };
+        if !second_factor::check(db, cipher, id, totp, code).await? {
+            return Ok(Outcome::Refused { user, why: "code", message: "that code is wrong or was already used" });
+        }
+    }
+    sqlx::query("delete from sign_in_failures where email = $1").bind(&email).execute(db).await.context("clearing attempts")?;
+    Ok(Outcome::In { user: id, mfa: totp.is_some() })
 }
 
 /// True until somebody is able to sign in.
@@ -138,8 +171,9 @@ pub async fn open_link(db: &mut PgConnection, token: &str) -> Result<(Uuid, Stri
     row.ok_or_else(|| Error::invalid("this link was already used or has expired, ask for a new one"))
 }
 
-/// Uses up a link: sets the password and signs the user out everywhere.
-pub async fn accept_link(db: &PgPool, token: &str, name: &str, password: &str) -> Result<Uuid> {
+/// Uses up a link: sets the password and signs the user out everywhere. The flag says whether they
+/// have a second factor, which the link does not replace.
+pub async fn accept_link(db: &PgPool, token: &str, name: &str, password: &str) -> Result<(Uuid, bool)> {
     let hash = hash(password).await?;
     let mut tx = db.begin().await.context("begin")?;
     let (user, _, _) = open_link(&mut tx, token).await?;
@@ -150,8 +184,11 @@ pub async fn accept_link(db: &PgPool, token: &str, name: &str, password: &str) -
         .await
         .context("saving name")?;
     store(&mut tx, user, Some(&hash)).await?;
+    // The holder of a link is not the one who was guessing.
+    sqlx::query("delete from sign_in_failures f using users u where u.id = $1 and f.email = u.email").bind(user).execute(&mut *tx).await.context("clearing attempts")?;
+    let second = sqlx::query_scalar("select totp is not null from users where id = $1").bind(user).fetch_one(&mut *tx).await.context("loading user")?;
     tx.commit().await.context("commit")?;
-    Ok(user)
+    Ok((user, second))
 }
 
 /// Changes a password the user knows, and signs them out everywhere.

@@ -305,3 +305,18 @@ pub async fn audit(
     .await?;
     Ok(())
 }
+
+/// Records something about how a person signs in, in every organization they belong to.
+pub async fn audit_person(db: &PgPool, user: Uuid, action: &str, metadata: Value) -> sqlx::Result<()> {
+    sqlx::query(
+        "insert into audit_logs (organization_id, actor, action, resource_type, resource_id, metadata)
+         select m.organization_id, 'user:' || u.email, $2, 'user', u.id::text, $3
+         from organization_members m join users u on u.id = m.user_id where u.id = $1",
+    )
+    .bind(user)
+    .bind(action)
+    .bind(metadata)
+    .execute(db)
+    .await?;
+    Ok(())
+}

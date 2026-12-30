@@ -15,6 +15,9 @@ pub enum Error {
     Unauthorized,
     #[error("{0}")]
     Forbidden(String),
+    /// Someone lacks a permission. Unlike other refusals, this one is recorded.
+    #[error("{message}")]
+    Denied { message: String, organization: uuid::Uuid, actor: String },
     #[error("{0} not found")]
     NotFound(&'static str),
     #[error("{0}")]

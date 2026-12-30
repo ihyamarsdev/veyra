@@ -1,4 +1,4 @@
-import { KeyRound, Plus, Trash2, UserPlus, Users, X } from 'lucide-react'
+import { KeyRound, Plus, ShieldOff, Trash2, UserPlus, Users, X } from 'lucide-react'
 import { useCatalog, useGet, type Assignment, type Environment, type Member, type Role, type Team } from '../api'
 import { Avatar, Button, Chip, Choice, Confirm, CopyButton, Empty, Form, Loaded, Page, Panel, Row, Rows, Sheet, Tabs, Text, cx, useFields, useShell } from '../ui'
 
@@ -120,7 +120,7 @@ export function Access() {
         ['People', <div className="panel"><Loaded query={members}>{(rows) => <Rows>{rows.map((m) => {
           const held = assignments.data?.filter((a) => a.user_id === m.user_id) ?? []
           return (
-            <Row key={m.user_id} end={<><Sheet title={m.active ? 'New password link' : 'New invitation link'} trigger={<Button small icon={KeyRound}>{m.active ? 'New password link' : 'Invitation link'}</Button>}><NewLink member={m} /></Sheet><Confirm small look="ghost" icon={Trash2} aria-label={`Remove ${m.email}`} request={['DELETE', `/organizations/${org.id}/members/${m.user_id}`]} success={`${m.email} removed`} title={`Remove ${m.email}?`} text={`They lose all access to ${org.name}, including through teams.`} action="Remove person" /></>}>
+            <Row key={m.user_id} end={<>{m.second_factor && <Confirm small icon={ShieldOff} request={['DELETE', `/organizations/${org.id}/members/${m.user_id}/second-factor`]} success="Two-step sign-in turned off" title={`Turn off two-step sign-in for ${m.email}?`} text="For someone who lost both their phone and their recovery codes. Make sure it is really them who asks: their password alone will sign them in." action="Turn off">Turn off two-step</Confirm>}<Sheet title={m.active ? 'New password link' : 'New invitation link'} trigger={<Button small icon={KeyRound}>{m.active ? 'New password link' : 'Invitation link'}</Button>}><NewLink member={m} /></Sheet><Confirm small look="ghost" icon={Trash2} aria-label={`Remove ${m.email}`} request={['DELETE', `/organizations/${org.id}/members/${m.user_id}`]} success={`${m.email} removed`} title={`Remove ${m.email}?`} text={`They lose all access to ${org.name}, including through teams.`} action="Remove person" /></>}>
               <div className="flex items-start gap-3"><Avatar name={m.email} /><div className="min-w-0"><p className="truncate font-medium">{m.email}{!m.active && <span className="ml-2 font-normal text-quiet">has not signed in yet</span>}</p>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">{held.map((a) => <Held key={a.id} a={a} text={`${roleName(a.role_id)} in ${label(where, `${a.scope_type}:${a.scope_id}`)}`} />)}{!held.length && <span className="text-[13px] text-quiet">No roles of their own</span>}</div></div></div>
             </Row>)

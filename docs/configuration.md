@@ -8,7 +8,7 @@
    ```sh
    helm install platform deploy/helm/ephemeral-platform --set ingress.host=platform.example.com
    ```
-4. Open the platform **right away** and create the first account: until you do, anyone who can reach it could. Then create an organization, of which you become the owner.
+4. Create the first account with the link in the API's log, `create the first account at …`. It carries a setup code, so nobody else can take over a new installation. `eph-api setup-code` prints the code again. Then create an organization, of which you become the owner.
 
 ## Accounts
 
@@ -17,6 +17,10 @@ Adding a person under Access shows an invitation link. It works once, for three 
 ```sh
 eph-api password-link owner@example.com
 ```
+
+Each person can turn on two-step sign-in under Security: after the password, a code from an authenticator app. Someone who lost both the phone and the recovery codes asks an administrator, who turns it off under Access. For an only owner: `eph-api second-factor-off owner@example.com`. It guards passwords only; with single sign-on the second factor is up to the provider.
+
+Security also lists the browsers and terminals a person is signed in with, and ends them. Sign-ins, refused ones, and requests refused for lack of a permission are under Activity. Set `TRUST_PROXY=true` behind a proxy, or every address shown there is the proxy's.
 
 ### Single sign-on
 
@@ -61,6 +65,7 @@ Set the `GITHUB_*` variables, then use Settings, Connect a GitHub account. Witho
 | `GITHUB_URL`, `GITHUB_API_URL`, `GITHUB_OIDC_ISSUER` | all | For GitHub Enterprise Server |
 | `CI_OIDC_AUDIENCE` | api | Default `PUBLIC_URL` |
 | `DOPPLER_API_URL` | all | Only to go through a proxy; default `https://api.doppler.com`. Processes need outbound access to it if projects connect Doppler |
+| `CLUSTER_ADMIN_MFA` | api | `true` lets only sessions with a second factor manage clusters: two-step sign-in, or a provider that reports one |
 | `TRUST_PROXY` | api | `true` behind exactly one proxy that sets `X-Forwarded-For` |
 | `REQUESTS_PER_MINUTE` | api | Per client address and replica, default 600 |
 | `WORKER_CONCURRENCY` | worker | Default 8 |

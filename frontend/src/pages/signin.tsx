@@ -66,19 +66,27 @@ export function Password({ label = 'Password', value, onText, fresh, ...p }: { l
 }
 
 /** Sends credentials, then loads the app from scratch with the new session. */
-function useEnter(path: string) {
-  const enter = useMutation<unknown, ApiError, object>({ mutationFn: (body) => call('POST', path, body), // Signing in on a page that asked for it leads back to that page.
-    onSuccess: () => location.assign(location.pathname === '/welcome' ? '/' : location.pathname + location.search) })
+function useEnter(path: string, needsCode?: () => void) {
+  const enter = useMutation<'' | { needs_code: boolean }, ApiError, object>({ mutationFn: (body) => call('POST', path, body), // Signing in on a page that asked for it leads back to that page.
+    onSuccess: (r) => r && needsCode ? needsCode() : location.assign(location.pathname === '/welcome' ? '/' : location.pathname + location.search) })
   const submit = (body: object) => (e: FormEvent) => { e.preventDefault(); enter.mutate(body) }
   // Stays busy while the page is being replaced.
-  return { submit, busy: enter.isPending || enter.isSuccess, error: enter.error }
+  return { submit, busy: enter.isPending || (enter.isSuccess && !(enter.data && needsCode)), error: enter.error }
 }
 
 const Submit = ({ busy, children }: { busy: boolean; children: ReactNode }) => <button type="submit" disabled={busy} className={cx(buttonClass('main'), '!h-11 w-full text-base')}>{busy && <Loader2 size={17} className="animate-spin" />}{children}</button>
 
 function PasswordLogin() {
   const [email, setEmail] = useState(''), [password, setPassword] = useState('')
-  const { submit, busy, error } = useEnter('/auth/password')
+  const [code, setCode] = useState<string | null>(null)
+  const { submit, busy, error } = useEnter('/auth/password', () => setCode(''))
+  if (code !== null) return (
+    <form className="space-y-5" onSubmit={submit({ email, password, code })}>
+      <Field label="Code from your authenticator app" autoComplete="one-time-code" autoFocus value={code} onText={setCode} hint="Lost your phone? Type a recovery code instead. Without those, an administrator can turn two-step sign-in off for you." />
+      <Problem error={error} />
+      <Submit busy={busy}>Sign in</Submit>
+      <button type="button" className="link" onClick={() => setCode(null)}>Back</button>
+    </form>)
   return (
     <form className="space-y-5" onSubmit={submit({ email, password })}>
       <Field label="Email" type="email" autoComplete="username" autoFocus value={email} onText={setEmail} />
@@ -92,9 +100,12 @@ function PasswordLogin() {
 
 function FirstAccount() {
   const [name, setName] = useState(''), [email, setEmail] = useState(''), [password, setPassword] = useState('')
+  // The link in the log carries it, after the # so that it stays out of access logs.
+  const [code, setCode] = useState(() => location.hash.replace(/^#setup=/, '').replace('#', ''))
   const { submit, busy, error } = useEnter('/auth/setup')
   return (
-    <form className="space-y-5" onSubmit={submit({ name, email, password })}>
+    <form className="space-y-5" onSubmit={submit({ code, name, email, password })}>
+      <Field label="Setup code" autoComplete="off" value={code} onText={setCode} hint="In the server's log, so that nobody else can take over a new installation." />
       <Field label="Your name" autoComplete="name" autoFocus value={name} onText={setName} />
       <Field label="Email" type="email" autoComplete="username" value={email} onText={setEmail} />
       <Password fresh value={password} onText={setPassword} />

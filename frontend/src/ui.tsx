@@ -153,7 +153,7 @@ function Labeled({ label, hint, optional, children }: { label: string; hint?: Re
 }
 type FieldProps<T> = { label: string; hint?: ReactNode; optional?: boolean; value: T; onChange: (v: T) => void }
 
-export const Text = ({ label, hint, optional, value, onChange, area, type = 'text', ...p }: FieldProps<string> & { area?: boolean; type?: string; placeholder?: string; autoFocus?: boolean }) => (
+export const Text = ({ label, hint, optional, value, onChange, area, type = 'text', ...p }: FieldProps<string> & { area?: boolean; type?: string; placeholder?: string; autoFocus?: boolean; inputMode?: 'numeric' }) => (
   <Labeled {...{ label, hint, optional }}>
     {(ids) => area ? <textarea {...ids} rows={6} spellCheck={false} className="input !h-auto py-2 font-mono text-xs" required={!optional} value={value} onChange={(e) => onChange(e.target.value)} {...p} />
       : <input {...ids} type={type} autoComplete="off" className="input" required={!optional} value={value} onChange={(e) => onChange(e.target.value)} {...p} />}

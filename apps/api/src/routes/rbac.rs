@@ -135,7 +135,7 @@ async fn create(State(app): State<App>, caller: Caller, Json(b): Json<NewRole>) 
     .fetch_one(&mut *tx)
     .await?;
     set_permissions(&mut tx, id, &b.permissions).await?;
-    caller.grants.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
+    caller.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
     audit(&mut tx, b.organization_id, &caller.name, "role.create", ("role", id),
         json!({"name": b.name, "permissions": b.permissions, "parent": b.parent_role_id})).await?;
     let created = role(&mut tx, id).await?;
@@ -172,7 +172,7 @@ async fn update(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Js
         return Err(Error::forbidden("default roles cannot be renamed").into());
     }
     // Covers what the role had as well as what it gets.
-    caller.grants.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
+    caller.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
     let parent = b.parent_role_id.unwrap_or(old.parent_role_id);
     sqlx::query(
         "update roles set name = coalesce($2, name), description = coalesce($3, description), parent_role_id = $4 where id = $1",
@@ -202,7 +202,7 @@ async fn update(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Js
     if cycle {
         return Err(Error::invalid("a role cannot inherit from itself").into());
     }
-    caller.grants.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
+    caller.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
     audit(&mut tx, old.organization_id, &caller.name, "role.update", ("role", id),
         json!({"name": b.name, "permissions": b.permissions, "parent": parent})).await?;
     let updated = role(&mut tx, id).await?;
@@ -220,7 +220,7 @@ async fn remove(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
     if old.builtin {
         return Err(Error::forbidden("default roles cannot be deleted").into());
     }
-    caller.grants.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
+    caller.require_all(&rbac::effective_permissions(&mut tx, id).await?, &org)?;
     sqlx::query("delete from roles where id = $1").bind(id).execute(&mut *tx).await?;
     audit(&mut tx, old.organization_id, &caller.name, "role.delete", ("role", id), json!({"name": old.name})).await?;
     tx.commit().await?;
@@ -275,7 +275,7 @@ async fn assign(State(app): State<App>, caller: Caller, Json(b): Json<NewAssignm
     if role.organization_id != b.organization_id {
         return Err(Error::NotFound("role").into());
     }
-    caller.grants.require_all(&rbac::effective_permissions(&mut tx, b.role_id).await?, &target)?;
+    caller.require_all(&rbac::effective_permissions(&mut tx, b.role_id).await?, &target)?;
     let a: Assignment = sqlx::query_as(
         "insert into role_assignments (organization_id, role_id, user_id, team_id, scope_type, scope_id)
          values ($1, $2, $3, $4, $5, $6) returning *",
@@ -306,7 +306,7 @@ async fn unassign(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) 
         Err(_) => Target::organization(a.organization_id),
     };
     caller.require(rbac::ROLES_MANAGE, &target)?;
-    caller.grants.require_all(&rbac::effective_permissions(&mut tx, a.role_id).await?, &target)?;
+    caller.require_all(&rbac::effective_permissions(&mut tx, a.role_id).await?, &target)?;
     sqlx::query("delete from role_assignments where id = $1").bind(id).execute(&mut *tx).await?;
     keep_an_owner(&mut tx, a.organization_id).await?;
     audit(&mut tx, a.organization_id, &caller.name, "role.unassign", ("role_assignment", id),

@@ -58,6 +58,11 @@ pub fn pkce_challenge(verifier: &str) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
+/// Proves that whoever sets up a new installation can read its log. The same on every replica, and stored nowhere.
+pub fn setup_code(master_key: &str) -> String {
+    sha256_hex(&format!("setup code\n{}", master_key.trim()))[..20].into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

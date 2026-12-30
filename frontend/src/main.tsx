@@ -15,6 +15,7 @@ import { Environments } from './pages/environments'
 import { Audit, Settings } from './pages/organization'
 import { Overview } from './pages/overview'
 import { ProjectPage, Projects } from './pages/projects'
+import { Security } from './pages/security'
 import { Welcome } from './pages/signin'
 import { Shell } from './shell'
 import { Empty } from './ui'
@@ -42,6 +43,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="clusters/:id" element={<ClusterPage />} />
             <Route path="access" element={<Access />} />
             <Route path="device" element={<Devices />} />
+            <Route path="security" element={<Security />} />
             <Route path="audit" element={<Audit />} />
             <Route path="settings" element={<Settings />} />
             <Route path="*" element={<Empty art="restricted" title="This page does not exist" action={<Link to="/" className="link">Go to the overview</Link>} />} />

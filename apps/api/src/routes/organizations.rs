@@ -143,6 +143,7 @@ struct Member {
     name: String,
     /// False until an invited person has signed in.
     active: bool,
+    second_factor: bool,
     created_at: DateTime<Utc>,
 }
 
@@ -150,7 +151,7 @@ struct Member {
 async fn members(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<Json<Vec<Member>>> {
     caller.require(rbac::ORG_READ, &Target::organization(id))?;
     let rows = sqlx::query_as(
-        "select u.id as user_id, u.email, u.name, m.created_at,
+        "select u.id as user_id, u.email, u.name, m.created_at, u.totp is not null as second_factor,
              u.password_hash is not null or exists (select 1 from user_identities i where i.user_id = u.id) as active
          from organization_members m join users u on u.id = m.user_id where m.organization_id = $1 order by u.email",
     )
@@ -216,7 +217,7 @@ async fn remove_member(State(app): State<App>, caller: Caller, Path((id, user)):
     caller.require(rbac::MEMBERS_MANAGE, &org)?;
     let theirs = rbac::load_user(app.db(), user).await?;
     let theirs = theirs.0.iter().filter(|g| g.organization_id == id).flat_map(|g| &g.permissions);
-    caller.grants.require_all(theirs, &org)?;
+    caller.require_all(theirs, &org)?;
     let mut tx = app.db().begin().await?;
     sqlx::query("delete from organization_members where organization_id = $1 and user_id = $2")
         .bind(id)
@@ -325,7 +326,7 @@ async fn add_team_member(State(app): State<App>, caller: Caller, Path(id): Path<
             .await?;
     for (role, scope_type, scope_id) in held {
         let target = super::rbac::target(&mut tx, t.organization_id, &scope_type, scope_id).await?;
-        caller.grants.require_all(&rbac::effective_permissions(&mut tx, role).await?, &target)?;
+        caller.require_all(&rbac::effective_permissions(&mut tx, role).await?, &target)?;
     }
     sqlx::query("insert into team_members (organization_id, team_id, user_id) values ($1, $2, $3) on conflict do nothing")
         .bind(t.organization_id)

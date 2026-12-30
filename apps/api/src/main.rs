@@ -2,9 +2,9 @@ use anyhow::{Context, Result, bail};
 use eph_api::{App, Inner, link_url, metrics_router, router};
 use eph_auth::{
     oidc::{Issuer, Login},
-    password,
+    password, second_factor,
 };
-use eph_core::{config, telemetry};
+use eph_core::{config, crypto, telemetry};
 use eph_environment::Engine;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
@@ -15,6 +15,7 @@ async fn main() -> Result<()> {
     let engine = Engine::from_env().await?;
     let db = engine.db.clone();
     let public_url = config::required("PUBLIC_URL")?.trim_end_matches('/').to_owned();
+    let setup_code = crypto::setup_code(&config::required("MASTER_KEY")?);
     // For the owner who is locked out and has nobody to ask.
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -29,7 +30,18 @@ async fn main() -> Result<()> {
             println!("{}", link_url(&public_url, &token));
             return Ok(());
         }
-        _ => bail!("usage: eph-api [password-link EMAIL]"),
+        ["second-factor-off", email] => {
+            let user = sqlx::query_scalar("select id from users where email = $1").bind(email.to_lowercase()).fetch_optional(&db).await?.context("no such user")?;
+            second_factor::turn_off(&mut *db.acquire().await?, user).await?;
+            eph_database::audit_person(&db, user, "second_factor.disable", serde_json::json!({"with": "command line"})).await?;
+            println!("{email} signs in with the password alone now");
+            return Ok(());
+        }
+        ["setup-code"] => {
+            println!("{setup_code}");
+            return Ok(());
+        }
+        _ => bail!("usage: eph-api [password-link EMAIL | second-factor-off EMAIL | setup-code]"),
     }
     let login = match config::optional("OIDC_ISSUER") {
         None => None,
@@ -46,11 +58,15 @@ async fn main() -> Result<()> {
     if login.is_none() && !password_login {
         bail!("nobody could sign in: set OIDC_ISSUER or PASSWORD_LOGIN=true");
     }
+    if password_login && password::needs_setup(&mut *db.acquire().await?).await? {
+        tracing::info!("create the first account at {public_url}/#setup={setup_code}");
+    }
     let app = App::new(Inner {
         engine,
         login,
         cluster_admin_mfa: config::or("CLUSTER_ADMIN_MFA", "false") == "true",
         password_login,
+        setup_code,
         github_oidc: Issuer::new(config::or("GITHUB_OIDC_ISSUER", "https://token.actions.githubusercontent.com"))?,
         ci_audience: config::or("CI_OIDC_AUDIENCE", &public_url),
         public_url,

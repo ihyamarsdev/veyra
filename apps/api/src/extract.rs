@@ -1,10 +1,11 @@
 use crate::{App, error::ApiError};
 use axum::{
-    extract::FromRequestParts,
+    extract::{ConnectInfo, FromRequestParts},
     http::{HeaderMap, Method, header, request::Parts},
 };
 use eph_auth::{Kind, Principal};
 use eph_core::Error;
+use std::{convert::Infallible, net::{IpAddr, SocketAddr}};
 use uuid::Uuid;
 
 /// Correlates a request with its logs, events and jobs.
@@ -58,6 +59,54 @@ impl App {
         let secure = if self.public_url.starts_with("https://") { "; Secure" } else { "" };
         format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}", self.cookie_name(name))
     }
+}
+
+/// Where a request comes from, for a person to recognize their own.
+pub struct Visitor {
+    pub address: Option<IpAddr>,
+    pub agent: String,
+}
+
+impl Visitor {
+    pub fn address(&self) -> String {
+        self.address.map(|a| a.to_string()).unwrap_or_default()
+    }
+}
+
+impl FromRequestParts<App> for Visitor {
+    type Rejection = Infallible;
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+        let agent = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        Ok(Self { address: crate::middleware::client(&parts.headers, peer, app.trust_proxy), agent: agent.chars().take(300).collect() })
+    }
+}
+
+/// Guards requests that carry a password or a code: right origin, password login on, few attempts.
+pub struct Attempt(pub Visitor);
+
+impl FromRequestParts<App> for Attempt {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
+        if !app.password_login {
+            return Err(Error::NotFound("route").into());
+        }
+        let origin = parts.headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        if parts.method != Method::GET && origin != Some(&app.public_url) {
+            return Err(Error::forbidden("cross-origin request refused").into());
+        }
+        let Ok(visitor) = Visitor::from_request_parts(parts, app).await;
+        if visitor.address.is_some_and(|ip| !app.attempts().admit(ip)) {
+            return Err(Error::forbidden("too many attempts, wait a minute").into());
+        }
+        Ok(Self(visitor))
+    }
+}
+
+/// The person and their session, for what a token must not do: approve another, or change how its person signs in.
+pub fn in_browser(app: &App, caller: &Caller, headers: &HeaderMap) -> Result<(Uuid, String), ApiError> {
+    let session = cookie(headers, &app.cookie_name("session")).filter(|_| !headers.contains_key(header::AUTHORIZATION));
+    Ok((caller.user_id()?, session.ok_or_else(|| Error::forbidden("do this in the browser"))?))
 }
 
 impl FromRequestParts<App> for Caller {

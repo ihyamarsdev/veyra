@@ -175,6 +175,7 @@ impl Engine {
             "delete from user_sessions where expires_at < now()",
             "delete from ci_sessions where expires_at < now()",
             "delete from user_tokens where expires_at < now()",
+            "delete from sign_in_failures where since < now() - interval '15 minutes'",
             "delete from device_logins where expires_at < now()",
             "delete from idempotency_keys where created_at < now() - interval '1 day'",
             "delete from agent_operations where created_at < now() - interval '30 days'",

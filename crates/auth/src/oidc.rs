@@ -180,6 +180,7 @@ async fn link_user(db: &PgPool, issuer: &str, t: IdToken) -> Result<Uuid> {
     }
     // The provider has verified this address; whoever set a password for it earlier had not.
     crate::password::store(&mut tx, id, None).await?;
+    crate::second_factor::turn_off(&mut tx, id).await?;
     sqlx::query("insert into user_identities (issuer, subject, user_id) values ($1, $2, $3)")
         .bind(issuer)
         .bind(&t.sub)

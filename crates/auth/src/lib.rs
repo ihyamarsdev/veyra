@@ -2,6 +2,7 @@
 pub mod ci;
 pub mod oidc;
 pub mod password;
+pub mod second_factor;
 
 use eph_core::{
     Error, Result,
@@ -51,17 +52,32 @@ impl Principal {
     }
 
     pub fn require(&self, permission: &str, target: &Target) -> Result<()> {
-        self.grants.require(permission, target)
+        self.grants.require(permission, target).map_err(|e| self.denied(e, target))
+    }
+
+    /// Nobody may hand out a permission they do not hold themselves.
+    pub fn require_all<'a>(&self, permissions: impl IntoIterator<Item = &'a String>, target: &Target) -> Result<()> {
+        self.grants.require_all(permissions, target).map_err(|e| self.denied(e, target))
+    }
+
+    fn denied(&self, e: Error, target: &Target) -> Error {
+        match e {
+            Error::Forbidden(message) => Error::Denied { message, organization: target.organization, actor: self.name.clone() },
+            e => e,
+        }
     }
 }
 
-pub async fn create_session(db: &PgPool, user: Uuid, mfa: bool) -> anyhow::Result<String> {
+/// `address` and `agent` are only for the person to recognize the session by.
+pub async fn create_session(db: &PgPool, user: Uuid, mfa: bool, address: &str, agent: &str) -> anyhow::Result<String> {
     let token = random_token("ephu_");
-    sqlx::query("insert into user_sessions (token_hash, user_id, expires_at, mfa) values ($1, $2, now() + make_interval(hours => $3), $4)")
+    sqlx::query("insert into user_sessions (token_hash, user_id, expires_at, mfa, address, user_agent) values ($1, $2, now() + make_interval(hours => $3), $4, $5, $6)")
         .bind(sha256_hex(&token))
         .bind(user)
         .bind(SESSION_HOURS)
         .bind(mfa)
+        .bind(address)
+        .bind(agent)
         .execute(db)
         .await?;
     Ok(token)
@@ -73,15 +89,18 @@ pub async fn delete_session(db: &PgPool, token: &str) -> anyhow::Result<()> {
 }
 
 pub async fn user_principal(db: &PgPool, session: &str) -> Result<Principal> {
-    let user: Option<(Uuid, String, bool)> = sqlx::query_as(
-        "select u.id, u.email, s.mfa from user_sessions s join users u on u.id = s.user_id
+    let user: Option<(Uuid, String, bool, bool)> = sqlx::query_as(
+        "select u.id, u.email, s.mfa, s.last_used_at < now() - interval '5 minutes' from user_sessions s join users u on u.id = s.user_id
          where s.token_hash = $1 and s.expires_at > now()",
     )
     .bind(sha256_hex(session))
     .fetch_optional(db)
     .await
     .map_err(anyhow::Error::from)?;
-    let (id, email, mfa) = user.ok_or(Error::Unauthorized)?;
+    let (id, email, mfa, stale) = user.ok_or(Error::Unauthorized)?;
+    if stale {
+        sqlx::query("update user_sessions set last_used_at = now() where token_hash = $1").bind(sha256_hex(session)).execute(db).await.map_err(anyhow::Error::from)?;
+    }
     let grants = eph_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
     Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa })
 }

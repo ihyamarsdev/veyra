@@ -1,10 +1,10 @@
-import { Activity, Box, Check, ChevronsUpDown, FolderGit2, KeyRound, LayoutDashboard, Layers, LogOut, Moon, Plus, Search, Server, Settings2, Sun, Terminal } from 'lucide-react'
+import { Activity, Box, Check, ChevronsUpDown, FolderGit2, LayoutDashboard, Layers, LogOut, Moon, Plus, Search, Server, Settings2, ShieldCheck, Sun } from 'lucide-react'
 import { Dialog, DropdownMenu as Menu } from 'radix-ui'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { can, call, useBlueprints, useCatalog, useGet, type Blueprint, type Environment, type Me, type Org } from './api'
 import { EnvironmentIcon, RbacIcon, type Icon } from './icons'
-import { Password, SignIn } from './pages/signin'
+import { SignIn } from './pages/signin'
 import { Avatar, Button, Empty, Form, Mark, Problem, Sheet, Text, alive, cx, slugify, useFields } from './ui'
 
 const dark = () => (localStorage.getItem('theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark'
@@ -18,16 +18,6 @@ function NewOrganization() {
     <Form<Org> request={['POST', '/organizations', { name: v.name, slug }]} submit="Create organization" success={`${v.name} created`}>
       <Text label="Name" autoFocus {...bind('name')} />
       <Text label="Short name" hint="Part of every Kubernetes namespace. Cannot be changed later." value={slug} onChange={bind('slug').onChange} />
-    </Form>
-  )
-}
-
-function ChangePassword() {
-  const [v, bind] = useFields({ current: '', new: '' })
-  return (
-    <Form request={['POST', '/me/password', v]} submit="Change password" success="Password changed. Other sessions were signed out.">
-      <Password label="Current password" autoFocus value={v.current} onText={bind('current').onChange} />
-      <Password label="New password" fresh value={v.new} onText={bind('new').onChange} />
     </Form>
   )
 }
@@ -116,8 +106,7 @@ function Account({ me }: { me: Me }) {
       <Menu.Portal><Menu.Content align="end" sideOffset={8} className="menu">
         <p className="px-2.5 py-2 font-medium">{me.name}</p><Menu.Separator className="my-1 h-px bg-line" />
         <Menu.Item className="menu-item" onSelect={(e) => { e.preventDefault(); theme() }}>{isDark ? <Sun size={15} /> : <Moon size={15} />}{isDark ? 'Light theme' : 'Dark theme'}</Menu.Item>
-        {me.has_password && <Sheet title="Change password" trigger={<Menu.Item className="menu-item" onSelect={(e) => e.preventDefault()}><KeyRound size={15} />Change password</Menu.Item>}><ChangePassword /></Sheet>}
-        <Menu.Item className="menu-item" asChild><Link to="/device"><Terminal size={15} />Terminals</Link></Menu.Item>
+        <Menu.Item className="menu-item" asChild><Link to="/security"><ShieldCheck size={15} />Security</Link></Menu.Item>
         <Menu.Item className="menu-item" onSelect={() => call('POST', '/auth/logout').finally(() => location.assign('/'))}><LogOut size={15} />Sign out</Menu.Item>
       </Menu.Content></Menu.Portal>
     </Menu.Root>

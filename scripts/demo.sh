@@ -56,6 +56,6 @@ V
     } | sed -E "s/=(.*)/='\1'/" >"$state/env")
     serve
     docker run -d --name veyra-floci-web --network host alpine/socat:1.8.0.3 tcp-listen:80,bind=127.0.0.2,fork,reuseaddr tcp:127.0.0.1:58082 >/dev/null
-    node scripts/demo.mjs ;;
+    SETUP_CODE=$(set -a; . "$state/env"; target/debug/eph-api setup-code) node scripts/demo.mjs ;;
   *) echo "usage: scripts/demo.sh [restart|stop]" >&2; exit 2 ;;
 esac

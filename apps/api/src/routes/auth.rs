@@ -1,7 +1,7 @@
 use crate::{
     App,
     error::Result,
-    extract::{Caller, cookie},
+    extract::{Caller, Visitor, cookie},
 };
 use axum::{
     Json,
@@ -13,6 +13,7 @@ use eph_auth::{SESSION_HOURS, ci, oidc::LoginState};
 use eph_core::{Error, crypto::sha256_hex};
 use eph_rbac::Grants;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -43,7 +44,7 @@ struct Callback {
 }
 
 #[utoipa::path(get, path = "/auth/callback", responses((status = 303)))]
-async fn callback(State(app): State<App>, headers: HeaderMap, Query(q): Query<Callback>) -> Result<impl IntoResponse> {
+async fn callback(State(app): State<App>, from: Visitor, headers: HeaderMap, Query(q): Query<Callback>) -> Result<impl IntoResponse> {
     let saved = cookie(&headers, &app.cookie_name(LOGIN)).and_then(|c| app.engine.cipher.open(LOGIN, &c).ok());
     let saved: LoginState = saved
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -56,7 +57,9 @@ async fn callback(State(app): State<App>, headers: HeaderMap, Query(q): Query<Ca
         tracing::warn!("login refused: {e:#}");
         Error::forbidden("the identity provider's answer was not accepted")
     })?;
-    let session = eph_auth::create_session(app.db(), user, mfa).await?;
+    let session = eph_auth::create_session(app.db(), user, mfa, &from.address(), &from.agent).await?;
+    let how = json!({"with": "single sign-on", "second_factor": mfa, "address": from.address()});
+    eph_database::audit_person(app.db(), user, "session.start", how).await?;
     let max_age = i64::from(SESSION_HOURS) * 3600;
     Ok((
         AppendHeaders([
@@ -84,6 +87,8 @@ struct Me {
     name: String,
     /// False for people who only use single sign-on.
     has_password: bool,
+    /// A password alone does not sign them in.
+    second_factor: bool,
     grants: Vec<GrantView>,
 }
 
@@ -109,11 +114,11 @@ async fn me(State(app): State<App>, caller: Caller) -> Result<Json<Me>> {
         })
         .collect();
     let id = caller.user_id()?;
-    let has_password = sqlx::query_scalar("select password_hash is not null from users where id = $1")
+    let (has_password, second_factor) = sqlx::query_as("select password_hash is not null, totp is not null from users where id = $1")
         .bind(id)
         .fetch_one(app.db())
         .await?;
-    Ok(Json(Me { id, has_password, name: caller.name.trim_start_matches("user:").into(), grants }))
+    Ok(Json(Me { id, has_password, second_factor, name: caller.name.trim_start_matches("user:").into(), grants }))
 }
 
 #[derive(Deserialize, ToSchema)]
