@@ -143,6 +143,7 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
             return (
               <g key={`${e.from}>${e.to}`}>
                 <path d={w.d} fill="none" strokeWidth={2} stroke={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-edge)'} strokeDasharray={e.dashed ? '6 5' : undefined} />
+                {!e.still && <path d={w.d} pathLength={100} fill="none" strokeWidth={4} strokeLinecap="round" stroke={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-primary)'} className="flow" />}
                 {[w.from, w.to].map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={4.5} fill={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-edge)'} stroke="var(--veyra-card)" strokeWidth={2} />)}
                 <rect x={w.mid.x - wide / 2} y={w.mid.y - 11} width={wide} height={22} rx={6} fill="var(--veyra-surface)" stroke="var(--veyra-outline)" />
                 <text x={w.mid.x} y={w.mid.y + 4} textAnchor="middle" fontSize={11.5} fill="var(--veyra-muted)" className="font-mono">{e.label}</text>

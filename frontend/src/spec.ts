@@ -17,7 +17,7 @@ export type Spec = {
 }
 
 export type Node = { id: string; kind: 'gateway' | 'container' | 'db' | 'job'; name: string; type: string; meta: string; foot: string; note: string; hub?: boolean; column: number }
-export type Edge = { from: string; to: string; label: string; dashed?: boolean }
+export type Edge = { from: string; to: string; label: string; dashed?: boolean; /** Nothing passes through it now. */ still?: boolean }
 
 export const hookName = (h: string) => { const s = h.replace('_', ' '); return s[0].toUpperCase() + s.slice(1) }
 export const imageName = (i: Image) => (i.from ? `Same as ${i.from}` : `${i.repository ?? '?'}${i.digest ? `@${i.digest.slice(0, 15)}…` : `:${i.tag?.includes('deployment.commit_sha') || !i.tag ? 'commit' : i.tag}`}`)

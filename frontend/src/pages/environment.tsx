@@ -66,9 +66,12 @@ function Services({ env, latest, running, runnable }: { env: Environment & { spe
   const status = (name: string, job: boolean) => (job ? alone(name)?.status ?? steps.data?.find((s) => s.service === name)?.status : env.status === 'stopped' ? 'stopped' : state(live.data?.[name])) ?? null
   const drawn = useMemo(() => graph(env.spec), [env.spec])
   const nodes = drawn.nodes.map((n) => { const s = status(n.id, n.kind === 'job'); return n.kind === 'gateway' ? { ...n, meta: env.preview_url.replace(/^https?:\/\//, '') } : { ...n, foot: s ? statusName(s) : n.kind === 'job' ? 'Not run' : 'Unknown' } })
+  // A connection moves while both ends are up, and that of a job while the job runs.
+  const job = (name: string) => env.spec.services.some((s) => s.name === name && s.type === 'job')
+  const edges = drawn.edges.map((e) => ({ ...e, still: !running || (e.dashed ? ![e.from, e.to].some((n) => job(n) && status(n, true) === 'running') : ![e.from, e.to].every((n) => n.startsWith('gateway:') || status(n, false) === 'ready')) }))
   return (
     <Panel flush title="Services" action={<Button small onClick={() => setPicture(!picture)}>{picture ? 'Show list' : 'Show connections'}</Button>}>
-      {picture ? <div className="h-[60vh] min-h-96"><Canvas id={env.id} nodes={nodes} edges={drawn.edges} onOpen={() => setPicture(false)} /></div>
+      {picture ? <div className="h-[60vh] min-h-96"><Canvas id={env.id} nodes={nodes} edges={edges} onOpen={() => setPicture(false)} /></div>
         : <Rows>{env.spec.services.map((s) => { const at = status(s.name, s.type === 'job'), why = live.data?.[s.name], own = s.type === 'job' ? alone(s.name) : undefined; return (
           <Row key={s.name} end={<>{at ? <Status value={at} /> : <span className="text-quiet">{s.type === 'job' ? 'Has not run' : 'Unknown'}</span>}{s.type === 'job' && runnable && <Act small icon={Play} aria-label={`Run ${s.name}`} disabled={busy} request={['POST', `/environments/${env.id}/jobs/${s.name}/run`]} success={`${s.name} is on its way`}>Run</Act>}</>}>
             <p className="font-medium">{s.name}</p><p className="text-quiet">{kinds[s.type]}{env.images?.[s.name] && <span className="ml-2 font-mono text-xs wrap-anywhere">{env.images[s.name].split('/').at(-1)!.slice(0, 40)}</span>}</p>
