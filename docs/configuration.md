@@ -4,34 +4,28 @@
 
 - Kubernetes to run Veyra itself, with an ingress controller and a TLS certificate
 - PostgreSQL 15 or newer
-- A registry for Veyra's image
+- `git`, `kubectl` and Helm, and a copy of this repository at the release you want
 
 ## Installing
 
 1. Create a PostgreSQL database.
-2. Build and push the image. There is no published one yet:
-   ```sh
-   docker build -t REGISTRY/veyra:0.1.0 .
-   docker push REGISTRY/veyra:0.1.0
-   ```
-3. Create a Secret with the confidential settings. Keep `MASTER_KEY` outside the cluster too:
+2. Create a Secret with the confidential settings. Keep `MASTER_KEY` outside the cluster too:
    ```sh
    kubectl create secret generic veyra \
      --from-literal=DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DATABASE' \
      --from-literal=MASTER_KEY="$(openssl rand -base64 32)"
    ```
-4. Install the chart:
+3. Install the chart:
    ```sh
-   helm install veyra deploy/helm/veyra \
-     --set image.repository=REGISTRY/veyra --set image.tag=0.1.0 \
-     --set ingress.host=veyra.example.com
+   helm install veyra deploy/helm/veyra --set ingress.host=veyra.example.com
    ```
-5. Take the link for the first account from the log, and open it:
+   It uses the published image, which is for amd64. To use your own, run `docker build -t REGISTRY/veyra:0.1.0 .`, push it, and add `--set image.repository=REGISTRY/veyra`.
+4. Take the link for the first account from the log, and open it:
    ```sh
    kubectl logs deploy/veyra-api | grep 'create the first account'
    ```
    The link carries a setup code, so that nobody who finds the address first can take over. `veyra-api setup-code` in the API's container prints the code again.
-6. Create an organization. You become its Owner.
+5. Create an organization. You become its Owner.
 
 Every process runs the database migrations by itself when it starts.
 

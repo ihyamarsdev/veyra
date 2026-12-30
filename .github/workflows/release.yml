@@ -1,0 +1,46 @@
+# Publishes the images and a release when a tag such as v0.1.0 is pushed. Only tag a commit that passed CI.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$version\"" Cargo.toml || { echo "::error::Cargo.toml has another version"; exit 1; }
+          grep -qx "appVersion: \"$version\"" deploy/helm/veyra/Chart.yaml || { echo "::error::The chart has another appVersion"; exit 1; }
+          awk -v v="## $version" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "::error::CHANGELOG.md says nothing about $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # The agent has a version of its own, that of its chart.
+          echo "AGENT=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deploy/helm/veyra-agent/Chart.yaml)" >> "$GITHUB_ENV"
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Images
+        run: |
+          publish() { # <image> <build options...>
+            local image=$1; shift
+            # What is out there never changes.
+            if docker manifest inspect "$image" >/dev/null 2>&1; then echo "$image exists"; return; fi
+            docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$image" "$@" .
+            docker push "$image"
+          }
+          publish "$REGISTRY/veyra:$VERSION"
+          publish "$REGISTRY/veyra-agent:$AGENT" --target agent
+      - name: Release
+        run: |
+          early=(); case "$VERSION" in 0.*|*-*) early=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Veyra $VERSION" --notes-file notes.md "${early[@]}"

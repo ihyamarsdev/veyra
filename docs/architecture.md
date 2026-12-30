@@ -72,6 +72,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 (cd frontend && npm run build && npm test)
 ```
 
+## Releasing
+
+1. Raise the version in `Cargo.toml`, and `version` and `appVersion` in `deploy/helm/veyra/Chart.yaml`. If the agent or its chart changed, raise theirs in `deploy/helm/veyra-agent/Chart.yaml` and `apps/agent/Cargo.toml`.
+2. Describe the release in `CHANGELOG.md` under a heading with the bare version.
+3. Once CI has passed on `main`, tag that commit, for example `git tag v0.1.0 && git push origin v0.1.0`. The workflow publishes the images and the release. Images that are already published are never replaced.
+
 ## Habits in this code
 
 - **A new table or column:** add a file to `migrations`; never change one that exists. Processes of the old version keep running for a moment during an upgrade.

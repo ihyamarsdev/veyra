@@ -1,5 +1,5 @@
 image:
-  repository: ""   # where you pushed the image, see docs/configuration.md
+  repository: ghcr.io/ihyamarsdev/veyra
   tag: ""          # defaults to the chart's appVersion
 
 # Name of an existing Secret whose keys are environment variables. Required keys:

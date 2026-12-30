@@ -25,12 +25,15 @@ Use the agent unless you have a reason not to.
 - **The agent's image** in your registry, and the chart `deploy/helm/veyra-agent`.
 - For databases: a **StorageClass** with the reclaim policy `Delete`, and a copy of the `postgres` image in ECR.
 
-To build and push the agent's image:
+To copy the published image of the agent, which is for amd64, to your registry:
 
 ```sh
-docker build --target agent -t ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2 .
+docker pull ghcr.io/ihyamarsdev/veyra-agent:0.3.2
+docker tag ghcr.io/ihyamarsdev/veyra-agent:0.3.2 ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2
 docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2
 ```
+
+For arm64 nodes, build it on an arm64 computer with `docker build --target agent .`.
 
 ### Steps
 

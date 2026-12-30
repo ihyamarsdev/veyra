@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - run: helm template veyra deploy/helm/veyra --set image.repository=example.com/veyra >/dev/null
+      - run: helm template veyra deploy/helm/veyra >/dev/null
       - run: |
           helm template veyra-agent deploy/helm/veyra-agent -n veyra --kube-version 1.33.0 \
             --set veyra.url=https://veyra.example.com,veyra.clusterId=00000000-0000-0000-0000-000000000000 \

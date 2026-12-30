@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0
+
+The first release, for trying out. It has been tested on k3d and an emulated AWS, not yet on a real EKS cluster, under heavy load or by an outside security audit.
+
+- Environments for branches, pull requests, schedules and by hand, each with its own address, time limit and namespace
+- Blueprints with services, a PostgreSQL database, jobs, stages and variables, edited with forms or as JSON, and compared between versions
+- An agent (0.3.2) that connects existing clusters by calling out, with a pool of namespaces and a quota for each
+- Direct clusters, which can also build images from a Dockerfile
+- GitHub Actions without stored tokens, the `veyra` command line and a REST API
+- Roles down to one environment, single sign-on, two-step sign-in and a record of every change
+- Notifications to Slack and signed webhooks
+- Replacing the encryption key, and catching up with clusters after restoring a backup
+
+The images are for amd64: `ghcr.io/ihyamarsdev/veyra:0.1.0` and `ghcr.io/ihyamarsdev/veyra-agent:0.3.2`.
