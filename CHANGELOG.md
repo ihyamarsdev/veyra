@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tokens of an organization, under **Access → Tokens**, for tools that manage projects, applications and blueprints
+- A [Terraform provider](https://github.com/ihyamarsdev/terraform-provider-veyra) that uses them
 
 ## 0.1.0
 

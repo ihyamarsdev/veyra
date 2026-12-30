@@ -30,6 +30,7 @@ A few minutes later, open http://localhost:18090 and sign in as `demo@example.co
 | Create, open and extend environments | [User guide](docs/usage.md) |
 | Put together services, databases and migrations | [Blueprints](docs/blueprints.md) |
 | Connect GitHub Actions, the command line or the API | [CI, CLI and API](docs/ci.md) |
+| Describe projects and blueprints with Terraform | [Terraform](docs/ci.md#terraform) |
 | Install Veyra and manage accounts | [Installation and settings](docs/configuration.md) |
 | Connect a Kubernetes or EKS cluster | [Clusters](docs/clusters.md) |
 | Monitor, back up, upgrade and fix problems | [Operations](docs/operations.md) |
