@@ -12,7 +12,7 @@ use axum::{
     routing::get,
 };
 use chrono::{DateTime, Utc};
-use eph_agent_protocol::{FromAgent, Operation, Outcome, Provision, Report, OLDEST_VERSION, ToAgent, VERSION};
+use eph_agent_protocol::{FromAgent, Held, Operation, Outcome, Provision, Report, OLDEST_VERSION, ToAgent, VERSION};
 use eph_core::{
     Error,
     crypto::{random_token, sha256_hex},
@@ -469,7 +469,61 @@ async fn heard(app: &App, cluster: Uuid, r: &Report) -> anyhow::Result<()> {
         .bind(names)
         .execute(&mut *tx)
         .await?;
+    if let Some(held) = &r.held {
+        recall(&mut tx, cluster, r, held).await?;
+    }
     Ok(tx.commit().await?)
+}
+
+/// Learns from the agent what the database no longer knows, as after restoring a backup. In a database that was
+/// never set back this changes nothing: it always knows a change before the agent does, and forgets a lease after it.
+async fn recall(tx: &mut PgConnection, cluster: Uuid, r: &Report, held: &[Held]) -> anyhow::Result<()> {
+    let known = held.iter().map(|h| (h.environment, h.generation)).collect::<(Vec<_>, Vec<_>)>();
+    let behind: Vec<Uuid> = sqlx::query_scalar(
+        "update environments e set generation = h.generation, expires_at = greatest(e.expires_at, h.expires_at)
+         from unnest($2::uuid[], $3::bigint[], $4::timestamptz[]) h (id, generation, expires_at)
+         where e.id = h.id and e.cluster_id = $1 and e.generation < h.generation returning e.id",
+    )
+    .bind(cluster)
+    .bind(&known.0)
+    .bind(&known.1)
+    .bind(held.iter().map(|h| h.expires_at).collect::<Vec<_>>())
+    .fetch_all(&mut *tx)
+    .await?;
+    if !behind.is_empty() {
+        warn!(%cluster, environments = behind.len(), "the agent is ahead of the database, which was probably restored from a backup; caught up");
+    }
+    let live: Vec<&Held> = held.iter().filter(|h| !h.gone).collect();
+    let ids: Vec<Uuid> = live.iter().map(|h| h.environment).collect();
+    // Set aside for a person to decide about: it can hold somebody's data.
+    sqlx::query(
+        "update namespace_slots s set held_by = h.id, held_generation = h.generation, quarantined_at = coalesce(s.quarantined_at, now()),
+             problem = 'holds an environment that Veyra does not know, probably made after the backup it was restored from; cleaning deletes it with its data'
+         from unnest($2::uuid[], $3::bigint[], $4::text[]) h (id, generation, namespace)
+         where s.cluster_id = $1 and s.namespace = h.namespace and (s.quarantined_at is null or s.held_by is not null)
+           and not exists (select 1 from namespace_leases l where l.cluster_id = $1 and l.namespace = h.namespace and l.environment_id = h.id and l.released_at is null)",
+    )
+    .bind(cluster)
+    .bind(&ids)
+    .bind(live.iter().map(|h| h.generation).collect::<Vec<_>>())
+    .bind(live.iter().map(|h| h.namespace.as_str()).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
+    // Ended by the agent in the meantime.
+    sqlx::query("update namespace_slots set held_by = null, quarantined_at = null, problem = null where cluster_id = $1 and held_by <> all($2)")
+        .bind(cluster)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+    // Otherwise the next namespace someone adds would have the cluster remove these.
+    sqlx::query(
+        "insert into cluster_namespaces (cluster_id, namespace, ready_at, created_by) select $1, n, now(), 'agent' from unnest($2::text[]) n on conflict do nothing",
+    )
+    .bind(cluster)
+    .bind(r.slots.iter().filter(|s| s.made).map(|s| s.namespace.as_str()).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 #[derive(FromRow)]
@@ -542,6 +596,8 @@ struct SlotView {
     usable: bool,
     problem: Option<String>,
     quarantined_at: Option<DateTime<Utc>>,
+    /// It holds an environment that Veyra does not know. Cleaning deletes that.
+    stranger: bool,
     environment_id: Option<Uuid>,
     environment_name: Option<String>,
     leased_at: Option<DateTime<Utc>>,
@@ -572,7 +628,7 @@ async fn health(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
     let cluster = agent_cluster(&app, id).await?;
     caller.require(rbac::CLUSTER_READ, &Target::organization(cluster.organization_id))?;
     let slots = sqlx::query_as(
-        "select p.namespace, coalesce(s.usable, false) as usable, case when n.removing_at is not null or n.ready_at is null and n.namespace is not null then n.problem else s.problem end as problem, s.quarantined_at, l.environment_id, e.name as environment_name,
+        "select p.namespace, coalesce(s.usable, false) as usable, case when n.removing_at is not null or n.ready_at is null and n.namespace is not null then n.problem else s.problem end as problem, s.quarantined_at, s.held_by is not null as stranger, l.environment_id, e.name as environment_name,
              l.created_at as leased_at, n.namespace is not null as managed, n.ready_at is null and n.namespace is not null and n.removing_at is null as adding,
              n.removing_at is not null as removing
          from (select namespace from namespace_slots where cluster_id = $1 union select namespace from cluster_namespaces where cluster_id = $1) p

@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use cluster::Cluster;
 use config::Config;
-use eph_agent_protocol::{Action, FromAgent, HEARTBEAT_SECS, OFFLINE_SECS, Operation, Outcome, Plan, Report, Slot, ToAgent, VERSION};
+use eph_agent_protocol::{Action, FromAgent, HEARTBEAT_SECS, NOT_HERE, OFFLINE_SECS, Operation, Outcome, Plan, Report, Slot, ToAgent, VERSION};
 use eph_core::{crypto::random_token, naming::is_slug, spec::{Hook, Service}, telemetry};
 use futures::{SinkExt, StreamExt, future::BoxFuture};
 use ledger::{Admission, Entry, Farewell, Ledger};
@@ -146,6 +146,7 @@ impl Agent {
             registries: c.images.clone(),
             slots: self.cluster.slots().await,
             provision: c.provision.clone(),
+            held: Some(self.ledger.lock().await.held()),
         }
     }
 
@@ -233,7 +234,7 @@ impl Agent {
             };
             let mut ledger = self.ledger.lock().await;
             if matches!(op.action, Action::Extend { .. }) && ledger.holder(&slot.namespace) != Some(op.environment_id) {
-                return self.answer(id, Outcome::Rejected { reason: "the environment is not here".into() }).await;
+                return self.answer(id, Outcome::Rejected { reason: NOT_HERE.into() }).await;
             }
             match ledger.admit(&op, &slot, expires_at, matches!(op.action, Action::Cleanup { .. })) {
                 Admission::Answered(outcome) => return self.answer(id, outcome).await,
@@ -411,7 +412,7 @@ impl Agent {
                 }
             }
             Action::Status { slot } | Action::Logs { slot, .. } if self.ledger.lock().await.holder(&slot.namespace) != Some(env) => {
-                Outcome::Rejected { reason: "the environment is not here".into() }
+                Outcome::Rejected { reason: NOT_HERE.into() }
             }
             Action::Status { slot } => data(c.status(&slot.namespace, env).await),
             Action::Logs { slot, lines, service } => data(c.logs(&slot.namespace, service.as_deref(), lines).await),

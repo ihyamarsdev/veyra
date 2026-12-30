@@ -18,6 +18,8 @@ pub const HEARTBEAT_SECS: u64 = 30;
 pub const OFFLINE_SECS: i64 = 90;
 pub const MAX_LOG_LINES: i64 = 1000;
 pub const MAX_LOG_BYTES: i64 = 256 * 1024;
+/// Why an agent refuses to read or change an environment it does not have.
+pub const NOT_HERE: &str = "the environment is not here";
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -259,6 +261,21 @@ pub struct Report {
     /// Whether namespaces can be made on request, and which.
     #[serde(default)]
     pub provision: Option<Provision>,
+    /// What the agent has written down. A restored control plane learns from it what it has forgotten.
+    /// Absent from agents before 0.3.1.
+    #[serde(default)]
+    pub held: Option<Vec<Held>>,
+}
+
+/// An environment as the agent knows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Held {
+    pub environment: Uuid,
+    pub namespace: String,
+    pub generation: i64,
+    pub expires_at: DateTime<Utc>,
+    /// It was here and has been cleaned away.
+    pub gone: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -273,6 +290,9 @@ pub struct SlotReport {
     pub uid: String,
     /// Why it cannot be used, if so.
     pub problem: Option<String>,
+    /// It was made on request, not installed.
+    #[serde(default)]
+    pub made: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

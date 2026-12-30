@@ -78,5 +78,6 @@ cargo clippy --workspace --all-targets
 - **Kolom terenkripsi baru:** daftarkan juga di `crates/environment/src/keys.rs`, supaya ikut saat `MASTER_KEY` diganti. Tes `the_master_key_is_replaced` gagal kalau lupa.
 - **Izin baru:** tambah di `crates/rbac`, dan beri ke role yang sudah ada lewat migrasi.
 - **Pesan agent baru:** agent versi lama masih harus dilayani. Naikkan versi protokol kalau maknanya berubah.
+- **Agent melaporkan catatannya** (`Report.held`) di setiap heartbeat, dan `recall` di `apps/api/src/routes/agents.rs` mencocokkannya. Database harus selalu tahu lebih dulu dari agent: simpan perubahan sebelum mengirimnya, dan lepas namespace setelah agent selesai.
 - **Kejadian environment** selalu lewat `transition` atau `event` di `status.rs`. Notifikasi menggantung di sana.
 - Komentar `shortcut:` menandai jalan pintas yang disengaja, beserta kapan harus diganti.

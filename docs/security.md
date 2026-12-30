@@ -64,4 +64,4 @@
 - [ ] Secret preview berbeda dari staging dan production
 - [ ] Cluster lulus **Verify**, dengan service staging tercantum di `verification.stagingEndpoints`
 - [ ] Notifikasi **Cluster** dan **Failed** terpasang
-- [ ] Pemulihan backup sudah pernah dicoba
+- [ ] Pemulihan backup sudah pernah dicoba di instalasi kalian

@@ -86,7 +86,7 @@ impl Cluster {
                 Ok(uid) => (uid, None),
                 Err(e) => (String::new(), Some(format!("{e:#}"))),
             };
-            out.push(SlotReport { namespace: name.clone(), uid, problem });
+            out.push(SlotReport { namespace: name.clone(), uid, problem, made: !self.config.pool.contains(name) });
         }
         out
     }

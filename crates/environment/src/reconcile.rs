@@ -2,7 +2,8 @@
 use crate::{Engine, is_online, transition};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use eph_core::spec::Service;
+use eph_agent_protocol::NOT_HERE;
+use eph_core::{Error, spec::Service};
 use eph_database::{Cluster, Environment, fetch};
 use eph_kubernetes::{Rollout, kube::Client};
 use eph_queue::Job;
@@ -98,11 +99,21 @@ impl Engine {
             "pending" | "provisioning" | "building" | "deploying" | "updating" => {
                 self.redeploy(env.id, None, "reconcile", ACTOR, correlation).await?;
             }
-            "ready" | "health_check_failed" => {
+            "ready" | "health_check_failed" | "stopped" => {
                 let rollout = match client {
                     Some(client) => eph_kubernetes::rollout(client, &env.namespace, eph_kubernetes::APP).await?,
                     None => {
-                        let status = self.ask(cluster, env, None).await?;
+                        let status = match self.ask(cluster, env, None).await {
+                            // Ended by the agent as its time was up, which the scheduler is about to notice.
+                            Err(Error::Conflict(why)) if why == NOT_HERE && env.expires_at <= Utc::now() => return Ok(()),
+                            // Deleted after the backup that Veyra was restored from, most likely. Whoever did that meant it.
+                            Err(Error::Conflict(why)) if why == NOT_HERE => {
+                                let why = "it is no longer in the cluster; deploying again starts it anew, with an empty database";
+                                transition(&mut db, env.id, "health_check_failed", why, correlation).await?;
+                                return Ok(());
+                            }
+                            answer => answer?,
+                        };
                         // Made again it would be empty, which nobody should have to find out by accident.
                         let lost = env.spec.iter().flat_map(|s| &s.services).find(|s| matches!(s, Service::Database(_)) && status["services"].get(s.name()).is_none());
                         match lost {

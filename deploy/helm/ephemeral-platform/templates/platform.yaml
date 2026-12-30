@@ -13,6 +13,13 @@ data:
   {{- range $k, $v := .Values.config }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+  annotations: {{ toJson .Values.worker.serviceAccountAnnotations }}
 {{- range $name := list "api" "worker" "scheduler" }}
 ---
 apiVersion: apps/v1
@@ -30,6 +37,10 @@ spec:
       annotations:
         checksum/config: {{ $root.Values.config | toJson | sha256sum }}
     spec:
+      {{- if eq $name "worker" }}
+      serviceAccountName: {{ $root.Release.Name }}-worker
+      {{- end }}
+      # Veyra asks nothing of the cluster it runs in. AWS identities come in a volume of their own.
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

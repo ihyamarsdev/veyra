@@ -161,6 +161,11 @@ impl Engine {
         .bind(environment)
         .fetch_optional(&mut *tx)
         .await?;
+        // One that only the agent knows is still counted from where the agent is.
+        let generation = match generation {
+            None if action.is_change() => sqlx::query_scalar("select held_generation + 1 from namespace_slots where cluster_id = $1 and held_by = $2").bind(cluster).bind(environment).fetch_optional(&mut *tx).await?,
+            known => known,
+        };
         let mut payload = serde_json::to_value(action)?;
         if let Some(extra) = extra.as_object() {
             payload.as_object_mut().context("action")?.extend(extra.clone());
@@ -395,9 +400,9 @@ impl Engine {
         let cluster: Uuid = serde_json::from_value(job.payload["cluster"].clone())?;
         let namespace = job.payload["namespace"].as_str().context("namespace")?;
         let last: Option<(String, Uuid)> = sqlx::query_as(
-            "select s.uid, l.environment_id from namespace_slots s join namespace_leases l using (cluster_id, namespace)
-             where cluster_id = $1 and namespace = $2 and s.quarantined_at is not null
-             order by l.created_at desc limit 1",
+            "select s.uid, coalesce(s.held_by, l.environment_id) from namespace_slots s left join namespace_leases l using (cluster_id, namespace)
+             where s.cluster_id = $1 and s.namespace = $2 and s.quarantined_at is not null and coalesce(s.held_by, l.environment_id) is not null
+             order by l.created_at desc nulls last limit 1",
         )
         .bind(cluster)
         .bind(namespace)
@@ -416,7 +421,7 @@ impl Engine {
             self.forget(&mut db, environment).await?;
         }
         sqlx::query(
-            "update namespace_slots set problem = $3, quarantined_at = case when $3::text is null then null else quarantined_at end
+            "update namespace_slots set problem = $3, quarantined_at = case when $3::text is null then null else quarantined_at end, held_by = case when $3::text is null then null else held_by end
              where cluster_id = $1 and namespace = $2",
         )
         .bind(cluster)

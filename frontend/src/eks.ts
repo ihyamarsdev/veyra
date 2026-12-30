@@ -61,7 +61,7 @@ export const kustomization = (i: Install) => `apiVersion: kustomize.config.k8s.i
 kind: Kustomization
 helmCharts:
   - name: veyra-agent
-    version: 0.3.0
+    version: 0.3.1
     repo: ${q(i.chart || 'CHART_REPOSITORY')}
     releaseName: veyra-agent
     namespace: veyra

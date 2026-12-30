@@ -45,7 +45,7 @@ export type ClusterHealth = {
   online: boolean; enrolled: boolean; renewing: boolean; token_expires_at: string | null; cluster: Cluster
   /** Set if namespaces can be added from here. */
   provision: { prefix: string; max: number } | null
-  slots: { namespace: string; usable: boolean; problem: string | null; quarantined_at: string | null; environment_id: string | null; environment_name: string | null; managed: boolean; adding: boolean; removing: boolean }[]
+  slots: { namespace: string; usable: boolean; problem: string | null; quarantined_at: string | null; stranger: boolean; environment_id: string | null; environment_name: string | null; managed: boolean; adding: boolean; removing: boolean }[]
 }
 export type ClusterProject = { project_id: string; project_name: string }
 export type Blueprint = {

@@ -2,7 +2,7 @@
 //! it lives, when it ends, and tombstones for the ones that ended. Kept in a ConfigMap; no secrets.
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
-use eph_agent_protocol::{Operation, Outcome, Slot};
+use eph_agent_protocol::{Held, NOT_HERE, Operation, Outcome, Slot};
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::{Api, Client};
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,11 @@ impl Ledger {
         self.environments.iter().find(|(_, e)| !e.gone && e.slot.namespace == namespace).map(|(id, _)| *id)
     }
 
+    pub fn held(&self) -> Vec<Held> {
+        let held = |(id, e): (&Uuid, &Entry)| Held { environment: *id, namespace: e.slot.namespace.clone(), generation: e.generation, expires_at: e.expires_at, gone: e.gone };
+        self.environments.iter().map(held).collect()
+    }
+
     /// Decides about a change and records it. Order comes from generations, not from arrival.
     pub fn admit(&mut self, op: &Operation, slot: &Slot, expires_at: Option<DateTime<Utc>>, cleanup: bool) -> Admission {
         if let Some(e) = self.environments.get(&op.environment_id) {
@@ -90,7 +95,7 @@ impl Ledger {
         }
         let previous = self.environments.get(&op.environment_id);
         if expires_at.is_none() && !cleanup && previous.is_none_or(|e| e.gone) {
-            return Admission::Refused("the environment is not here".into());
+            return Admission::Refused(NOT_HERE.into());
         }
         let farewell = cleanup.then(|| match previous {
             // Nothing is left for them to work with.

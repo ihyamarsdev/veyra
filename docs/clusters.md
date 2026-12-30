@@ -28,8 +28,8 @@ Gunakan jalur agent kecuali ada alasan lain.
 Membangun dan mengirim image agent:
 
 ```sh
-docker build --target agent -t ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.0 .
-docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.0
+docker build --target agent -t ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.1 .
+docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.1
 ```
 
 ### Langkahnya

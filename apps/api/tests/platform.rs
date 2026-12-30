@@ -2238,6 +2238,7 @@ async fn until_job(k: &impl Fn(&str) -> (bool, String), name: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a disposable cluster, see scripts/e2e.sh"]
 async fn on_an_agent_cluster() {
+    let _turn = AGENT.lock().await;
     // Set by scripts/e2e-floci.sh, where an emulator decides instead of a stub.
     let role_module = std::env::var("E2E_ROLE_MODULE").ok();
     if role_module.is_none() {
@@ -2562,4 +2563,151 @@ async fn on_an_agent_cluster() {
     assert!(kubectl("get namespace veyra-preview-01 staging veyra").0);
     let left = kubectl("get deploy,svc,httproute,secret -A -l ephemeral.platform/environment -o name").1;
     assert!(!left.contains("app"), "{left}");
+}
+
+/// The two tests that install the agent share a cluster, and so take turns.
+static AGENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Veyra goes back to a backup while the cluster went on. What it still knows works as before, what it does
+/// not know is set aside and never deleted unasked, and new environments keep out of its way.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a disposable cluster, see scripts/e2e.sh"]
+async fn on_a_restored_backup() {
+    let _turn = AGENT.lock().await;
+    let aws = fake_aws().await;
+    unsafe {
+        for (k, v) in [("AWS_ENDPOINT_URL", aws.as_str()), ("AWS_ACCESS_KEY_ID", "x"), ("AWS_SECRET_ACCESS_KEY", "x"), ("AWS_EC2_METADATA_DISABLED", "true")] {
+            std::env::set_var(k, v);
+        }
+    }
+    let p = Platform::start_with(true, false).await;
+    relay(p.server.port);
+    let owner = p.login("owner@acme.test").await;
+    let ecr = std::env::var("E2E_ECR").expect("E2E_ECR");
+    let eventually = async |what: &str, check: &dyn Fn(&Value) -> bool, path: &str| {
+        let mut last = Value::Null;
+        for _ in 0..120 {
+            last = owner.get(path).await;
+            if check(&last) { return last; }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("timed out: {what}: {last:#}")
+    };
+    let org = id(&owner.post("/organizations", json!({"slug": "acme", "name": "Acme"})).await);
+    let registry = id(&owner.post("/registries/ecr", json!({"organization_id": org, "role_arn": "arn:aws:iam::123456789012:role/veyra-ecr", "region": "ap-southeast-3", "repositories": ["storefront"]})).await);
+    owner.post("/registries/ecr/verify", json!({"registry_id": registry})).await;
+    eventually("registry", &|r| r[0]["status"] == "verified", &format!("/registries?organization_id={org}")).await;
+    let new = json!({"organization_id": org, "name": "eks", "region": "ap-southeast-3", "registry_id": registry, "preview_domain": "preview.test"});
+    let made = owner.post("/clusters/register", new).await;
+    let cluster = id(&made["cluster"]);
+    kubectl("create namespace veyra");
+    kubectl("-n veyra delete deploy veyra-agent --ignore-not-found --wait=true");
+    kubectl("-n veyra delete secret veyra-enrollment veyra-agent-identity --ignore-not-found");
+    kubectl("-n veyra delete configmap veyra-agent-ledger veyra-pool veyra-pool-state --ignore-not-found");
+    // Whatever an earlier run that failed has left.
+    for n in 1..=3 {
+        kubectl(&format!("-n veyra-preview-0{n} delete httproute,deploy,sts,job,svc,pvc,secret,configmap -l ephemeral.platform/environment --ignore-not-found --wait=true"));
+    }
+    assert!(kubectl(&format!("-n veyra create secret generic veyra-enrollment --from-literal=token={}", made["enrollment_token"].as_str().unwrap())).0);
+    let values = json!({
+        "veyra": {"url": std::env::var("E2E_VEYRA_URL").unwrap(), "clusterId": cluster},
+        "image": {"repository": format!("{ecr}/veyra-agent"), "digest": digest("E2E_AGENT_DIGEST", "veyra-agent:e2e").await},
+        "preview": {"domain": "preview.test", "scheme": "http"}, "gateway": {"name": "shared", "namespace": "gateway-system"},
+        "workloads": {"allowedImages": [format!("{ecr}/storefront")]},
+        "network": {"ingressPeers": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}]},
+        "verification": {"gatewayAddress": "traefik.kube-system.svc.cluster.local:80"}, "extraEnv": {"ALLOW_HTTP": "true"},
+    });
+    let file = std::env::temp_dir().join(format!("veyra-values-{}.json", Uuid::new_v4()));
+    std::fs::write(&file, values.to_string()).unwrap();
+    let chart = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/helm/veyra-agent");
+    let out = Command::new("helm").args(["--kubeconfig", &std::env::var("E2E_KUBECONFIG").unwrap(), "upgrade", "--install", "veyra-agent", chart, "-n", "veyra", "-f"]).arg(&file).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let health = format!("/clusters/{cluster}/health");
+    eventually("agent", &|h| h["cluster"]["status"] == "connected", &health).await;
+    owner.post(&format!("/clusters/{cluster}/verify"), Value::Null).await;
+    eventually("verification", &|h| h["cluster"]["status"] == "deployed", &health).await;
+    let project = id(&owner.post("/projects", json!({"organization_id": org, "slug": "shop", "name": "Shop"})).await);
+    assert_eq!(owner.status(Method::POST, &format!("/clusters/{cluster}/assignments"), json!({"project_id": project})).await, 204);
+    let web = id(&owner.post(&format!("/projects/{project}/applications"), json!({"slug": "web", "name": "web", "repository": "acme/web", "build": {"type": "image", "image": format!("{ecr}/storefront:v1")}, "deploy": {"port": 8080, "health_path": "/"}})).await);
+    let create = async |name: &str| {
+        let e = owner.post(&format!("/applications/{web}/environments"), json!({"name": name, "ttl": "2h"})).await;
+        owner.until(e["id"].as_str().unwrap(), "ready").await
+    };
+    let deploy = async |e: &str| {
+        owner.post(&format!("/environments/{e}/deploy"), json!({})).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        owner.until(e, "ready").await;
+    };
+    let (kept, ghost) = (create("kept").await, create("ghost").await);
+
+    // Nothing may be connected while a database is copied, so Veyra is away for a moment, as in a real restore.
+    let admin = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap()).await.unwrap();
+    let name: String = sqlx::query_scalar("select current_database()").fetch_one(&p.db).await.unwrap();
+    let copy = async |from: &str, to: &str| {
+        for sql in [format!("select pg_terminate_backend(pid) from pg_stat_activity where datname in ('{from}', '{to}')"), format!("drop database if exists {to}"), format!("create database {to} template {from}")] {
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&admin).await.unwrap();
+        }
+    };
+    let engine = p.engine.clone();
+    let work = || { let e = engine.clone(); tokio::spawn(eph_queue::run(p.db.clone(), 4, |_, _| {}, move |job| e.clone().handle(job), std::future::pending())).abort_handle() };
+    let port = p.server.port;
+    p.worker.abort();
+    p.server.stop.abort();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    copy(&name, &format!("{name}_backup")).await;
+    let server = (p.server.start)(TcpListener::bind(("127.0.0.1", port)).await.unwrap());
+    let worker = work();
+    sqlx::query("update agent_identities set connection_id = null").execute(&p.db).await.unwrap();
+
+    // Life after the backup: more deployments, a longer time, one gone and a new one in its place.
+    let (kept, ghost, place) = (id(&kept), id(&ghost), ghost["namespace"].as_str().unwrap().to_owned());
+    eventually("agent again", &|h| h["online"] == true && h["cluster"]["status"] == "deployed", &health).await;
+    deploy(&kept).await;
+    deploy(&kept).await;
+    owner.post(&format!("/environments/{kept}/extend-ttl"), json!({"ttl": "9h"})).await;
+    let ends = owner.get(&format!("/environments/{kept}")).await["expires_at"].clone();
+    assert_eq!(owner.status(Method::DELETE, &format!("/environments/{ghost}"), Value::Null).await, 202);
+    owner.until(&ghost, "deleted").await;
+    let stranger = create("stranger").await;
+    assert_eq!(stranger["namespace"], place.as_str());
+
+    worker.abort();
+    server.abort();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    copy(&format!("{name}_backup"), &name).await;
+    sqlx::query("update agent_identities set connection_id = null").execute(&p.db).await.unwrap();
+    (p.server.start)(TcpListener::bind(("127.0.0.1", port)).await.unwrap());
+    let db = p.db.clone();
+    for _ in 0..120 {
+        if sqlx::query_scalar("select connection_id is not null from agent_identities").fetch_one(&db).await.unwrap() { break; }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let _worker = work();
+    assert_eq!(owner.get(&format!("/environments/{ghost}")).await["status"], "ready", "the backup was not restored");
+
+    // Known before and after: it goes on, and has not lost the time it was given.
+    deploy(&kept).await;
+    assert_eq!(owner.get(&format!("/environments/{kept}")).await["expires_at"].as_str().map(|t| t[..16].to_owned()), ends.as_str().map(|t| t[..16].to_owned()));
+    // Known only to the cluster: set aside with everything in it, and out of the way of a new one.
+    let slot = |h: &Value, n: &str| h["slots"].as_array().unwrap().iter().find(|s| s["namespace"] == n).cloned().unwrap();
+    let h = eventually("set aside", &|h| !slot(h, &place)["quarantined_at"].is_null(), &health).await;
+    assert!(slot(&h, &place)["problem"].as_str().unwrap().contains("does not know"), "{h:#}");
+    assert!(kubectl(&format!("-n {place} get deploy app")).0, "it was deleted unasked");
+    let fresh = create("fresh").await;
+    assert_ne!(fresh["namespace"], place.as_str());
+    // Known only to Veyra: said so, not made again unasked.
+    sqlx::query("update environments set updated_at = now() - interval '1 hour' where id = $1::uuid").bind(&ghost).execute(&p.db).await.unwrap();
+    sqlx::query("update clusters set last_checked_at = null").execute(&p.db).await.unwrap();
+    p.engine.tick().await.unwrap();
+    let e = eventually("ghost", &|e| e["status"] == "health_check_failed", &format!("/environments/{ghost}")).await;
+    assert!(e["status_message"].as_str().unwrap().contains("no longer in the cluster"), "{e:#}");
+    assert_eq!(owner.status(Method::DELETE, &format!("/environments/{ghost}"), Value::Null).await, 202);
+    owner.until(&ghost, "deleted").await;
+    assert!(kubectl(&format!("-n {place} get deploy app")).0, "it went with the other one");
+    // An administrator decides, and the place is good again.
+    owner.post(&format!("/clusters/{cluster}/slots/{place}/clean"), Value::Null).await;
+    eventually("cleaned", &|h| { let s = slot(h, &place); s["usable"] == true && s["quarantined_at"].is_null() }, &health).await;
+    assert!(!kubectl(&format!("-n {place} get deploy app")).0);
+    assert_eq!(create("last").await["namespace"], place.as_str());
 }

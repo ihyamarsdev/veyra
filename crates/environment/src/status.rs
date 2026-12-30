@@ -41,7 +41,7 @@ fn sources(to: &str) -> &'static [&'static str] {
         "stopped" => &["stopping"],
         // A retried job starts over, so any step can fail from any of these.
         "provision_failed" | "build_failed" | "deploy_failed" | "cancelled" => &ACTIVE[..6],
-        "health_check_failed" => &["deploying", "ready", "stopping"],
+        "health_check_failed" => &["deploying", "ready", "stopping", "stopped"],
         "expired" => ACTIVE,
         "deleting" => &[
             "created", "stopping", "stopped", "pending", "waiting_capacity", "provisioning", "building", "deploying", "ready", "updating", "provision_failed",

@@ -44,18 +44,50 @@ Log berupa JSON di stdout. `correlation_id` sama untuk satu permintaan, dari API
 
 Dua hal, disimpan **terpisah**:
 
-1. Database PostgreSQL, misalnya dengan `pg_dump` terjadwal
+1. Database PostgreSQL, misalnya terjadwal dengan `pg_dump "$DATABASE_URL" > veyra.sql`
 2. `MASTER_KEY`
 
 Tanpa `MASTER_KEY`, database bisa dipulihkan tetapi semua secret di dalamnya tidak bisa dibaca. Data di dalam environment tidak ikut dibackup.
 
 ### Memulihkan
 
-1. Hentikan ketiga proses.
-2. Pulihkan database, dan pasang `MASTER_KEY` yang sama.
-3. Nyalakan lagi.
+Urutannya penting: API harus lebih dulu mendengar kabar dari agent, sebelum scheduler mengakhiri environment yang menurut backup sudah habis waktunya.
 
-**Yang dibuat setelah backup tidak dikenali lagi.** Di cluster langsung, namespace environment yang tidak dikenali **dihapus**. Pemulihan dengan cluster agent belum pernah diuji: periksa **Namespaces for previews** setelahnya, dan jangan anggap environment lama kembali utuh.
+1. Hentikan ketiga proses:
+   ```sh
+   kubectl scale deploy/platform-api deploy/platform-worker deploy/platform-scheduler --replicas=0
+   ```
+2. Pulihkan database ke database yang kosong, dan pasang `MASTER_KEY` yang berlaku saat backup dibuat.
+   ```sh
+   psql "$DATABASE_URL" < veyra.sql
+   ```
+3. Nyalakan **API saja**:
+   ```sh
+   kubectl scale deploy/platform-api --replicas=2
+   ```
+4. Buka **Clusters**, dan tunggu sampai semua cluster agent terhubung lagi.
+5. Baru nyalakan sisanya:
+   ```sh
+   kubectl scale deploy/platform-worker --replicas=2
+   kubectl scale deploy/platform-scheduler --replicas=1
+   ```
+
+### Setelah pemulihan
+
+Agent mencatat sendiri apa yang ia jalankan. Veyra memakai catatan itu untuk mengejar yang hilang dari backup:
+
+| Keadaan | Yang terjadi | Yang kamu lakukan |
+|---|---|---|
+| Environment ada di backup dan masih ada di cluster | Lanjut seperti biasa, dengan batas waktu yang paling lama | Klik **Redeploy** kalau versinya di dashboard terlihat lama |
+| Environment **dibuat setelah backup** | Tetap berjalan, dan namespace-nya disisihkan. Tidak pernah dihapus otomatis | Buka **Namespaces for previews**. Selamatkan datanya kalau perlu, lalu klik **Clean** |
+| Environment **dihapus setelah backup** | Muncul lagi dengan status `health_check_failed` dan keterangan "no longer in the cluster" | Hapus lagi. Redeploy membuatnya dengan database kosong |
+| Cluster **didaftarkan setelah backup** | Agent-nya tidak dikenali | Daftarkan ulang, atau pulihkan backup yang lebih baru |
+| Agent **dipasangkan ulang setelah backup** | Agent ditolak | Buat **New token** di halaman cluster |
+| Orang, role, blueprint, dan secret yang diubah setelah backup | Kembali ke keadaan saat backup | Ulangi perubahannya |
+
+Ini memerlukan agent versi 0.3.1 atau lebih baru. Dengan agent yang lebih lama, deployment pertama setelah pemulihan bisa ditolak dengan pesan "generation … is not newer".
+
+**Cluster langsung berbeda:** environment yang dibuat setelah backup **dihapus bersama datanya**, paling cepat sepuluh menit setelah dibuat.
 
 ## Mengganti `MASTER_KEY`
 
@@ -127,6 +159,7 @@ Tidak ada migrasi mundur. Untuk kembali ke versi lama, pulihkan backup.
 | **Disconnected** | Periksa Pod agent di namespace `veyra` |
 | Verifikasi gagal | Setiap pemeriksaan menampilkan alasan dan sarannya. Perbaiki, lalu **Verify** |
 | Namespace **Set aside** | Pembersihannya gagal. Lihat alasannya, lalu **Clean again** |
+| Namespace berisi environment yang "Veyra does not know" | Biasanya setelah [memulihkan backup](#setelah-pemulihan). Selamatkan isinya kalau perlu, lalu **Clean** |
 | Namespace **Could not add** | Lihat alasannya, lalu **Try again** |
 | Cluster hilang selamanya | Environment-nya tertahan di `deleting`, dan cluster tidak bisa dilepas. Belum ada jalan keluar dari dashboard |
 

@@ -19,6 +19,10 @@ api:
 worker:
   replicas: 2
   concurrency: 8
+  # The worker alone talks to AWS, to assume the ECR roles added in Veyra. For EKS with IRSA:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/veyra-worker
+  # With EKS Pod Identity leave this empty, and associate the role with the account <release>-worker.
+  serviceAccountAnnotations: {}
 scheduler:
   replicas: 1      # more are safe, only one works at a time
 

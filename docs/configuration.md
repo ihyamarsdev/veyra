@@ -80,7 +80,22 @@ Setelan rahasia masuk ke Secret, sisanya ke `config` pada values chart. `PUBLIC_
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | semua | Menyalakan trace lewat OTLP/HTTP |
 | `RUST_LOG` | semua | Bawaan `info` |
 
-Worker juga memerlukan identitas AWS sendiri kalau ada cluster EKS, misalnya lewat IRSA atau EKS Pod Identity, supaya bisa memakai role ECR. Chart bawaan belum menyediakan ServiceAccount khusus untuk itu, jadi perlu ditambahkan.
+## Identitas AWS untuk worker
+
+Diperlukan kalau ada cluster EKS, supaya worker bisa memakai [role ECR](clusters.md#langkahnya). Tidak ada access key yang disimpan. Chart membuat ServiceAccount `<rilis>-worker`, misalnya `platform-worker`.
+
+1. Buat role IAM untuk worker. Izinnya cukup `sts:AssumeRole` pada role ECR yang didaftarkan di Veyra.
+2. Hubungkan role itu dengan ServiceAccount worker:
+   - **IRSA:** beri anotasi di values chart, dan izinkan ServiceAccount itu di trust policy role-nya:
+     ```yaml
+     worker:
+       serviceAccountAnnotations:
+         eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/veyra-worker
+     ```
+   - **EKS Pod Identity:** buat association untuk ServiceAccount itu. Anotasi tidak diperlukan.
+3. Klik **Test** di **Clusters → Registries**. Hasilnya menyebut identitas yang dipakai worker; isi itu sebagai `trusted_principal_arn` pada Terraform role ECR.
+
+Kalau Veyra berjalan di luar AWS, berikan kredensial lewat variabel `AWS_*` di Secret.
 
 ## Akun dan izin
 
