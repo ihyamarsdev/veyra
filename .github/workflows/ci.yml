@@ -39,7 +39,7 @@ jobs:
         with: {node-version: 24}
       - run: npm ci && npm run build && npm test
         working-directory: frontend
-      - run: node --test scripts/
+      - run: node --test "scripts/*.test.mjs"
 
   charts:
     runs-on: ubuntu-latest

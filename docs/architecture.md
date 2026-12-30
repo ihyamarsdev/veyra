@@ -57,7 +57,7 @@ The principles:
 |---|---|---|
 | `cargo test --workspace` | API and engine against a real PostgreSQL. Set `TEST_DATABASE_URL` to a server where databases may be created | 1 minute once compiled |
 | `cd frontend && npm test` | How the forms change a blueprint | seconds |
-| `node --test scripts/` | Reading the lists of libraries | seconds |
+| `node --test "scripts/*.test.mjs"` | Reading the lists of libraries | seconds |
 | `scripts/e2e.sh` | Everything, on a throwaway PostgreSQL and k3d | 20 minutes |
 | `scripts/e2e-floci.sh` | The AWS path, on an emulated EKS, ECR and IAM | 7 minutes or more |
 
