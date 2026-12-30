@@ -3,6 +3,8 @@
 ## Unreleased
 
 - A new token of an organization comes with everything Terraform needs, the ID of the organization included
+- The `veyra` command for macOS and Linux, on amd64 and arm64, with every release
+- `install.sh`, which installs the command, or the server and its dashboard with Docker Compose
 
 ## 0.2.0
 

@@ -54,9 +54,20 @@ jobs:
             --set preview.domain=preview.example.com,gateway.name=shared,gateway.namespace=gateway \
             --set provisioner.enabled=true >/dev/null
 
+  cli:
+    uses: ./.github/workflows/cli.yml
+
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: docker build .
+      - run: docker build -t ghcr.io/ihyamarsdev/veyra:ci .
+      - name: The server installs with one command
+        run: |
+          VEYRA_VERSION=ci VEYRA_PORT=8099 sh install.sh web | tee first
+          grep -q 'http://localhost:8099/#setup=' first
+          grep '^MASTER_KEY=' ~/.veyra/.env >key
+          VEYRA_VERSION=ci sh install.sh web
+          grep -qxFf key ~/.veyra/.env
+          curl -fsS -o /dev/null http://localhost:8099/cli/veyra-linux-amd64

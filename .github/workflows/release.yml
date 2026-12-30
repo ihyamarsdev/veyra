@@ -10,7 +10,11 @@ permissions:
   packages: write
 
 jobs:
+  cli:
+    uses: ./.github/workflows/cli.yml
+
   release:
+    needs: cli
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -41,7 +45,10 @@ jobs:
           }
           publish "$REGISTRY/veyra:$VERSION"
           publish "$REGISTRY/veyra-agent:$AGENT" --target agent
+      - uses: actions/download-artifact@v8
+        with: {pattern: cli-*, merge-multiple: true, path: cli}
       - name: Release
         run: |
+          (cd cli && sha256sum veyra-* >SHA256SUMS)
           early=(); case "$VERSION" in 0.*|*-*) early=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Veyra $VERSION" --notes-file notes.md "${early[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Veyra $VERSION" --notes-file notes.md "${early[@]}" cli/*

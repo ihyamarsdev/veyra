@@ -6,6 +6,28 @@
 - PostgreSQL 15 or newer
 - `git`, `kubectl` and Helm, and a copy of this repository at the release you want
 
+## On one computer, with Docker
+
+For trying Veyra, or for yourself:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web
+```
+
+It starts PostgreSQL and Veyra with Docker Compose, makes the keys, and prints the link for the first account. Run it again to upgrade; settings and data stay.
+
+| | |
+|---|---|
+| Settings | `~/.veyra/.env`. Add any of the [settings](#settings) below, then run the command again |
+| Another port | `… \| VEYRA_PORT=8090 sh -s -- web` |
+| Another address | `… \| VEYRA_PUBLIC_URL=https://veyra.example.com sh -s -- web`, behind a proxy with HTTPS |
+| Stop | `docker compose -f ~/.veyra/compose.yaml down`. The data stays |
+| Remove everything, **data included** | `docker compose -f ~/.veyra/compose.yaml down --volumes`, then delete `~/.veyra` |
+
+**Keep a copy of `~/.veyra/.env`.** It holds `MASTER_KEY`, without which the stored secrets are lost.
+
+Only this computer can reach it. The image is for amd64; Docker Desktop on a Mac with Apple silicon runs it through emulation, which is slower.
+
 ## Installing
 
 1. Create a PostgreSQL database.

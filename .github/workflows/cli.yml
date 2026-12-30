@@ -1,0 +1,56 @@
+# Builds the veyra command for every system it is offered for, and installs it the way people do.
+name: Command line
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {name: darwin-arm64, runner: macos-latest, target: aarch64-apple-darwin}
+          - {name: darwin-amd64, runner: macos-latest, target: x86_64-apple-darwin}
+          # An old one, because the command needs the glibc it was built with or a newer one.
+          - {name: linux-amd64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu}
+          - {name: linux-arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu}
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: {key: "${{ matrix.target }}"}
+      - run: cargo build --release --locked -p veyra --target ${{ matrix.target }}
+      - run: mv target/${{ matrix.target }}/release/veyra veyra-${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with: {name: "cli-${{ matrix.name }}", path: "veyra-${{ matrix.name }}", if-no-files-found: error}
+
+  install:
+    needs: build
+    strategy:
+      matrix:
+        runner: [macos-latest, ubuntu-latest, ubuntu-22.04-arm]
+    name: install (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: {pattern: cli-*, merge-multiple: true, path: releases/v0.0.0}
+      - name: The command
+        run: |
+          (cd releases/v0.0.0 && shasum -a 256 veyra-* >SHA256SUMS)
+          export VEYRA_RELEASES="file://$PWD/releases" VEYRA_VERSION=0.0.0 VEYRA_BIN_DIR="$PWD/bin"
+          sh install.sh
+          test "$(bin/veyra --version)" = "veyra $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          # Anything but what was released is refused, and what is there stays.
+          for f in releases/v0.0.0/veyra-*; do echo x >>"$f"; done
+          if sh install.sh; then echo "::error::It installed a changed file"; exit 1; fi
+          bin/veyra --version

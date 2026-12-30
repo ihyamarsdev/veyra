@@ -38,7 +38,15 @@ Good to know:
 
 ## CLI
 
-The server offers the CLI for Linux at `/cli/veyra-linux-amd64` (or `arm64`, depending on the server's image). For other systems, build it with `cargo build --release -p veyra`.
+For macOS and Linux, on Intel, AMD and ARM:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh
+```
+
+It checks the download and puts `veyra` in `~/.local/bin`; `VEYRA_BIN_DIR` chooses another folder and `VEYRA_VERSION` another release. Run it again to upgrade. On Windows, use WSL.
+
+The files are also on the [releases page](https://github.com/ihyamarsdev/veyra/releases), from 0.3.0 on. A server offers the command for Linux that fits it, at `/cli/veyra-linux-amd64`.
 
 ```sh
 export VEYRA_API_URL=https://veyra.example.com VEYRA_PROJECT=shop

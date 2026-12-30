@@ -22,6 +22,18 @@ scripts/demo.sh
 
 A few minutes later, open http://localhost:18090 and sign in as `demo@example.com` with `demo-password-local`. You get a filled organization with an emulated EKS cluster and two running environments. It does not touch AWS or your `kubectl` configuration. [What you need installed](docs/getting-started.md#demo).
 
+## Install
+
+```sh
+# The server with its dashboard, on a computer with Docker
+curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web
+
+# The veyra command, for macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh
+```
+
+Run the same command again to upgrade. [For a team, install Veyra on Kubernetes](docs/configuration.md#installing).
+
 ## Where to go
 
 | You want to | Read |
