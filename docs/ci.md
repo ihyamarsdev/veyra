@@ -163,8 +163,8 @@ curl -sS https://veyra.example.com/api/v1/ci/environments/deploy \
 
 The [Veyra provider](https://github.com/ihyamarsdev/terraform-provider-veyra) describes projects, applications, variables and blueprints with Terraform or OpenTofu. Environments stay with branches and pull requests.
 
-1. Make a token under **Access → Tokens**. It needs a Veyra newer than 0.1.0.
+1. Make a token under **Access → Tokens**. It needs Veyra 0.2.0 or newer.
 2. Set `VEYRA_API_URL`, `VEYRA_TOKEN` and `VEYRA_ORGANIZATION_ID`.
-3. Follow the provider's README. It is not in the Terraform Registry yet, so you build it yourself.
+3. Name the provider as `ihyamarsdev/veyra`. [Its page in the Terraform Registry](https://registry.terraform.io/providers/ihyamarsdev/veyra) lists what each resource takes.
 
 Terraform keeps the values of variables in its state, secret or not. Set secrets that may not be there in Veyra, or read them from Doppler.

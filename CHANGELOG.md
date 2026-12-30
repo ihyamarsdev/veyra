@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Tokens of an organization, under **Access → Tokens**, for tools that manage projects, applications and blueprints
 - A [Terraform provider](https://github.com/ihyamarsdev/terraform-provider-veyra) that uses them
+
+The image is for amd64: `ghcr.io/ihyamarsdev/veyra:0.2.0`. The agent stays at 0.3.2.
 
 ## 0.1.0
 
