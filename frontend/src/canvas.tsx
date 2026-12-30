@@ -1,9 +1,10 @@
 import { LayoutGrid, LayoutList, Lock, Minus, Network, Plus, Scan } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import container from './assets/veyra/services/container.svg'
 import db from './assets/veyra/services/db.svg'
 import gateway from './assets/veyra/services/gateway.svg'
 import job from './assets/veyra/services/job.svg'
+import { LogsIcon } from './icons'
 import type { Edge, Node } from './spec'
 import { cx } from './ui'
 
@@ -39,8 +40,8 @@ const Tool = ({ label, onClick, children }: { label: string; onClick: () => void
 )
 
 /** Services as cards that can be moved, and the lines between them. Positions only change the picture. */
-export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
-  id: string; nodes: Node[]; edges: Edge[]; selected?: string | null; onOpen: (node: string) => void; children?: ReactNode
+export function Canvas({ id, nodes, edges, selected, onOpen, onLogs, children }: {
+  id: string; nodes: Node[]; edges: Edge[]; selected?: string | null; onOpen: (node: string) => void; onLogs?: (node: string) => void; children?: ReactNode
 }) {
   const key = `canvas:${id}`
   const box = useRef<HTMLDivElement>(null)
@@ -120,6 +121,9 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
 
   const dead = new Set(nodes.filter((n) => n.state === 'down').map((n) => n.id))
 
+  const logs = (n: Node, className: string, at?: CSSProperties) => onLogs && n.kind !== 'gateway' && (
+    <button data-tools type="button" aria-label={`Logs of ${n.name}`} title="Logs" onClick={() => onLogs(n.id)} style={at} className={cx('grid size-8 place-items-center rounded-lg text-quiet transition-colors hover:bg-raise hover:text-ink', className)}><LogsIcon size={16} /></button>
+  )
   const views = (
     <div data-tools role="group" aria-label="View" className="absolute top-4 right-4 z-10 flex gap-0.5 rounded-lg border border-line bg-panel p-0.5">
       {([[false, 'Canvas', Network], [true, 'List', LayoutList]] as const).map(([v, label, Icon]) => (
@@ -129,9 +133,9 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
   if (list) return (
     <div className="relative h-full overflow-auto p-4 pt-16">{children}{views}
       <ul className="panel divide-y divide-line">{nodes.map((n) => (
-        <li key={n.id}><button type="button" onClick={() => onOpen(n.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-raise/60">
+        <li key={n.id} className="flex items-center"><button type="button" onClick={() => onOpen(n.id)} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left hover:bg-raise/60">
           <img src={art[n.kind]} alt="" width={34} height={34} /><span className="min-w-0 flex-1"><span className="block truncate font-medium">{n.name}</span><span className="block truncate text-quiet">{n.type} · {n.foot}</span></span>
-          <span className="shrink-0 text-xs text-quiet">{n.note}</span></button></li>))}</ul>
+          <span className="shrink-0 text-xs text-quiet">{n.note}</span></button>{logs(n, 'mr-3 shrink-0')}</li>))}</ul>
     </div>
   )
   return (
@@ -160,11 +164,13 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
             // Pointer clicks are told apart from drags above; this one is the keyboard's.
             onClick={(e) => { if (e.detail === 0) onOpen(n.id) }} style={{ left: places[n.id].x, top: places[n.id].y, width: W, height: H }}
             className={cx('absolute flex cursor-grab flex-col rounded-[14px] border bg-card text-left shadow-lg shadow-black/10 transition hover:border-accent', n.state === 'down' && 'down', n.state === 'off' && 'opacity-60 grayscale', n.state === 'down' ? 'border-bad' : selected === n.id ? 'border-accent ring-3 ring-accent/25' : n.hub ? 'border-edge ring-3 ring-accent/10' : 'border-outline')}>
-            <span className="flex items-center gap-3 px-4 pt-4"><img src={art[n.kind]} alt="" draggable={false} width={39} height={39} />
+            <span className={cx('flex items-center gap-3 px-4 pt-4', onLogs && n.kind !== 'gateway' && 'pr-12')}><img src={art[n.kind]} alt="" draggable={false} width={39} height={39} />
               <span className="min-w-0"><span className="block truncate font-semibold">{n.name}</span><span className="block truncate text-xs text-quiet">{n.type}</span></span></span>
             <span className="flex flex-1 items-center truncate px-4 font-mono text-xs text-quiet"><span className="truncate">{n.meta}</span></span>
             <span className="flex h-10 items-center justify-between border-t border-line px-4 text-xs"><span className={cx('flex items-center gap-1.5 font-medium', n.state === 'down' && 'text-bad')}>{n.state === 'down' && <i className="ember size-1.5 rounded-full bg-current" />}{n.foot}</span><span className="flex items-center gap-1 text-quiet">{n.kind === 'gateway' && <Lock size={12} />}{n.note}</span></span>
           </button>))}
+        {/* Beside the card, not in it: a button cannot hold another. */}
+        {nodes.map((n) => <Fragment key={n.id}>{logs(n, 'absolute', { left: places[n.id].x + W - 44, top: places[n.id].y + 14 })}</Fragment>)}
       </div>
       {children}{views}
       <div data-tools className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-panel p-0.5 shadow-lg shadow-black/10">

@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router'
 import { can, useCatalog, useGet, type Deployment, type Environment, type Event, type JobRun, type Rollout, type Step } from '../api'
 import { Canvas } from '../canvas'
 import { ClockIcon, DeployIcon, LogsIcon } from '../icons'
-import { Act, Ago, Button, Chip, Choice, Toggle, Confirm, CopyButton, Duration, Empty, Form, Life, Loaded, LogView, Page, Panel, Row, Rows, Sheet, Skeleton, Status, Tabs, Unavailable, alive, buttonClass, cx, isFailed, person, short, source, statusName, useFields, useShell, when } from '../ui'
+import { Act, Ago, Button, Chip, Toggle, Confirm, CopyButton, Duration, Empty, Form, Life, Loaded, LogView, Page, Panel, Row, Rows, Sheet, Skeleton, Status, Tabs, Unavailable, alive, buttonClass, cx, isFailed, person, short, source, statusName, useFields, useShell, when } from '../ui'
 import { graph, type Spec } from '../spec'
 import { Variables } from './variables'
 
@@ -55,7 +55,7 @@ function Steps({ id, live }: { id: string; live: boolean }) {
 }
 
 /** Each service with its live state, and jobs with how they ended last. */
-function Services({ env, latest, running, runnable }: { env: Environment & { spec: Spec }; latest?: Deployment; running: boolean; runnable: boolean }) {
+function Services({ env, latest, running, runnable, readable }: { env: Environment & { spec: Spec }; latest?: Deployment; running: boolean; runnable: boolean; readable: boolean }) {
   const live = useGet<Record<string, Rollout>>(running && env.namespace ? `/environments/${env.id}/services` : null, 5)
   const steps = useGet<Step[]>(latest ? `/deployments/${latest.id}/steps` : null, running ? 3 : undefined)
   const runs = useGet<JobRun[]>(`/environments/${env.id}/jobs`, running ? 3 : undefined)
@@ -63,6 +63,9 @@ function Services({ env, latest, running, runnable }: { env: Environment & { spe
   const alone = (job: string) => runs.data?.find((r) => r.job === job && (!latest || r.started_at > latest.created_at))
   const busy = runs.data?.some((r) => r.status === 'running')
   const [picture, setPicture] = useState(false)
+  // The name outlasts the panel, which still shows it while it leaves.
+  const [logs, setLogs] = useState({ service: '', open: false })
+  const read = readable ? (service: string) => setLogs({ service, open: true }) : undefined
   // Between deployments everything should be there; what the cluster no longer lists is gone. Without an answer nothing is known.
   const settled = ['ready', 'health_check_failed'].includes(env.status)
   const seen = (name: string) => (live.isError ? undefined : live.data && settled ? live.data[name] ?? 'missing' : live.data?.[name])
@@ -74,13 +77,14 @@ function Services({ env, latest, running, runnable }: { env: Environment & { spe
   const edges = drawn.edges.map((e) => ({ ...e, still: !running || (e.dashed ? ![e.from, e.to].some((n) => job(n) && status(n, true) === 'running') : ![e.from, e.to].every((n) => n.startsWith('gateway:') || status(n, false) === 'ready')) }))
   return (
     <Panel flush title="Services" action={<Button small onClick={() => setPicture(!picture)}>{picture ? 'Show list' : 'Show connections'}</Button>}>
-      {picture ? <div className="h-[60vh] min-h-96"><Canvas id={env.id} nodes={nodes} edges={edges} onOpen={() => setPicture(false)} /></div>
+      {picture ? <div className="h-[60vh] min-h-96"><Canvas id={env.id} nodes={nodes} edges={edges} onOpen={() => setPicture(false)} onLogs={read} /></div>
         : <Rows>{env.spec.services.map((s) => { const at = status(s.name, s.type === 'job'), why = live.data?.[s.name], own = s.type === 'job' ? alone(s.name) : undefined; return (
-          <Row key={s.name} end={<>{at ? <Status value={at} /> : <span className="text-quiet">{s.type === 'job' ? 'Has not run' : 'Unknown'}</span>}{s.type === 'job' && runnable && <Act small icon={Play} aria-label={`Run ${s.name}`} disabled={busy} request={['POST', `/environments/${env.id}/jobs/${s.name}/run`]} success={`${s.name} is on its way`}>Run</Act>}</>}>
+          <Row key={s.name} end={<>{at ? <Status value={at} /> : <span className="text-quiet">{s.type === 'job' ? 'Has not run' : 'Unknown'}</span>}{s.type === 'job' && runnable && <Act small icon={Play} aria-label={`Run ${s.name}`} disabled={busy} request={['POST', `/environments/${env.id}/jobs/${s.name}/run`]} success={`${s.name} is on its way`}>Run</Act>}{read && <Button small icon={LogsIcon} aria-label={`Logs of ${s.name}`} title="Logs" onClick={() => read(s.name)} />}</>}>
             <p className="font-medium">{s.name}</p><p className="text-quiet">{kinds[s.type]}{env.images?.[s.name] && <span className="ml-2 font-mono text-xs wrap-anywhere">{env.images[s.name].split('/').at(-1)!.slice(0, 40)}</span>}</p>
             {own?.message && <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-bad-soft p-3 font-mono text-xs whitespace-pre-wrap text-bad wrap-anywhere">{own.message}</pre>}
             {typeof why === 'object' && <p className="mt-1 text-bad">{why.failed}</p>}
           </Row>) })}</Rows>}
+      <Sheet wide title={`Logs of ${logs.service}`} open={logs.open} onOpen={(open) => setLogs((l) => ({ ...l, open }))}><div className="overflow-y-auto p-6"><Logs id={env.id} service={logs.service} /></div></Sheet>
     </Panel>
   )
 }
@@ -114,10 +118,9 @@ function Events({ id }: { id: string }) {
   )
 }
 
-function Logs({ id, services }: { id: string; services?: string[] }) {
-  const [service, setService] = useState('')
-  const logs = useGet<{ pod: string; log: string }[]>(`/environments/${id}/logs${service && `?service=${service}`}`, 4)
-  return <>{services && <div className="mb-4 max-w-xs"><Choice label="Service" optional none="All of them" options={services.map((s) => [s, s])} value={service} onChange={setService} /></div>}<Loaded query={logs} empty={<div className="panel"><Empty art="deployments" title="No pods are running">Logs appear here once a deployment starts them.</Empty></div>}>{(pods) => <div className="space-y-4">{pods.map((p) => <LogView key={p.pod} title={p.pod} text={p.log} />)}</div>}</Loaded></>
+function Logs({ id, service }: { id: string; service?: string }) {
+  const logs = useGet<{ pod: string; log: string }[]>(`/environments/${id}/logs${service ? `?service=${service}` : ''}`, 4)
+  return <Loaded query={logs} empty={<div className="panel"><Empty art="deployments" title="Nothing is running here">Logs appear once a pod has started.</Empty></div>}>{(pods) => <div className="space-y-4">{pods.map((p) => <LogView key={p.pod} title={p.pod} text={p.log} />)}</div>}</Loaded>
 }
 
 /** Kubernetes quantities as plain numbers: cores or bytes. */
@@ -198,9 +201,9 @@ export function EnvironmentPage() {
         </dl>
       </section>
       <Tabs tabs={[
-        e.spec && ['Services', <Services env={{ ...e, spec: e.spec }} latest={deployments.data?.[0]} running={running} runnable={may('deploy') && !deploying && ['ready', 'health_check_failed'].includes(e.status)} />],
+        e.spec && ['Services', <Services env={{ ...e, spec: e.spec }} latest={deployments.data?.[0]} running={running} runnable={may('deploy') && !deploying && ['ready', 'health_check_failed'].includes(e.status)} readable={may('logs.read') && running} />],
         ['Deployments', <Deployments id={e.id} logs={may('logs.read')} steps={!!e.spec} />],
-        may('logs.read') && running && ['Logs', <Logs id={e.id} services={e.spec?.services.map((s) => s.name)} />],
+        !e.spec && may('logs.read') && running && ['Logs', <Logs id={e.id} />],
         may('events.read') && ['History', <Events id={e.id} />],
         may('update') && ['Variables', <Variables path={`/environments/${e.id}/variables`} note={e.spec ? "Used where the blueprint takes a secret from Veyra, in place of a shared one of the same name. Redeploy to apply." : "Used only here, in place of the application's variable of the same name. Redeploy to apply."} />],
         running && ['Resources', <Resources id={e.id} />],

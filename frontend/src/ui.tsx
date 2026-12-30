@@ -93,12 +93,13 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
 /** Closes the surrounding sheet; null outside one. */
 const Close = createContext<(() => void) | null>(null)
 
-/** A panel from the right. Its content is mounted fresh each time it opens. With `keep`, a click beside it loses nothing. */
-export function Sheet({ trigger, title, text, wide, keep, children }: { trigger: ReactNode; title: string; text?: ReactNode; wide?: boolean; keep?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(false)
+/** A panel from the right. Its content is mounted fresh each time it opens. With `keep`, a click beside it loses nothing. Without a trigger, `open` decides. */
+export function Sheet({ trigger, open: shown, onOpen, title, text, wide, keep, children }: { trigger?: ReactNode; open?: boolean; onOpen?: (open: boolean) => void; title: string; text?: ReactNode; wide?: boolean; keep?: boolean; children: ReactNode }) {
+  const [own, setOwn] = useState(false)
+  const open = shown ?? own, setOpen = onOpen ?? setOwn
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
+      {trigger && <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>}
       <Dialog.Portal>
         <Dialog.Overlay className="veil fixed inset-0 z-40 bg-black/45" />
         <Dialog.Content aria-describedby={undefined} onInteractOutside={(e) => { if (keep) e.preventDefault() }} className={cx('sheet fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-line bg-panel shadow-2xl', wide ? 'max-w-2xl' : 'max-w-md')}>
