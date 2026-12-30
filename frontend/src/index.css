@@ -55,7 +55,7 @@
   .menu-item { @apply flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 outline-none data-[highlighted]:bg-raise; }
 }
 
-/* Motion says that something came, went or changed, once and briefly. Only work in progress, live connections and a life about to end keep moving. */
+/* Motion says that something came, went or changed, once and briefly. Only work in progress, live or broken connections and a life about to end keep moving. */
 :root { --settle: cubic-bezier(.2, .8, .2, 1); }
 @keyframes slide { from { transform: translateX(2.5rem); opacity: 0; } }
 @keyframes fade { from { opacity: 0; } }
@@ -81,6 +81,14 @@
 /* A short light that travels a connection from its start to its end. */
 @keyframes flow { 0% { stroke-dashoffset: 8; opacity: 0; } 15%, 75% { opacity: .9; } 90%, 100% { stroke-dashoffset: -92; opacity: 0; } }
 .flow { stroke-dasharray: 8 200; animation: flow 3s ease-in-out infinite; }
+/* Something sets out and gets no further than the break. */
+@keyframes tried { 0% { stroke-dashoffset: 8; opacity: 0; } 15% { opacity: .9; } 45% { stroke-dashoffset: -23; opacity: .9; } 65%, 100% { stroke-dashoffset: -23; opacity: 0; } }
+.tried { stroke-dasharray: 8 200; animation: tried 3s ease-out infinite; }
+.line { transition: stroke .4s, fill .4s, stroke-dasharray .5s var(--settle); }
+/* One jolt as a service goes down, then a slow breath until it is back. */
+@keyframes jolt { 20% { transform: translateX(-4px); } 45% { transform: translateX(3px); } 70% { transform: translateX(-2px); } }
+@keyframes alarm { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--veyra-failed) 7%, transparent); } }
+.down { box-shadow: 0 0 0 3px color-mix(in srgb, var(--veyra-failed) 16%, transparent); animation: jolt .4s ease-out, alarm 2.8s ease-in-out .4s infinite; }
 .ember { animation: ember 2.4s ease-in-out infinite; }
 /* What loads at once should not flash a placeholder first. */
 .late { animation: fade .2s ease-out .15s backwards; }
@@ -88,4 +96,4 @@
 .lift:hover { translate: 0 -2px; box-shadow: 0 6px 18px -10px rgb(0 0 0 / .35); }
 @keyframes burn { 0% { background-color: #7864ff; transform: none; } .5%, 1.5% { background-color: #fff; transform: scaleY(1.25); } 4%, 90% { background-color: rgb(120 100 255 / .16); transform: none; } 100% { background-color: #7864ff; } }
 .burn { animation: burn 90s linear infinite; }
-@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .lift:hover { translate: none; } .flow { display: none; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .lift:hover { translate: none; } .flow, .tried { display: none; } }

@@ -297,7 +297,7 @@ const names: Record<string, string> = {
 }
 export const statusName = (s: string) => names[s] ?? s
 export const isBusy = (s: string) => ['pending', 'provisioning', 'building', 'deploying', 'updating', 'deleting', 'running', 'unknown', 'progressing', 'stopping'].includes(s)
-export const isFailed = (s: string) => s.includes('failed') || ['unreachable', 'disconnected'].includes(s)
+export const isFailed = (s: string) => s.includes('failed') || ['unreachable', 'disconnected', 'missing'].includes(s)
 
 export function Status({ value }: { value: string }) {
   const tone = isFailed(value) ? 'veyra-failed' : ['ready', 'succeeded', 'connected', 'deployed'].includes(value) ? 'veyra-ready' : isBusy(value) ? 'veyra-deploying' : 'veyra-expired'

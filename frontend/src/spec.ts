@@ -16,7 +16,7 @@ export type Spec = {
   domain?: { pull_request: string; branch: string; named: string }; lifecycle?: { default_ttl?: string | null }
 }
 
-export type Node = { id: string; kind: 'gateway' | 'container' | 'db' | 'job'; name: string; type: string; meta: string; foot: string; note: string; hub?: boolean; column: number }
+export type Node = { id: string; kind: 'gateway' | 'container' | 'db' | 'job'; name: string; type: string; meta: string; foot: string; note: string; hub?: boolean; column: number; /** Down against someone's will, or switched off. */ state?: 'down' | 'off' }
 export type Edge = { from: string; to: string; label: string; dashed?: boolean; /** Nothing passes through it now. */ still?: boolean }
 
 export const hookName = (h: string) => { const s = h.replace('_', ' '); return s[0].toUpperCase() + s.slice(1) }

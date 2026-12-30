@@ -118,6 +118,8 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
   }
   const reset = () => { localStorage.removeItem(key); setMoved({}); requestAnimationFrame(() => refit.current()) }
 
+  const dead = new Set(nodes.filter((n) => n.state === 'down').map((n) => n.id))
+
   const views = (
     <div data-tools role="group" aria-label="View" className="absolute top-4 right-4 z-10 flex gap-0.5 rounded-lg border border-line bg-panel p-0.5">
       {([[false, 'Canvas', Network], [true, 'List', LayoutList]] as const).map(([v, label, Icon]) => (
@@ -139,14 +141,17 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
         <svg aria-hidden className="pointer-events-none absolute overflow-visible" width={1} height={1}>
           {edges.map((e) => {
             if (!places[e.from] || !places[e.to]) return null
-            const w = wire(places[e.from], places[e.to]), wide = e.label.length * 7 + 18
+            const w = wire(places[e.from], places[e.to]), wide = e.label.length * 7 + 18, broken = dead.has(e.from) || dead.has(e.to)
+            const color = broken ? 'var(--veyra-failed)' : e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-edge)'
             return (
               <g key={`${e.from}>${e.to}`}>
-                <path d={w.d} fill="none" strokeWidth={2} stroke={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-edge)'} strokeDasharray={e.dashed ? '6 5' : undefined} />
-                {!e.still && <path d={w.d} pathLength={100} fill="none" strokeWidth={4} strokeLinecap="round" stroke={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-primary)'} className="flow" />}
-                {[w.from, w.to].map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={4.5} fill={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-edge)'} stroke="var(--veyra-card)" strokeWidth={2} />)}
-                <rect x={w.mid.x - wide / 2} y={w.mid.y - 11} width={wide} height={22} rx={6} fill="var(--veyra-surface)" stroke="var(--veyra-outline)" />
-                <text x={w.mid.x} y={w.mid.y + 4} textAnchor="middle" fontSize={11.5} fill="var(--veyra-muted)" className="font-mono">{e.label}</text>
+                {/* A broken connection comes apart in the middle, and joins again. */}
+                <path d={w.d} pathLength={e.dashed ? undefined : 100} fill="none" strokeWidth={2} className="line" style={{ stroke: color, strokeDasharray: e.dashed ? '6 5' : broken ? '31 38 31 0' : '50 0 50 0' }} />
+                {broken && !e.dashed && !dead.has(e.from) && <path d={w.d} pathLength={100} fill="none" strokeWidth={4} strokeLinecap="round" stroke={color} className="tried" />}
+                {!e.still && !broken && <path d={w.d} pathLength={100} fill="none" strokeWidth={4} strokeLinecap="round" stroke={e.dashed ? 'var(--veyra-warning)' : 'var(--veyra-primary)'} className="flow" />}
+                {[w.from, w.to].map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={4.5} fill={color} className="line" stroke="var(--veyra-card)" strokeWidth={2} />)}
+                <rect x={w.mid.x - wide / 2} y={w.mid.y - 11} width={wide} height={22} rx={6} fill="var(--veyra-surface)" stroke={broken ? color : 'var(--veyra-outline)'} className="line" />
+                <text x={w.mid.x} y={w.mid.y + 4} textAnchor="middle" fontSize={11.5} fill={broken ? color : 'var(--veyra-muted)'} className="line font-mono">{e.label}</text>
               </g>)
           })}
         </svg>
@@ -154,11 +159,11 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
           <button key={n.id} type="button" data-node={n.id} aria-label={`${n.name}, ${n.type}, ${n.foot}`}
             // Pointer clicks are told apart from drags above; this one is the keyboard's.
             onClick={(e) => { if (e.detail === 0) onOpen(n.id) }} style={{ left: places[n.id].x, top: places[n.id].y, width: W, height: H }}
-            className={cx('absolute flex cursor-grab flex-col rounded-[14px] border bg-card text-left shadow-lg shadow-black/10 transition-colors hover:border-accent', selected === n.id ? 'border-accent ring-3 ring-accent/25' : n.hub ? 'border-edge ring-3 ring-accent/10' : 'border-outline')}>
+            className={cx('absolute flex cursor-grab flex-col rounded-[14px] border bg-card text-left shadow-lg shadow-black/10 transition hover:border-accent', n.state === 'down' && 'down', n.state === 'off' && 'opacity-60 grayscale', n.state === 'down' ? 'border-bad' : selected === n.id ? 'border-accent ring-3 ring-accent/25' : n.hub ? 'border-edge ring-3 ring-accent/10' : 'border-outline')}>
             <span className="flex items-center gap-3 px-4 pt-4"><img src={art[n.kind]} alt="" draggable={false} width={39} height={39} />
               <span className="min-w-0"><span className="block truncate font-semibold">{n.name}</span><span className="block truncate text-xs text-quiet">{n.type}</span></span></span>
             <span className="flex flex-1 items-center truncate px-4 font-mono text-xs text-quiet"><span className="truncate">{n.meta}</span></span>
-            <span className="flex h-10 items-center justify-between border-t border-line px-4 text-xs"><span className="font-medium">{n.foot}</span><span className="flex items-center gap-1 text-quiet">{n.kind === 'gateway' && <Lock size={12} />}{n.note}</span></span>
+            <span className="flex h-10 items-center justify-between border-t border-line px-4 text-xs"><span className={cx('flex items-center gap-1.5 font-medium', n.state === 'down' && 'text-bad')}>{n.state === 'down' && <i className="ember size-1.5 rounded-full bg-current" />}{n.foot}</span><span className="flex items-center gap-1 text-quiet">{n.kind === 'gateway' && <Lock size={12} />}{n.note}</span></span>
           </button>))}
       </div>
       {children}{views}
@@ -169,7 +174,7 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
         <Tool label="Fit to view (F)" onClick={step(fit)}><Scan size={15} /></Tool>
         <Tool label="Reset positions" onClick={reset}><LayoutGrid size={15} /></Tool>
       </div>
-      <div className="pointer-events-none absolute right-4 bottom-5 hidden gap-4 text-xs text-quiet sm:flex"><span className="flex items-center gap-2"><i className="w-5 border-t-2 border-edge" />Service connection</span><span className="flex items-center gap-2"><i className="w-5 border-t-2 border-dashed border-warn" />Lifecycle job</span></div>
+      <div className="pointer-events-none absolute right-4 bottom-5 hidden gap-4 text-xs text-quiet sm:flex"><span className="flex items-center gap-2"><i className="w-5 border-t-2 border-edge" />Service connection</span>{edges.some((e) => dead.has(e.from) || dead.has(e.to)) && <span className="appear flex items-center gap-2 text-bad"><i className="flex w-5 justify-between *:w-1.5 *:border-t-2 *:border-bad"><b /><b /></i>Broken</span>}<span className="flex items-center gap-2"><i className="w-5 border-t-2 border-dashed border-warn" />Lifecycle job</span></div>
     </div>
   )
 }
