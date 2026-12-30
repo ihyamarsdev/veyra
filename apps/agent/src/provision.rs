@@ -1,10 +1,10 @@
-//! Makes and removes namespaces for previews when the agent asks for it (PRD 15.5). It runs apart from the
+//! Makes and removes namespaces for previews when the agent asks for it. It runs apart from the
 //! agent, under a ServiceAccount of its own, and hears of nothing but a list of names: what goes into a
 //! namespace comes from the chart, and an admission policy holds it to its prefix and label.
 use crate::{cluster::POOL_LABEL, config::json_of};
 use anyhow::{Context, Result, ensure};
-use eph_agent_protocol::QuotaRules;
-use eph_core::{policy::Quota, config::required, naming::is_slug, telemetry};
+use veyra_agent_protocol::QuotaRules;
+use veyra_core::{policy::Quota, config::required, naming::is_slug, telemetry};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace};
 use kube::{Api, Client, ResourceExt, api::{ApiResource, DeleteParams, DynamicObject, Patch, PatchParams}, core::GroupVersionKind};
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,7 @@ pub async fn read<T: serde::de::DeserializeOwned>(client: &Client, ns: &str, nam
 }
 
 pub async fn write(client: &Client, ns: &str, name: &str, value: &impl Serialize) -> Result<()> {
-    eph_kubernetes::apply(&Api::<ConfigMap>::namespaced(client.clone(), ns), name, json!({"data": {"value": serde_json::to_string(value)?}})).await
+    veyra_kubernetes::apply(&Api::<ConfigMap>::namespaced(client.clone(), ns), name, json!({"data": {"value": serde_json::to_string(value)?}})).await
 }
 
 struct Provisioner {

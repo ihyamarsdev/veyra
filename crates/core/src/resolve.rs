@@ -1,4 +1,4 @@
-//! Turns the variables of a spec into values for one environment (PRD 2.3, 33.4). Whatever contains
+//! Turns the variables of a spec into values for one environment. Whatever contains
 //! a secret, directly or through another variable, is a secret itself.
 use crate::spec::{Database, Part, Service, Spec};
 use std::collections::BTreeMap;

@@ -7,7 +7,7 @@ use aws_sdk_ecr::{
     error::{DisplayErrorContext, ProvideErrorMetadata},
     types::ImageIdentifier,
 };
-use eph_agent_protocol::{Check, Verdict::*};
+use veyra_agent_protocol::{Check, Verdict::*};
 
 pub struct Connection<'a> {
     pub role_arn: &'a str,

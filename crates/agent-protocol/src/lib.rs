@@ -4,7 +4,7 @@
 //! a manifest, a command for the cluster or a change of permissions, and the agent checks every
 //! field against its own configuration before acting.
 use chrono::{DateTime, Utc};
-use eph_core::{policy::Quota, spec::{Resources, Spec}};
+use veyra_core::{policy::Quota, spec::{Resources, Spec}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -66,7 +66,7 @@ pub enum Action {
         /// Absolute, so a retry does not lengthen a life.
         expires_at: DateTime<Utc>,
     },
-    /// Brings an environment of several services to what the plan says (PRD 2.3, 15.9).
+    /// Brings an environment of several services to what the plan says.
     Apply {
         slot: Slot,
         plan: Plan,

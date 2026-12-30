@@ -1,7 +1,7 @@
 //! Codes from an authenticator app (TOTP, RFC 6238), and recovery codes for when it is lost.
 use anyhow::{Context, anyhow};
 use chrono::Utc;
-use eph_core::{
+use veyra_core::{
     Error, Result,
     crypto::{Cipher, sha256_hex},
 };

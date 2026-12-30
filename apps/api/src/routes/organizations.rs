@@ -6,13 +6,13 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use eph_auth::password;
-use eph_core::{
+use veyra_auth::password;
+use veyra_core::{
     Error,
     policy::{Policy, check_child},
 };
-use eph_database::{Organization, audit, fetch};
-use eph_rbac::{self as rbac, Target};
+use veyra_database::{Organization, audit, fetch};
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, types::Json as Db};

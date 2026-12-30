@@ -11,8 +11,8 @@ use axum::{
     middleware::{from_fn, from_fn_with_state},
     routing::get,
 };
-use eph_auth::oidc::{Issuer, Login};
-use eph_environment::Engine;
+use veyra_auth::oidc::{Issuer, Login};
+use veyra_environment::Engine;
 use middleware::Limiter;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -107,7 +107,7 @@ pub fn router(app: App) -> Router {
         // Outside the limiter: a dropped webhook is a lost environment.
         .merge(routes::integrations::webhooks())
         .merge(routes::agents::connection())
-        .fallback(|| async { error::ApiError(eph_core::Error::NotFound("route")) })
+        .fallback(|| async { error::ApiError(veyra_core::Error::NotFound("route")) })
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
 
     let mut root = Router::new()

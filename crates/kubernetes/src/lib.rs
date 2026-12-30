@@ -6,7 +6,7 @@ pub use kube;
 use anyhow::{Context, Result};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::{DateTime, Utc};
-use eph_core::policy::{Cpu, Memory, Resolved};
+use veyra_core::policy::{Cpu, Memory, Resolved};
 use k8s_openapi::{
     api::{
         apps::v1::Deployment,
@@ -24,10 +24,10 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt::Debug, time::Duration};
 use uuid::Uuid;
 
-pub const MANAGER: &str = "ephemeral-platform";
-const PLATFORM_LABEL: &str = "ephemeral.platform/installation";
-pub const ENVIRONMENT_LABEL: &str = "ephemeral.platform/environment";
-pub const DEPLOYMENT_LABEL: &str = "ephemeral.platform/deployment";
+pub const MANAGER: &str = "veyra";
+const PLATFORM_LABEL: &str = "veyra.dev/installation";
+pub const ENVIRONMENT_LABEL: &str = "veyra.dev/environment";
+pub const DEPLOYMENT_LABEL: &str = "veyra.dev/deployment";
 pub const APP: &str = "app";
 /// Private, link-local and carrier-grade NAT ranges: other tenants, nodes and cloud metadata.
 const PRIVATE_V4: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"];
@@ -357,7 +357,7 @@ fn waiting_reason(pod: &Pod) -> Option<(String, bool)> {
 
 /// Merged into a Deployment or StatefulSet, replaces its pods one by one.
 pub fn restarted() -> Value {
-    json!({"spec": {"template": {"metadata": {"annotations": {"ephemeral.platform/restarted-at": Utc::now().to_rfc3339()}}}}})
+    json!({"spec": {"template": {"metadata": {"annotations": {"veyra.dev/restarted-at": Utc::now().to_rfc3339()}}}}})
 }
 
 pub async fn restart(client: &Client, namespace: &str) -> Result<()> {

@@ -80,7 +80,7 @@ async function fill() {
   const app = await call('POST', `/projects/${project.id}/applications`, { slug: 'storefront', name: 'Storefront', repository: 'example/storefront', build: { type: 'image', image: `${env.E2E_ECR}/storefront:v1` }, deploy: { port: 8080, health_path: '/' } })
   const url = { key: 'DATABASE_URL', alias: 'services.postgres.connection_url' }
   const sql = 'psql "$DATABASE_URL" -c "create table if not exists deployments (at timestamptz default now()); insert into deployments default values; select count(*) as deployments_so_far from deployments"'
-  const blueprint = await call('POST', `/projects/${project.id}/blueprints`, { slug: 'lengkap', name: 'Toko lengkap', application_id: app.id, spec: {
+  const blueprint = await call('POST', `/projects/${project.id}/blueprints`, { slug: 'full-shop', name: 'Full shop', application_id: app.id, spec: {
     services: [
       { name: 'postgres', type: 'database', engine: 'postgresql', version: '17', storage: { size: '256Mi' } },
       { name: 'mock-api', type: 'container', image: { repository: 'storefront', tag: 'v1' }, port: 8080 },
@@ -90,8 +90,8 @@ async function fill() {
     ],
     stages: [{ name: 'Infrastructure', services: ['postgres', 'mock-api'] }, { name: 'Initialization', services: ['migrate'] }, { name: 'Application', services: ['storefront'] }],
   } })
-  await call('POST', `/blueprints/${blueprint.id}/publish`, { draft_revision: 1, note: 'Aplikasi, database, migrasi dan mock' })
-  const made = await Promise.all(['checkout-baru', 'uji-bayar'].map((name) => call('POST', `/blueprints/${blueprint.id}/clone`, { name, ttl: '72h' })))
+  await call('POST', `/blueprints/${blueprint.id}/publish`, { draft_revision: 1, note: 'Application, database, migration and mock' })
+  const made = await Promise.all(['new-checkout', 'payment-test'].map((name) => call('POST', `/blueprints/${blueprint.id}/clone`, { name, ttl: '72h' })))
   for (const { id, name } of made) await until(name, async () => (await call('GET', `/environments/${id}`)).status === 'ready')
 }
 

@@ -62,7 +62,7 @@ export TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres
 export E2E_API_SERVER=https://127.0.0.1:56444 E2E_REGISTRY=k3d-$name-reg:5000 E2E_INGRESS=http://127.0.0.1:58080 E2E_ECR=$ecr
 export E2E_RELAY=127.0.0.1:57001 E2E_VEYRA_URL=http://$relay:8080
 if [ -n "${ONLY:-}" ]; then
-  cargo test -p eph-api --test platform -- --include-ignored --nocapture "$ONLY"
+  cargo test -p veyra-api --test platform -- --include-ignored --nocapture "$ONLY"
 else
   cargo test --workspace -- --include-ignored
 fi

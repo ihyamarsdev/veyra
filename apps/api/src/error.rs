@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use eph_core::Error;
+use veyra_core::Error;
 use serde_json::json;
 
 pub type Result<T, E = ApiError> = std::result::Result<T, E>;

@@ -5,14 +5,14 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use eph_core::{
+use veyra_core::{
     Error,
     policy::Ttl,
     spec::{Finding, Severity, Spec},
 };
-use eph_database::{Blueprint, BlueprintVersion, Environment, audit, fetch};
-use eph_environment::{CloneRequest, ImageChoice, Overrides, VariableChoice};
-use eph_rbac::{self as rbac, Target};
+use veyra_database::{Blueprint, BlueprintVersion, Environment, audit, fetch};
+use veyra_environment::{CloneRequest, ImageChoice, Overrides, VariableChoice};
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json as Db};

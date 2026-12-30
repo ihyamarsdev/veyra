@@ -1,10 +1,12 @@
 [package]
-name = "eph-rbac"
+name = "veyra-rbac"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-eph-core.workspace = true
+veyra-core.workspace = true
 sqlx.workspace = true
 uuid.workspace = true

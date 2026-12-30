@@ -32,7 +32,7 @@ spec:
       containers:
         - name: agent
           image: {{ include "agent.image" . }}
-          command: [eph-agent]
+          command: [veyra-agent]
           env:
             - {name: VEYRA_URL, value: {{ required "veyra.url is required" .Values.veyra.url | quote }}}
             - {name: CLUSTER_ID, value: {{ required "veyra.clusterId is required" .Values.veyra.clusterId | quote }}}

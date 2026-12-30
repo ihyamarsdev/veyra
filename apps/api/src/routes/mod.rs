@@ -16,9 +16,9 @@ pub mod shared;
 
 use crate::{App, error::Result};
 use axum::extract::State;
-use eph_core::Error;
-use eph_database::{Application, Environment, Project, fetch};
-use eph_rbac::Target;
+use veyra_core::Error;
+use veyra_database::{Application, Environment, Project, fetch};
+use veyra_rbac::Target;
 use serde::Deserialize;
 use sqlx::PgConnection;
 use utoipa::IntoParams;
@@ -78,7 +78,7 @@ pub async fn environment(db: &mut PgConnection, id: Uuid) -> Result<(Environment
 }
 
 pub fn check_slug(slug: &str) -> Result<()> {
-    if !eph_core::naming::is_slug(slug) {
+    if !veyra_core::naming::is_slug(slug) {
         return Err(Error::invalid("slug must be 1 to 40 lowercase letters, digits and single dashes").into());
     }
     Ok(())
@@ -87,9 +87,9 @@ pub fn check_slug(slug: &str) -> Result<()> {
 /// Deploying to a cluster behind an agent also needs `cluster.use`.
 pub async fn check_use(app: &App, caller: &crate::extract::Caller, application: Uuid, target: &Target) -> Result<()> {
     let mut tx = app.db().begin().await?;
-    let scope = eph_environment::Scope::load(&mut tx, application).await?;
+    let scope = veyra_environment::Scope::load(&mut tx, application).await?;
     if scope.cluster(&mut tx).await?.mode == "agent" {
-        caller.require(eph_rbac::CLUSTER_USE, target)?;
+        caller.require(veyra_rbac::CLUSTER_USE, target)?;
     }
     Ok(())
 }

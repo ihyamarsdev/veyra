@@ -16,7 +16,7 @@ jobs:
       VEYRA_PROJECT: SERVICE
       BRANCH: ${{ github.event.ref }}
     steps:
-      - uses: YOUR_ORG/setup-veyra@v1
+      - uses: ihyamarsdev/veyra/integrations/setup-veyra@main
       - run: |
           veyra auth login --github-oidc
           veyra environment delete --branch "$BRANCH" --yes

@@ -5,7 +5,7 @@ use argon2::{
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use crate::second_factor;
-use eph_core::{
+use veyra_core::{
     Error, Result,
     crypto::{Cipher, random_token, sha256_hex},
 };
@@ -142,7 +142,7 @@ pub async fn setup(db: &PgPool, email: &str, name: &str, password: &str) -> Resu
 
 /// A secret that lets its holder choose this user's password. Replaces any earlier one.
 pub async fn create_link(db: &mut PgConnection, user: Uuid) -> anyhow::Result<String> {
-    let token = random_token("ephl_");
+    let token = random_token("veyl_");
     revoke_links(db, user).await?;
     sqlx::query("insert into password_links (token_hash, user_id, expires_at) values ($1, $2, now() + make_interval(hours => $3))")
         .bind(sha256_hex(&token))

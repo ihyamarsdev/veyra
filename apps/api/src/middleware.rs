@@ -10,7 +10,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use eph_core::{Error, crypto::sha256_hex};
+use veyra_core::{Error, crypto::sha256_hex};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use eph_core::{policy::Policy, spec::Spec};
+use veyra_core::{policy::Policy, spec::Spec};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;

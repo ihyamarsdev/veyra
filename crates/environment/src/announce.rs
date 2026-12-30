@@ -2,9 +2,9 @@
 use crate::Engine;
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
-use eph_core::telemetry;
-use eph_database::{Cluster, Environment, fetch};
-use eph_queue::Job;
+use veyra_core::telemetry;
+use veyra_database::{Cluster, Environment, fetch};
+use veyra_queue::Job;
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::{Url, dns::{Addrs, Name, Resolve, Resolving}, redirect};
 use serde_json::{Value, json};
@@ -113,7 +113,7 @@ async fn queue(db: &mut PgConnection, organization: Uuid, listen: &str, payload:
         let mut payload = payload.clone();
         payload["channel"] = json!(channel);
         payload["at"] = json!(Utc::now());
-        eph_queue::enqueue(db, "announce", &format!("announce:{id}"), payload, id, telemetry::inject()).await?;
+        veyra_queue::enqueue(db, "announce", &format!("announce:{id}"), payload, id, telemetry::inject()).await?;
     }
     Ok(())
 }

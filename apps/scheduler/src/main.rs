@@ -1,6 +1,6 @@
 use anyhow::Result;
-use eph_core::telemetry;
-use eph_environment::Engine;
+use veyra_core::telemetry;
+use veyra_environment::Engine;
 use std::time::Duration;
 
 #[tokio::main]

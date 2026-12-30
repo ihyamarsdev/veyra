@@ -5,11 +5,11 @@
 use axum::{Json, Router, extract::{Path, Request}, middleware::{Next, from_fn}, routing::{get, patch, post}};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use chrono::Utc;
-use eph_api::{App, Inner, router};
-use eph_auth::oidc::{Issuer, Login};
-use eph_core::{config::{GitHubAppConfig, GitHubConfig}, crypto::Cipher};
-use eph_environment::Engine;
-use eph_github::GitHub;
+use veyra_api::{App, Inner, router};
+use veyra_auth::oidc::{Issuer, Login};
+use veyra_core::{config::{GitHubAppConfig, GitHubConfig}, crypto::Cipher};
+use veyra_environment::Engine;
+use veyra_github::GitHub;
 use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, jwk::Jwk};
 use reqwest::{Method, Url, redirect::Policy};
@@ -165,8 +165,8 @@ impl Platform {
         sqlx::query(sqlx::AssertSqlSafe(format!("create database {name}"))).execute(&admin).await.unwrap();
         let mut database: Url = server.parse().unwrap();
         database.set_path(&name);
-        let db = eph_database::connect(database.as_str()).await.unwrap();
-        eph_database::migrate(&db).await.unwrap();
+        let db = veyra_database::connect(database.as_str()).await.unwrap();
+        veyra_database::migrate(&db).await.unwrap();
 
         let calls = Calls::default();
         let idp = stand_in(calls.clone()).await;
@@ -186,14 +186,14 @@ impl Platform {
         }
         let engine = Engine {
             orphan_grace: chrono::Duration::zero(),
-            http: eph_environment::http_client(),
-            outside: eph_environment::Outside::new(true),
+            http: veyra_environment::http_client(),
+            outside: veyra_environment::Outside::new(true),
             public_url: Some(url.clone()),
             doppler_url: idp.clone(),
             db: db.clone(),
             cipher: Cipher::new(&BASE64_STANDARD.encode([1u8; 32])).unwrap(),
             github: GitHub::new(github).unwrap(),
-            platform: eph_database::platform_id(&db).await.unwrap(),
+            platform: veyra_database::platform_id(&db).await.unwrap(),
         };
         let app = App::new(Inner {
             engine: engine.clone(),
@@ -222,12 +222,12 @@ impl Platform {
         let server = Server { stop: serve(listener), start: Box::new(serve), port };
         // Only these jobs run here; the others need a cluster.
         let worker = engine.clone();
-        let handler = move |job: eph_queue::Job| {
+        let handler = move |job: veyra_queue::Job| {
             let engine = worker.clone();
             // Infrastructure errors would be retried for minutes; a test wants to hear of them now.
             async move { if cluster || ["webhook", "notify", "announce"].contains(&&*job.kind) { engine.handle(job).await.inspect_err(|e| eprintln!("job failed: {e:#}")) } else { Ok(()) } }
         };
-        let worker = tokio::spawn(eph_queue::run(db.clone(), 4, |_, _| {}, handler, std::future::pending())).abort_handle();
+        let worker = tokio::spawn(veyra_queue::run(db.clone(), 4, |_, _| {}, handler, std::future::pending())).abort_handle();
         Self { url, idp, db, engine, github: calls, server, worker }
     }
 
@@ -615,7 +615,7 @@ async fn second_factor_sessions_and_records() {
     let (second, third) = (login(Value::Null).await.1.unwrap(), login(Value::Null).await.1.unwrap());
     let list = ann.get("/me/sessions").await;
     assert_eq!((list.as_array().unwrap().len(), &list[0]["current"], &list[1]["user_agent"], &list[1]["address"]), (3, &json!(true), &json!("Firefox/1"), &json!("127.0.0.1")));
-    assert!(!list.to_string().contains("ephu_"));
+    assert!(!list.to_string().contains("veyu_"));
     let own = second.get("/me/sessions").await;
     assert_eq!(ann.status(Method::DELETE, &format!("/me/sessions/{}", id(&own[0])), Value::Null).await, 204);
     assert_eq!((second.status(Method::GET, "/me", Value::Null).await, third.status(Method::GET, "/me", Value::Null).await), (401, 200));
@@ -645,7 +645,7 @@ async fn second_factor_sessions_and_records() {
     assert_eq!(login(codes[0].clone()).await.0, 403);
     // Nor does a password link go around it.
     let user: Uuid = sqlx::query_scalar("select id from users where email = 'ann@acme.test'").fetch_one(&p.db).await.unwrap();
-    let link = eph_auth::password::create_link(&mut p.db.acquire().await.unwrap(), user).await.unwrap();
+    let link = veyra_auth::password::create_link(&mut p.db.acquire().await.unwrap(), user).await.unwrap();
     let (status, session, _) = post("/auth/link", json!({"token": link, "password": pass})).await;
     assert_eq!((status, session.is_none()), (200, true));
     let ann = login(codes[1].clone()).await.1.unwrap();
@@ -684,8 +684,8 @@ async fn guesses_are_counted_per_account() {
     assert_eq!(enter("/auth/setup", json!({"code": "from-the-log", "email": "ann@acme.test", "name": "Ann", "password": pass})).await.0, 204);
     for email in ["ann@acme.test", "ghost@acme.test"] {
         let cipher = &p.engine.cipher;
-        let guesses = (0..25).map(|_| eph_auth::password::login(&p.db, cipher, email, "wrong wrong wrong", None));
-        let answers: Vec<_> = futures::future::join_all(guesses).await.into_iter().map(|r| match r { Ok(eph_auth::password::Outcome::Refused { why, user, .. }) => (why, user.is_some()), _ => panic!("let in") }).collect();
+        let guesses = (0..25).map(|_| veyra_auth::password::login(&p.db, cipher, email, "wrong wrong wrong", None));
+        let answers: Vec<_> = futures::future::join_all(guesses).await.into_iter().map(|r| match r { Ok(veyra_auth::password::Outcome::Refused { why, user, .. }) => (why, user.is_some()), _ => panic!("let in") }).collect();
         assert_eq!(answers.iter().filter(|a| a.0 == "password").count(), 10);
         let recorded = answers.iter().filter(|a| a.1).count();
         assert_eq!(recorded, if email.starts_with("ann") { 11 } else { 0 });
@@ -999,8 +999,8 @@ async fn queue_serializes_retries_and_recovers() {
     // Two kinds sharing a key, so both can be queued together. Kinds the platform's own worker ignores.
     let mut c = db.acquire().await.unwrap();
     for kind in ["x1", "x2", "x3"] {
-        eph_queue::enqueue(&mut c, kind, "k", json!({}), Uuid::new_v4(), Default::default()).await.unwrap();
-        eph_queue::enqueue(&mut c, kind, "k", json!({}), Uuid::new_v4(), Default::default()).await.unwrap();
+        veyra_queue::enqueue(&mut c, kind, "k", json!({}), Uuid::new_v4(), Default::default()).await.unwrap();
+        veyra_queue::enqueue(&mut c, kind, "k", json!({}), Uuid::new_v4(), Default::default()).await.unwrap();
     }
     // Left behind by a worker that died.
     sqlx::query("insert into jobs (kind, key, status, attempts, locked_by, locked_until, correlation_id)
@@ -1009,7 +1009,7 @@ async fn queue_serializes_retries_and_recovers() {
         .execute(db).await.unwrap();
     let handler = {
         let (now, peak, runs) = (now.clone(), peak.clone(), runs.clone());
-        move |job: eph_queue::Job| {
+        move |job: veyra_queue::Job| {
             let (now, peak, runs) = (now.clone(), peak.clone(), runs.clone());
             async move {
                 if job.key == "k" {
@@ -1024,7 +1024,7 @@ async fn queue_serializes_retries_and_recovers() {
         }
     };
     // This second worker competes with the platform's.
-    tokio::spawn(eph_queue::run(db.clone(), 8, |_, _| {}, handler, std::future::pending()));
+    tokio::spawn(veyra_queue::run(db.clone(), 8, |_, _| {}, handler, std::future::pending()));
     for _ in 0..100 {
         let left: i64 = sqlx::query_scalar("select count(*) from jobs where status in ('queued', 'running') and run_at <= now()").fetch_one(db).await.unwrap();
         if left == 0 { break; }
@@ -1065,7 +1065,7 @@ async fn on_a_cluster() {
     let p = Platform::start_with(true, true).await;
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
     let secret = |field: &str| {
-        let (ok, v) = kubectl(&format!("-n ephemeral-platform get secret ephemeral-platform-token -o jsonpath={{.data.{field}}}"));
+        let (ok, v) = kubectl(&format!("-n veyra-access get secret veyra-access-token -o jsonpath={{.data.{field}}}"));
         assert!(ok, "{v}");
         String::from_utf8(BASE64_STANDARD.decode(v.trim()).unwrap()).unwrap()
     };
@@ -1146,9 +1146,9 @@ async fn on_a_cluster() {
     // Someone deletes a namespace behind the platform's back, and an orphan appears.
     assert!(kubectl(&format!("delete namespace {ns2} --wait=true")).0);
     assert!(kubectl("create namespace orphan").0);
-    assert!(kubectl(&format!("label namespace orphan ephemeral.platform/installation={} ephemeral.platform/environment={}", p.engine.platform, Uuid::new_v4())).0);
+    assert!(kubectl(&format!("label namespace orphan veyra.dev/installation={} veyra.dev/environment={}", p.engine.platform, Uuid::new_v4())).0);
     assert!(kubectl("create namespace foreign").0);
-    assert!(kubectl(&format!("label namespace foreign ephemeral.platform/installation={0} ephemeral.platform/environment={0}", Uuid::new_v4())).0);
+    assert!(kubectl(&format!("label namespace foreign veyra.dev/installation={0} veyra.dev/environment={0}", Uuid::new_v4())).0);
     sqlx::query("update environments set updated_at = now() - interval '1 hour' where id = $1::uuid").bind(&two).execute(&p.db).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     owner.post(&format!("/clusters/{cluster}/check"), Value::Null).await;
@@ -1168,7 +1168,7 @@ async fn on_a_cluster() {
     assert!(d["image"].as_str().unwrap().contains(d["commit_sha"].as_str().unwrap()));
     let text = owner.http.get(format!("{}/api/v1/deployments/{}/logs", p.url, id(d))).header("cookie", &owner.auth.1).send().await.unwrap().text().await.unwrap();
     assert!(text.contains("FROM"), "{text}");
-    assert!(!kubectl("-n ephemeral-builds get jobs,secrets -o name").1.contains("build-"), "build leftovers");
+    assert!(!kubectl("-n veyra-builds get jobs,secrets -o name").1.contains("build-"), "build leftovers");
 
     let mut failed = Value::Null;
     for _ in 0..120 {
@@ -1261,7 +1261,7 @@ async fn an_older_agent_keeps_working() {
          values ($1::uuid, 'eks', 'agent', 'preview.test', 'registered', '', '', '', '', '') returning id")
         .bind(&org).fetch_one(&p.db).await.unwrap();
     sqlx::query("insert into agent_identities (credential_hash, cluster_id) values ($1, $2)")
-        .bind(eph_core::crypto::sha256_hex("old-agent")).bind(cluster).execute(&p.db).await.unwrap();
+        .bind(veyra_core::crypto::sha256_hex("old-agent")).bind(cluster).execute(&p.db).await.unwrap();
     let report = json!({"cluster_id": cluster, "kubernetes_version": "v1.33.0", "fingerprint": "f", "domain": "preview.test", "scheme": "https", "gateway": "g/g", "registries": [], "slots": []});
     let hello = |protocol: u32| Message::Text(json!({"type": "hello", "protocol": protocol, "agent_version": "0.1.0", "report": report}).to_string().into());
     let connect = async || {
@@ -1404,7 +1404,7 @@ async fn a_lost_worker_is_taken_over() {
     let s = p.seed().await;
     let cluster = behind_an_agent(&p, &s).await;
     let e = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "a", "ttl": "5h"})).await);
-    let job = async |kind: &str| -> eph_queue::Job {
+    let job = async |kind: &str| -> veyra_queue::Job {
         sqlx::query_as("select * from jobs where kind = $1 and key = $2 order by created_at desc limit 1").bind(kind).bind(&e).fetch_one(&p.db).await.unwrap()
     };
     let give = async |action: &str, generation: i64| -> Uuid {
@@ -1457,7 +1457,7 @@ async fn an_agent_is_renewed_on_a_full_cluster() {
     let s = p.seed().await;
     let cluster = behind_an_agent(&p, &s).await;
     let create = async |name: &str| s.owner.send(Method::POST, &format!("/applications/{}/environments", s.app), json!({"name": name, "ttl": "5h"})).await;
-    let job = async |kind: &str, key: &str| -> eph_queue::Job {
+    let job = async |kind: &str, key: &str| -> veyra_queue::Job {
         sqlx::query_as("select * from jobs where kind = $1 and key = $2 order by created_at desc limit 1").bind(kind).bind(key).fetch_one(&p.db).await.unwrap()
     };
     let sql = async |sql: &str| { sqlx::query(sqlx::AssertSqlSafe(sql.to_owned())).execute(&p.db).await.unwrap(); };
@@ -1481,7 +1481,7 @@ async fn an_agent_is_renewed_on_a_full_cluster() {
     assert_eq!(asked().await, 0, "one place is not enough");
 
     // Asked for by hand all the same: nothing is lost by it, neither now nor on a cluster in good order.
-    let by_hand = async || p.engine.clone().handle(eph_queue::Job { kind: "verify_cluster".into(), key: verify.clone(), payload: json!({"cluster": cluster}), ..job("deploy", &a).await }).await.unwrap();
+    let by_hand = async || p.engine.clone().handle(veyra_queue::Job { kind: "verify_cluster".into(), key: verify.clone(), payload: json!({"cluster": cluster}), ..job("deploy", &a).await }).await.unwrap();
     by_hand().await;
     assert_eq!(checked().await, ("connected".into(), Some("old".into())));
     sql("update clusters set status = 'deployed'").await;
@@ -1543,7 +1543,7 @@ async fn the_master_key_is_replaced() {
     s.owner.post(&format!("/blueprints/{b}/clone"), json!({"name": "one", "deploy": false})).await;
     let users: Vec<Uuid> = sqlx::query_scalar("insert into users (email) values ('a@x.test'), ('b@x.test') returning id").fetch_all(&p.db).await.unwrap();
     for user in &users {
-        eph_auth::second_factor::begin(&p.db, &p.engine.cipher, *user).await.unwrap();
+        veyra_auth::second_factor::begin(&p.db, &p.engine.cipher, *user).await.unwrap();
     }
     sqlx::query("update users set totp = totp_pending, totp_pending = null where id = $1").bind(users[0]).execute(&p.db).await.unwrap();
 
@@ -1584,7 +1584,7 @@ async fn environments_get_a_namespace_that_holds_them() {
         let b = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": name, "name": name, "application_id": s.app, "spec": web(memory)})).await);
         s.owner.post(&format!("/blueprints/{b}/publish"), json!({"draft_revision": 1})).await;
         let e = id(&s.owner.post(&format!("/blueprints/{b}/clone"), json!({"name": name})).await);
-        let job: eph_queue::Job = sqlx::query_as("select * from jobs where kind = 'deploy' and key = $1").bind(&e).fetch_one(&p.db).await.unwrap();
+        let job: veyra_queue::Job = sqlx::query_as("select * from jobs where kind = 'deploy' and key = $1").bind(&e).fetch_one(&p.db).await.unwrap();
         let _ = p.engine.clone().handle(job).await;
         let e = s.owner.get(&format!("/environments/{e}")).await;
         (e["namespace"].as_str().unwrap().into(), e["status"].as_str().unwrap().into(), e["status_message"].as_str().unwrap_or_default().into())
@@ -1671,7 +1671,7 @@ async fn notifications() {
     };
     let become_ = async |to: &str| {
         let mut db = p.db.acquire().await.unwrap();
-        assert!(eph_environment::transition(&mut db, env.parse().unwrap(), to, "image <not> found", Uuid::new_v4()).await.unwrap(), "{to}");
+        assert!(veyra_environment::transition(&mut db, env.parse().unwrap(), to, "image <not> found", Uuid::new_v4()).await.unwrap(), "{to}");
         wait().await;
         taken()
     };
@@ -1873,7 +1873,7 @@ async fn pipelines_use_blueprints() {
     assert_eq!(laptop.status(Method::GET, "/me", Value::Null).await, 401);
 }
 
-/// What `integrations/workflows/preview.yml` runs, against a cluster (PRD 2.3, 10.3).
+/// What `integrations/workflows/preview.yml` runs, against a cluster.
 async fn pull_request_from_label_to_cleanup(p: &Platform, owner: &Client, project: &str, _app: &str) {
     owner.post(&format!("/projects/{project}/ci-policies"), json!({"repository": "acme/web", "branches": ["feature/**"], "workflows": ["preview.yml"], "permissions": PIPELINE})).await;
     let deploy = async |run: &str, commit: &str, tag: &str| {
@@ -2037,7 +2037,7 @@ fn step<'a>(steps: &'a Value, service: &str) -> &'a Value {
 }
 
 /// Several services in one namespace: order, data, failure, restart of the agent, stop, start and
-/// a clean end (PRD 2.3, 15.11).
+/// a clean end.
 async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     let (namespace, uid): (String, String) = sqlx::query_as("select namespace, uid from namespace_slots where cluster_id = $1 order by namespace limit 1").bind(cluster).fetch_one(db).await.unwrap();
     let mut hand = Hand { db: db.clone(), cluster, environment: Uuid::new_v4(), slot: json!({"namespace": namespace, "uid": uid}), generation: 0 };
@@ -2101,7 +2101,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     let pods = || k("get pods -l app -o jsonpath={.items[?(@.status.phase==\"Running\")].metadata.uid}").1;
     let volume = || k("get pvc -o jsonpath={.items[*].metadata.uid}").1;
     let (before, disk) = (pods(), volume());
-    assert_eq!(k("get secret,configmap -l ephemeral.platform/environment -o name").1.trim(), "secret/app\nconfigmap/app", "one of each");
+    assert_eq!(k("get secret,configmap -l veyra.dev/environment -o name").1.trim(), "secret/app\nconfigmap/app", "one of each");
 
     // Again without a change: only the migration runs, the pods and the disk stay.
     hand.done("apply", plan(&note("migrate"), "a")).await;
@@ -2136,7 +2136,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     let asked = std::time::Instant::now();
     hand.done("cancel", json!({"force": true})).await;
     assert!(asked.elapsed() < Duration::from_secs(45), "it waited");
-    assert_eq!((k("get jobs -l ephemeral.platform/service=migrate -o jsonpath={.items[*].status.active}").1, sql("select count(*) from runs where what = 'forced'"), pods()), (String::new(), "0".into(), before_cancel));
+    assert_eq!((k("get jobs -l veyra.dev/service=migrate -o jsonpath={.items[*].status.active}").1, sql("select count(*) from runs where what = 'forced'"), pods()), (String::new(), "0".into(), before_cancel));
     assert!(visit().await.contains("nginx"));
 
     // Stopped, only the data is left. Starting runs its own job instead of the migration.
@@ -2150,7 +2150,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     // What the API server refuses, whatever the agent sends.
     let file = std::env::temp_dir().join(format!("veyra-set-{}.json", Uuid::new_v4()));
     let set = |image: &str, class: &str, size: &str, volumes: Value| {
-        let labels = json!({"ephemeral.platform/environment": "x", "ephemeral.platform/service": "x"});
+        let labels = json!({"veyra.dev/environment": "x", "veyra.dev/service": "x"});
         let object = json!({"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "x", "labels": labels}, "spec": {
             "replicas": 1, "serviceName": "x", "selector": {"matchLabels": {"app": "x"}},
             "template": {"metadata": {"labels": {"app": "x"}}, "spec": {"serviceAccountName": "preview", "automountServiceAccountToken": false, "volumes": volumes, "containers": [{"name": "x", "image": image}]}},
@@ -2172,7 +2172,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     let last = { let mut p = plan("true", "a"); p.as_object_mut().unwrap().remove("expires_at"); p };
     assert_eq!(hand.done("cleanup", last).await["notes"], json!([]));
     assert_eq!(k("get deploy,sts,job,pod,pvc,svc,httproute -o name").1, "");
-    assert_eq!(k("get secret,configmap -l ephemeral.platform/environment -o name").1, "");
+    assert_eq!(k("get secret,configmap -l veyra.dev/environment -o name").1, "");
     for _ in 0..60 {
         if !kubectl(&format!("get pv {disk}")).0 { return; }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -2180,7 +2180,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     panic!("the volume {disk} is still there");
 }
 
-/// Two environments from one blueprint, each with its own address, database and secrets (PRD 2.3, 30).
+/// Two environments from one blueprint, each with its own address, database and secrets.
 async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     let connect = |token: &str| json!({"name": "doppler-preview", "token": token});
     let connections = format!("/projects/{project}/secret-connections");
@@ -2284,7 +2284,7 @@ async fn until_job(k: &impl Fn(&str) -> (bool, String), name: &str) {
     panic!("no job {name}");
 }
 
-/// Runs the control plane here and the agent, from its chart, in the cluster (PRD 2.2, 15.7).
+/// Runs the control plane here and the agent, from its chart, in the cluster.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a disposable cluster, see scripts/e2e.sh"]
 async fn on_an_agent_cluster() {
@@ -2300,7 +2300,7 @@ async fn on_an_agent_cluster() {
             }
         }
     }
-    let _log = eph_core::telemetry::init("test");
+    let _log = veyra_core::telemetry::init("test");
     let p = Platform::start_with(true, false).await;
     relay(p.server.port);
     let ecr = std::env::var("E2E_ECR").expect("E2E_ECR");
@@ -2540,7 +2540,7 @@ async fn on_an_agent_cluster() {
     }
     let foreign = std::env::temp_dir().join(format!("veyra-bad-{}.json", Uuid::new_v4()));
     let bad = |spec: Value| { std::fs::write(&foreign, spec.to_string()).unwrap(); kubectl(&format!("{agent} -n veyra-preview-01 apply --server-side --force-conflicts --field-manager=x --dry-run=server -f {}", foreign.display())) };
-    let meta = json!({"name": "app", "labels": {"ephemeral.platform/environment": "x", "ephemeral.platform/service": "app"}});
+    let meta = json!({"name": "app", "labels": {"veyra.dev/environment": "x", "veyra.dev/service": "app"}});
     let route = |host: &str, gateway: &str| json!({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": meta, "spec": {"hostnames": [host], "parentRefs": [{"name": gateway, "namespace": "gateway-system"}], "rules": [{"backendRefs": [{"name": "app", "port": 80}]}]}});
     let pod = |image: &str, account: &str| json!({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta, "spec": {"selector": {"matchLabels": {"app": "app"}}, "template": {"metadata": {"labels": {"app": "app"}},
         "spec": {"serviceAccountName": account, "automountServiceAccountToken": false, "containers": [{"name": "app", "image": image}]}}}});
@@ -2581,7 +2581,7 @@ async fn on_an_agent_cluster() {
         (id(&e), e["namespace"].as_str().unwrap().to_owned())
     };
     let ((brief, brief_ns), (long, long_ns)) = tokio::join!(ending("brief", "5"), ending("long", "170"));
-    let last_jobs = |ns: &str, what: &str| kubectl(&format!("-n {ns} get jobs -l ephemeral.platform/service=bye -o jsonpath={{.items[*].{what}}}")).1;
+    let last_jobs = |ns: &str, what: &str| kubectl(&format!("-n {ns} get jobs -l veyra.dev/service=bye -o jsonpath={{.items[*].{what}}}")).1;
     p.server.stop.abort();
     sqlx::query("update agent_identities set connection_id = null").execute(&p.db).await.unwrap();
     // Events outlive the job, which goes a moment after it is done.
@@ -2596,7 +2596,7 @@ async fn on_an_agent_cluster() {
     assert!(!kubectl(&format!("-n {brief_ns} get deploy web")).0, "timed out: offline cleanup");
     let begun = last_jobs(&long_ns, "metadata.uid");
     assert!(!begun.is_empty() && last_jobs(&long_ns, "status.succeeded").is_empty(), "the long one is still at it: {begun}");
-    let running = kubectl("get deploy -A -l ephemeral.platform/environment -o name").1;
+    let running = kubectl("get deploy -A -l veyra.dev/environment -o name").1;
     assert_eq!(running.lines().count(), 2, "{running}");
     p.engine.tick().await.unwrap();
     let refused: String = sqlx::query_scalar("select status from clusters where id = $1::uuid").bind(&cluster).fetch_one(&p.db).await.unwrap();
@@ -2633,7 +2633,7 @@ async fn on_an_agent_cluster() {
     until("drain", 90, Box::new(move || { let (o, q) = (o.clone(), q.clone()); Box::pin(async move { o.post(&q, Value::Null).await["disconnected"] == true }) })).await;
     assert_eq!(owner.status(Method::GET, &health, Value::Null).await, 404);
     assert!(kubectl("get namespace veyra-preview-01 staging veyra").0);
-    let left = kubectl("get deploy,svc,httproute,secret -A -l ephemeral.platform/environment -o name").1;
+    let left = kubectl("get deploy,svc,httproute,secret -A -l veyra.dev/environment -o name").1;
     assert!(!left.contains("app"), "{left}");
 }
 
@@ -2644,7 +2644,7 @@ fn no_agent() {
     kubectl("-n veyra delete configmap veyra-agent-ledger veyra-pool veyra-pool-state --ignore-not-found");
     // Whatever an earlier run that failed has left.
     for n in 1..=3 {
-        kubectl(&format!("-n veyra-preview-0{n} delete httproute,deploy,sts,job,svc,pvc,secret,configmap -l ephemeral.platform/environment --ignore-not-found --wait=true"));
+        kubectl(&format!("-n veyra-preview-0{n} delete httproute,deploy,sts,job,svc,pvc,secret,configmap -l veyra.dev/environment --ignore-not-found --wait=true"));
     }
 }
 
@@ -2726,7 +2726,7 @@ async fn on_a_restored_backup() {
         }
     };
     let engine = p.engine.clone();
-    let work = || { let e = engine.clone(); tokio::spawn(eph_queue::run(p.db.clone(), 4, |_, _| {}, move |job| e.clone().handle(job), std::future::pending())).abort_handle() };
+    let work = || { let e = engine.clone(); tokio::spawn(veyra_queue::run(p.db.clone(), 4, |_, _| {}, move |job| e.clone().handle(job), std::future::pending())).abort_handle() };
     let port = p.server.port;
     p.worker.abort();
     p.server.stop.abort();

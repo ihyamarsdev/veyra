@@ -6,9 +6,9 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use eph_core::Error;
-use eph_database::audit;
-use eph_rbac::{self as rbac, Target};
+use veyra_core::Error;
+use veyra_database::audit;
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, PgConnection};

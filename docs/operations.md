@@ -1,37 +1,37 @@
-# Operasional
+# Operations
 
-Untuk yang menjaga Veyra tetap berjalan.
+For whoever keeps Veyra running.
 
-## Proses
+## Processes
 
-| Proses | Tugas | Kalau mati |
+| Process | Does | If it is down |
 |---|---|---|
-| `eph-api` | Dashboard, API, webhook, koneksi agent | Dashboard tidak bisa dibuka. Environment tetap berjalan |
-| `eph-worker` | Deploy, hapus, notifikasi | Pekerjaan menunggu di antrean, lalu dilanjutkan |
-| `eph-scheduler` | Batas waktu, jadwal, pemeriksaan ulang | Batas waktu tertunda. Agent tetap mengakhiri environment kalau Veyra tidak terjangkau |
+| `veyra-api` | Dashboard, API, webhooks, agent connections | The dashboard cannot be opened. Environments keep running |
+| `veyra-worker` | Deploys, deletes, notifies | Work waits in the queue, then goes on |
+| `veyra-scheduler` | Time limits, schedules, reconciling | Time limits are late. Agents still end environments when Veyra is out of reach |
 
-Semuanya boleh lebih dari satu. Worker lain mengambil alih pekerjaan worker yang mati, dan hanya satu scheduler yang bekerja pada satu waktu. State hanya ada di PostgreSQL.
+You can run more than one of each. Another worker takes over from one that died, and only one scheduler works at a time. All state is in PostgreSQL.
 
-## Memantau
+## Monitoring
 
-| Alamat | Isi |
+| Address | Says |
 |---|---|
-| `/healthz` | Proses hidup |
-| `/readyz` | Database juga bisa dihubungi |
-| port 9090, `/metrics` | Metrik Prometheus |
+| `/healthz` | The process is alive |
+| `/readyz` | The database can be reached too |
+| port 9090, `/metrics` | Prometheus metrics |
 
-| Metrik | Arti |
+| Metric | Meaning |
 |---|---|
-| `ephemeral_environments{status}` | Environment yang ada, per status |
-| `ephemeral_deployments_total{status}` | Deployment yang selesai, per hasil |
-| `ephemeral_queue_jobs{kind,status}` | Isi antrean, tanpa yang sudah selesai |
-| `ephemeral_clusters{status}` | Cluster, per status |
-| `ephemeral_environments_expired_total` | Environment yang habis waktunya |
-| `ephemeral_phase_duration_seconds` | Lama tiap tahap: `provision`, `build`, `deploy`, `cleanup` |
+| `veyra_environments{status}` | Environments that exist, by status |
+| `veyra_deployments_total{status}` | Finished deployments, by result |
+| `veyra_queue_jobs{kind,status}` | What is in the queue, without what is done |
+| `veyra_clusters{status}` | Clusters, by status |
+| `veyra_environments_expired_total` | Environments whose time ran out |
+| `veyra_phase_duration_seconds` | How long each phase took: `provision`, `build`, `deploy`, `cleanup` |
 
-### Memberi akses ke Prometheus
+### Giving Prometheus access
 
-Port metrics tidak memakai login, jadi chart menutupnya dengan NetworkPolicy. Sebutkan siapa yang boleh membacanya di values:
+The metrics port asks for no login, so the chart closes it with a NetworkPolicy. Name who may read it in the values:
 
 ```yaml
 metrics:
@@ -39,160 +39,159 @@ metrics:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
 ```
 
-Ini memerlukan plugin jaringan yang menegakkan NetworkPolicy.
+This needs a network plugin that enforces NetworkPolicy.
 
-### Alarm yang disarankan
+### Suggested alerts
 
-
-| Kondisi | Artinya |
+| Condition | Meaning |
 |---|---|
-| `ephemeral_clusters{status=~"disconnected\|unreachable"} > 0` selama 5 menit | Cluster putus |
-| `ephemeral_environments{status="waiting_capacity"} > 0` selama 30 menit | Tempat di cluster kurang |
-| `ephemeral_queue_jobs{status="queued"}` terus naik | Worker mati atau kewalahan |
-| `ephemeral_queue_jobs{status="failed"} > 0` | Ada pekerjaan yang menyerah. Lihat log worker |
+| `veyra_clusters{status=~"disconnected\|unreachable"} > 0` for 5 minutes | A cluster is cut off |
+| `veyra_environments{status="waiting_capacity"} > 0` for 30 minutes | The cluster has too few places |
+| `veyra_queue_jobs{status="queued"}` keeps rising | Workers are down or overloaded |
+| `veyra_queue_jobs{status="failed"} > 0` | Some work gave up. See the worker's log |
 
-Log berupa JSON di stdout. `correlation_id` sama untuk satu permintaan, dari API sampai worker, dan muncul sebagai header `X-Request-Id` pada jawaban API. **Activity** di dashboard mencatat siapa mengubah apa, termasuk login dan penolakan izin.
+Logs are JSON on stdout. `correlation_id` is the same for one request, from the API to the worker, and appears as the `X-Request-Id` header in the API's answers. **Activity** in the dashboard records who changed what, including signing in and refused permissions.
 
 ## Backup
 
-Dua hal, disimpan **terpisah**:
+Two things, kept **apart**:
 
-1. Database PostgreSQL, misalnya terjadwal dengan `pg_dump "$DATABASE_URL" > veyra.sql`
+1. The PostgreSQL database, for example with a scheduled `pg_dump "$DATABASE_URL" > veyra.sql`
 2. `MASTER_KEY`
 
-Tanpa `MASTER_KEY`, database bisa dipulihkan tetapi semua secret di dalamnya tidak bisa dibaca. Data di dalam environment tidak ikut dibackup.
+Without `MASTER_KEY` the database can be restored, but none of the secrets in it can be read. Data inside environments is not backed up.
 
-### Memulihkan
+### Restoring
 
-Urutannya penting: API harus lebih dulu mendengar kabar dari agent, sebelum scheduler mengakhiri environment yang menurut backup sudah habis waktunya.
+The order matters: the API must hear from the agents before the scheduler ends environments whose time was up according to the backup.
 
-1. Hentikan ketiga proses:
+1. Stop all three:
    ```sh
-   kubectl scale deploy/platform-api deploy/platform-worker deploy/platform-scheduler --replicas=0
+   kubectl scale deploy/veyra-api deploy/veyra-worker deploy/veyra-scheduler --replicas=0
    ```
-2. Pulihkan database ke database yang kosong, dan pasang `MASTER_KEY` yang berlaku saat backup dibuat.
+2. Restore into an empty database, and set the `MASTER_KEY` that was in use when the backup was made.
    ```sh
    psql "$DATABASE_URL" < veyra.sql
    ```
-3. Nyalakan **API saja**:
+3. Start **only the API**:
    ```sh
-   kubectl scale deploy/platform-api --replicas=2
+   kubectl scale deploy/veyra-api --replicas=2
    ```
-4. Buka **Clusters**, dan tunggu sampai semua cluster agent terhubung lagi.
-5. Baru nyalakan sisanya:
+4. Open **Clusters**, and wait until every agent cluster is connected again.
+5. Then start the others:
    ```sh
-   kubectl scale deploy/platform-worker --replicas=2
-   kubectl scale deploy/platform-scheduler --replicas=1
+   kubectl scale deploy/veyra-worker --replicas=2
+   kubectl scale deploy/veyra-scheduler --replicas=1
    ```
 
-### Setelah pemulihan
+### After restoring
 
-Agent mencatat sendiri apa yang ia jalankan. Veyra memakai catatan itu untuk mengejar yang hilang dari backup:
+Agents keep their own record of what they run. Veyra uses it to catch up with what the backup lacks:
 
-| Keadaan | Yang terjadi | Yang kamu lakukan |
+| Situation | What happens | What you do |
 |---|---|---|
-| Environment ada di backup dan masih ada di cluster | Lanjut seperti biasa, dengan batas waktu yang paling lama | Klik **Redeploy** kalau versinya di dashboard terlihat lama |
-| Environment **dibuat setelah backup** | Tetap berjalan, dan namespace-nya disisihkan. Tidak pernah dihapus otomatis | Buka **Namespaces for previews**. Selamatkan datanya kalau perlu, lalu klik **Clean** |
-| Environment **dihapus setelah backup** | Muncul lagi dengan status `health_check_failed` dan keterangan "no longer in the cluster" | Hapus lagi. Redeploy membuatnya dengan database kosong |
-| Cluster **didaftarkan setelah backup** | Agent-nya tidak dikenali | Daftarkan ulang, atau pulihkan backup yang lebih baru |
-| Agent **dipasangkan ulang setelah backup** | Agent ditolak | Buat **New token** di halaman cluster |
-| Orang, role, blueprint, dan secret yang diubah setelah backup | Kembali ke keadaan saat backup | Ulangi perubahannya |
+| The environment is in the backup and still in the cluster | Goes on as usual, with the later of the two time limits | Click **Redeploy** if its version in the dashboard looks old |
+| The environment was **made after the backup** | Keeps running, and its namespace is set aside. Never deleted by itself | Open **Namespaces for previews**. Rescue its data if needed, then click **Clean** |
+| The environment was **deleted after the backup** | Comes back as `health_check_failed`, with the note "no longer in the cluster" | Delete it again. Redeploying makes it with an empty database |
+| The cluster was **registered after the backup** | Its agent is not recognized | Register it again, or restore a newer backup |
+| The agent was **paired again after the backup** | The agent is refused | Make a **New token** on the cluster's page |
+| People, roles, blueprints and secrets changed after the backup | Are as they were at the backup | Make the changes again |
 
-Ini memerlukan agent versi 0.3.1 atau lebih baru. Dengan agent yang lebih lama, deployment pertama setelah pemulihan bisa ditolak dengan pesan "generation … is not newer".
+This needs agent 0.3.1 or newer. With an older one, the first deployment after a restore may be refused with "generation … is not newer".
 
-**Cluster langsung berbeda:** environment yang dibuat setelah backup **dihapus bersama datanya**, paling cepat sepuluh menit setelah dibuat.
+**Direct clusters differ:** environments made after the backup are **deleted with their data**, ten minutes after they were made at the earliest.
 
-## Mengganti `MASTER_KEY`
+## Replacing `MASTER_KEY`
 
-Lakukan kalau kuncinya mungkin bocor, atau secara berkala.
+Do this if the key may have leaked, or from time to time.
 
-1. **Backup** database dan kunci yang sekarang.
-2. Buat kunci baru dengan `openssl rand -base64 32`.
-3. Di Secret, isi `MASTER_KEY` dengan kunci **baru** dan `MASTER_KEY_PREVIOUS` dengan kunci **lama**.
-4. Nyalakan ulang ketiga proses, dan tunggu sampai tidak ada Pod lama:
+1. **Back up** the database and the current key.
+2. Make a new key with `openssl rand -base64 32`.
+3. In the Secret, set `MASTER_KEY` to the **new** key and `MASTER_KEY_PREVIOUS` to the **old** one.
+4. Restart all three, and wait until no old Pod is left:
    ```sh
-   kubectl rollout restart deploy/platform-api deploy/platform-worker deploy/platform-scheduler
-   kubectl rollout status deploy/platform-api
-   kubectl rollout status deploy/platform-worker
-   kubectl rollout status deploy/platform-scheduler
+   kubectl rollout restart deploy/veyra-api deploy/veyra-worker deploy/veyra-scheduler
+   kubectl rollout status deploy/veyra-api
+   kubectl rollout status deploy/veyra-worker
+   kubectl rollout status deploy/veyra-scheduler
    ```
-5. Tulis ulang semua secret dengan kunci baru:
+5. Write all secrets again with the new key:
    ```sh
-   kubectl exec deploy/platform-api -- eph-api rotate-key
+   kubectl exec deploy/veyra-api -- veyra-api rotate-key
    ```
-   Hasilnya menyebut jumlah secret per tabel. Boleh diulang kapan saja.
-6. Kalau perintah itu berakhir dengan `Everything uses the new key`, jalankan sekali lagi. Semua angka `renewed` harus 0.
-7. Hapus `MASTER_KEY_PREVIOUS` dari Secret, lalu nyalakan ulang ketiga proses.
+   It says how many secrets each table had. You can repeat it at any time.
+6. If it ends with `Everything uses the new key`, run it once more. Every `renewed` number must be 0.
+7. Remove `MASTER_KEY_PREVIOUS` from the Secret, and restart all three.
 
-Selama langkah 4, Pod lama belum bisa membaca secret yang ditulis Pod baru. Pekerjaan yang terkena dicoba lagi sendiri, tetapi pilih waktu yang sepi.
+During step 4, old Pods cannot yet read secrets that new ones write. Work that runs into this is tried again by itself, but choose a quiet moment.
 
-Kalau ada baris `unreadable`, nilai itu tidak cocok dengan kedua kunci dan dibiarkan apa adanya. **Jangan hapus kunci lama.** Periksa apakah kunci lamanya benar.
+If a line says `unreadable`, that value fits neither key and was left as it is. **Do not throw away the old key.** Check whether it was the right one.
 
-Penggantian ini tidak menarik kembali secret yang sudah terbaca orang lain. Kalau kunci **dan** database bocor, ganti juga secret-secret itu di sumbernya. Backup lama tetap memerlukan kunci lama.
+Replacing the key does not take back secrets that someone already read. If the key **and** the database leaked, replace those secrets at their source too. Old backups still need the old key.
 
-## Memperbarui
+## Upgrading
 
-1. Backup database.
-2. Perbarui Veyra dengan `helm upgrade`. Migrasi berjalan sendiri saat proses mulai.
-3. Baru perbarui [agent](clusters.md#memperbarui-agent).
+1. Back up the database.
+2. Upgrade Veyra with `helm upgrade`. Migrations run by themselves when the processes start.
+3. Then upgrade the [agents](clusters.md#upgrading-the-agent).
 
-Tidak ada migrasi mundur. Untuk kembali ke versi lama, pulihkan backup.
+There are no migrations backwards. To return to an older version, restore the backup.
 
-## Memeriksa library
+## Checking libraries
 
 ```sh
 node scripts/check-dependencies.mjs
 ```
 
-Mencocokkan semua library Rust dan frontend dengan daftar kerentanan di [osv.dev](https://osv.dev). Yang dikirim hanya nama dan versi library publik. Perintahnya gagal kalau ada yang rentan; `note` berarti library itu hanya tidak lagi dirawat.
+Looks up every Rust and frontend library in the vulnerability list of [osv.dev](https://osv.dev). It only sends the names and versions of public libraries. It fails if one is vulnerable; `note` means that a library is merely no longer maintained.
 
-`.github/workflows/dependencies.yml` menjalankannya setiap Senin dan setiap kali daftar library berubah, setelah repository ini ada di GitHub. Image dasar container tidak ikut diperiksa.
+`.github/workflows/dependencies.yml` runs it every Monday and whenever the libraries change. It does not check the containers' base images.
 
-## Yang dibersihkan sendiri
+## What cleans itself up
 
-| Data | Disimpan |
+| Data | Kept for |
 |---|---|
-| Sesi browser | 12 jam |
-| Token terminal | 30 hari |
-| Kunci idempotensi | 1 hari |
-| Antrean yang selesai | 7 hari |
-| Perintah ke agent, catatan webhook GitHub | 30 hari |
-| Activity, riwayat environment, versi blueprint | Tidak dihapus |
+| Browser sessions | 12 hours |
+| Terminal tokens | 30 days |
+| Idempotency keys | 1 day |
+| Finished work in the queue | 7 days |
+| Orders to agents, records of GitHub webhooks | 30 days |
+| Activity, history of environments, versions of blueprints | Never deleted |
 
-## Mengatasi masalah
+## Solving problems
 
-### Environment
+### Environments
 
-| Gejala | Kemungkinan | Yang dilakukan |
+| Symptom | Likely cause | What to do |
 |---|---|---|
-| Lama di `waiting_capacity` | Semua tempat terpakai, atau agent baru diperbarui | Lihat **Namespaces for previews**. Hapus yang tidak dipakai, atau tambah tempat |
-| `provision_failed`, menyebut image | Tag belum di-push, atau repository belum terdaftar | Periksa langkah push, dan **Clusters → Registries** |
-| `deploy_failed` di job migration | Perintahnya gagal | Baca log job-nya, perbaiki, lalu **Retry** |
-| `deploy_failed`, container tidak siap | Port atau path pemeriksaan salah, atau variabel kurang | Baca log service-nya |
-| "its services need more than any namespace of this cluster allows" | Jumlah limit semua service melebihi kuota | Turunkan `resources` di blueprint, atau naikkan [kuota](clusters.md#kuota-cpu-dan-memori) sebuah namespace |
-| Container ditolak karena root | Image tidak menyebut user berupa angka | Isi `run_as_user` |
-| Sudah `ready` tetapi alamat tidak terbuka | DNS, VPN, atau sertifikat | Coba dari jaringan yang benar, lalu jalankan **Verify** pada cluster |
-| Aplikasi tidak bisa memanggil layanan luar | Lalu lintas keluar diblokir | Tambah tujuannya di `network.egressCidrs` pada chart agent |
-| Variabel yang diubah tidak berlaku | Belum di-deploy ulang | **Redeploy**, bukan Retry |
+| Long in `waiting_capacity` | Every place is taken, or the agent was just upgraded | Look at **Namespaces for previews**. Delete what nobody uses, or add places |
+| `provision_failed`, naming an image | The tag was not pushed, or the repository is not listed | Check the push, and **Clusters → Registries** |
+| `deploy_failed` at a migration job | Its command failed | Read the job's log, fix it, then **Retry** |
+| `deploy_failed`, a container is not ready | A wrong port or health path, or a missing variable | Read the service's log |
+| "its services need more than any namespace of this cluster allows" | The limits of all services add up to more than the quota | Lower `resources` in the blueprint, or raise the [quota](clusters.md#cpu-and-memory-quota) of a namespace |
+| A container is refused for running as root | The image does not give its user as a number | Set `run_as_user` |
+| `ready`, but the address does not open | DNS, VPN or certificate | Try from the right network, then run **Verify** on the cluster |
+| The application cannot call an outside service | Outgoing traffic is blocked | Add the destination to `network.egressCidrs` in the agent's chart |
+| A changed variable has no effect | It was not deployed again | **Redeploy**, not Retry |
 
-### Cluster
+### Clusters
 
-| Gejala | Yang dilakukan |
+| Symptom | What to do |
 |---|---|
-| Agent tidak pernah tersambung | Lihat log agent. Biasanya `veyra.url` tidak terjangkau dari cluster, atau token sudah kedaluwarsa. Buat **New token** |
-| **Disconnected** | Periksa Pod agent di namespace `veyra` |
-| Verifikasi gagal | Setiap pemeriksaan menampilkan alasan dan sarannya. Perbaiki, lalu **Verify** |
-| Namespace **Set aside** | Pembersihannya gagal. Lihat alasannya, lalu **Clean again** |
-| Namespace berisi environment yang "Veyra does not know" | Biasanya setelah [memulihkan backup](#setelah-pemulihan). Selamatkan isinya kalau perlu, lalu **Clean** |
-| Namespace **Could not add** | Lihat alasannya, lalu **Try again** |
-| Cluster hilang selamanya | Environment-nya tertahan di `deleting`, dan cluster tidak bisa dilepas. Belum ada jalan keluar dari dashboard |
+| The agent never connects | Read its log. Usually the cluster cannot reach `veyra.url`, or the token has expired. Make a **New token** |
+| **Disconnected** | Check the agent's Pod in the namespace `veyra` |
+| Verification fails | Every check shows its reason and advice. Fix it, then **Verify** |
+| A namespace is **Set aside** | Cleaning it failed. Read why, then **Clean again** |
+| A namespace holds an environment that "Veyra does not know" | Usually after [restoring a backup](#after-restoring). Rescue its contents if needed, then **Clean** |
+| A namespace says **Could not add** | Read why, then **Try again** |
+| A cluster is gone for good | Its environments stay in `deleting`, and it cannot be disconnected. The dashboard has no way out yet |
 
-### Masuk dan lain-lain
+### Signing in and the rest
 
-| Gejala | Kemungkinan |
+| Symptom | Likely cause |
 |---|---|
-| "cross-origin request refused" | Veyra dibuka lewat alamat yang bukan `PUBLIC_URL` |
-| "too many attempts for this account" | 10 percobaan salah. Tunggu 15 menit |
-| Semua orang terkena batas permintaan bersamaan | `TRUST_PROXY` belum menyala, sehingga semua tampak dari satu alamat |
-| Kode 2FA selalu salah | Jam ponsel tidak tepat |
-| Notifikasi "not on the public internet" | Tujuannya alamat internal. Lihat `PRIVATE_WEBHOOKS` |
+| "cross-origin request refused" | Veyra was opened at another address than `PUBLIC_URL` |
+| "too many attempts for this account" | 10 wrong attempts. Wait 15 minutes |
+| Everyone hits the request limit together | `TRUST_PROXY` is off, so that everyone seems to come from one address |
+| 2FA codes are always wrong | The phone's clock is off |
+| A notification is "not on the public internet" | It goes to an internal address. See `PRIVATE_WEBHOOKS` |

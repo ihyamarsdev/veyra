@@ -1,4 +1,4 @@
-//! Clusters behind an agent (PRD 2.2, chapter 15): registration, pairing, the agent's own
+//! Clusters behind an agent: registration, pairing, the agent's own
 //! connection, verification and project assignment. Nothing here creates or deletes infrastructure.
 use crate::{App, error::Result, extract::Caller};
 use axum::{
@@ -12,16 +12,16 @@ use axum::{
     routing::get,
 };
 use chrono::{DateTime, Utc};
-use eph_agent_protocol::{FromAgent, Held, Operation, Outcome, Provision, Report, OLDEST_VERSION, ToAgent, VERSION};
-use eph_core::{
+use veyra_agent_protocol::{FromAgent, Held, Operation, Outcome, Provision, Report, OLDEST_VERSION, ToAgent, VERSION};
+use veyra_core::{
     Error,
     crypto::{random_token, sha256_hex},
     naming::{is_hostname, is_slug},
     policy::Quota,
 };
-use eph_database::{Cluster, RegistryConnection, audit, fetch};
-use eph_environment::{is_online, renewing};
-use eph_rbac::{self as rbac, Target};
+use veyra_database::{Cluster, RegistryConnection, audit, fetch};
+use veyra_environment::{is_online, renewing};
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, types::Json as Db};
@@ -102,7 +102,7 @@ fn check_repositories(all: &[String]) -> Result<()> {
 async fn create_registry(State(app): State<App>, caller: Caller, Json(b): Json<NewRegistry>) -> Result<(StatusCode, Json<RegistryConnection>)> {
     admin(&app, &caller, b.organization_id, rbac::REGISTRY_VERIFY)?;
     check_region(&b.region)?;
-    let account = eph_registry::role_account(&b.role_arn).ok_or_else(|| Error::invalid("invalid IAM role ARN"))?;
+    let account = veyra_registry::role_account(&b.role_arn).ok_or_else(|| Error::invalid("invalid IAM role ARN"))?;
     check_repositories(&b.repositories)?;
     let mut tx = app.db().begin().await?;
     let r: RegistryConnection = sqlx::query_as(
@@ -134,7 +134,7 @@ async fn verify_registry(State(app): State<App>, caller: Caller, Json(b): Json<V
     admin(&app, &caller, r.organization_id, rbac::REGISTRY_VERIFY)?;
     let mut tx = app.db().begin().await?;
     sqlx::query("update registry_connections set status = 'pending' where id = $1").bind(r.id).execute(&mut *tx).await?;
-    eph_queue::enqueue(&mut tx, "verify_registry", &format!("registry:{}", r.id), json!({"registry": r.id}), caller.request_id, eph_core::telemetry::inject()).await?;
+    veyra_queue::enqueue(&mut tx, "verify_registry", &format!("registry:{}", r.id), json!({"registry": r.id}), caller.request_id, veyra_core::telemetry::inject()).await?;
     audit(&mut tx, r.organization_id, &caller.name, "registry.verify", ("registry", r.id), json!({"name": r.role_arn})).await?;
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)
@@ -183,7 +183,7 @@ struct Register {
     name: String,
     region: String,
     registry_id: Uuid,
-    /// Reserved for this cluster. Must be delegated separately from anything else, Qovery included.
+    /// Reserved for this cluster. Must be delegated separately from anything else.
     preview_domain: String,
 }
 
@@ -373,7 +373,7 @@ async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid
     sqlx::query("update agent_identities set connection_id = $2 where cluster_id = $1").bind(cluster).bind(connection).execute(&mut *tx).await?;
     sqlx::query("update clusters set agent_version = $2 where id = $1").bind(cluster).bind(agent_version).execute(&mut *tx).await?;
     // Whatever drifted while the agent was away is looked at now.
-    eph_queue::enqueue(&mut tx, "reconcile", &format!("cluster:{cluster}"), json!({"cluster": cluster}), Uuid::new_v4(), Default::default()).await?;
+    veyra_queue::enqueue(&mut tx, "reconcile", &format!("cluster:{cluster}"), json!({"cluster": cluster}), Uuid::new_v4(), Default::default()).await?;
     tx.commit().await?;
     heard(app, cluster, &report).await?;
     send(&mut socket, &ToAgent::Alive { time: Utc::now() }).await?;
@@ -410,7 +410,7 @@ async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid
                 }
             }
             _ = tick.tick() => {
-                if last.elapsed().as_secs() as i64 > eph_agent_protocol::OFFLINE_SECS {
+                if last.elapsed().as_secs() as i64 > veyra_agent_protocol::OFFLINE_SECS {
                     return Ok("heartbeats stopped");
                 }
                 if !deliver(app, &mut socket, cluster, connection, protocol).await? {
@@ -672,7 +672,7 @@ async fn verify(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
         return Err(Error::conflict("the cluster's agent is not connected").into());
     }
     let mut tx = app.db().begin().await?;
-    eph_queue::enqueue(&mut tx, "verify_cluster", &format!("verify:{id}"), json!({"cluster": id}), caller.request_id, eph_core::telemetry::inject()).await?;
+    veyra_queue::enqueue(&mut tx, "verify_cluster", &format!("verify:{id}"), json!({"cluster": id}), caller.request_id, veyra_core::telemetry::inject()).await?;
     audit(&mut tx, c.organization_id, &caller.name, "cluster.verify", ("cluster", id), json!({"name": c.name})).await?;
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)
@@ -781,7 +781,7 @@ async fn clean_slot(State(app): State<App>, caller: Caller, Path((id, namespace)
         return Err(Error::conflict("the namespace is being removed").into());
     }
     let payload = json!({"cluster": id, "namespace": namespace});
-    eph_queue::enqueue(&mut tx, "clean_slot", &format!("slot:{id}:{namespace}"), payload, caller.request_id, eph_core::telemetry::inject()).await?;
+    veyra_queue::enqueue(&mut tx, "clean_slot", &format!("slot:{id}:{namespace}"), payload, caller.request_id, veyra_core::telemetry::inject()).await?;
     audit(&mut tx, c.organization_id, &caller.name, "cluster.clean_slot", ("cluster", id), json!({"name": c.name, "namespace": namespace})).await?;
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)
@@ -795,7 +795,7 @@ struct NewNamespace {
 }
 
 async fn enqueue_pool(tx: &mut sqlx::PgConnection, cluster: Uuid, caller: &Caller) -> Result<()> {
-    Ok(eph_queue::enqueue(tx, "pool", &format!("pool:{cluster}"), json!({"cluster": cluster}), caller.request_id, eph_core::telemetry::inject()).await?)
+    Ok(veyra_queue::enqueue(tx, "pool", &format!("pool:{cluster}"), json!({"cluster": cluster}), caller.request_id, veyra_core::telemetry::inject()).await?)
 }
 
 /// Has the cluster make another namespace for previews. Asking again for one that failed tries again.

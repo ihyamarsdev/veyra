@@ -1,7 +1,7 @@
 //! What the cluster's administrators allow, set through GitOps. The control plane cannot change it.
 use anyhow::{Context, Result, ensure};
-use eph_agent_protocol::Provision;
-use eph_core::{
+use veyra_agent_protocol::Provision;
+use veyra_core::{
     config::{optional, or, required, url},
     crypto::sha256_hex,
     policy::{Cpu, Memory},

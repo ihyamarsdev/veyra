@@ -1,20 +1,22 @@
 [package]
-name = "eph-api"
+name = "veyra-api"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-eph-core.workspace = true
-eph-agent-protocol.workspace = true
-eph-registry.workspace = true
-eph-database.workspace = true
-eph-rbac.workspace = true
-eph-auth.workspace = true
-eph-queue.workspace = true
-eph-github.workspace = true
-eph-kubernetes.workspace = true
-eph-environment.workspace = true
+veyra-core.workspace = true
+veyra-agent-protocol.workspace = true
+veyra-registry.workspace = true
+veyra-database.workspace = true
+veyra-rbac.workspace = true
+veyra-auth.workspace = true
+veyra-queue.workspace = true
+veyra-github.workspace = true
+veyra-kubernetes.workspace = true
+veyra-environment.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true

@@ -6,16 +6,16 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use eph_auth::{CiIdentity, Kind};
-use eph_core::{
+use veyra_auth::{CiIdentity, Kind};
+use veyra_core::{
     Error,
     crypto::{random_token, sha256_hex},
     naming::is_repository,
     policy::{Policy, Ttl, glob_match, validate_glob},
 };
-use eph_database::{Application, Environment, audit};
-use eph_environment::{DeployRequest, ImageChoice, Overrides, Source, Trigger, VariableChoice};
-use eph_rbac::{self as rbac, Target};
+use veyra_database::{Application, Environment, audit};
+use veyra_environment::{DeployRequest, ImageChoice, Overrides, Source, Trigger, VariableChoice};
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
@@ -558,7 +558,7 @@ async fn create_credential(State(app): State<App>, caller: Caller, Path(id): Pat
     }
     rbac::validate(&b.permissions, rbac::CI_ALLOWED)?;
     caller.require_all(&b.permissions, &target)?;
-    let token = random_token("eph_");
+    let token = random_token("vey_");
     let mut tx = app.db().begin().await?;
     let credential: Credential = sqlx::query_as(
         "insert into api_credentials (organization_id, project_id, application_id, name, token_hash, permissions, expires_at)

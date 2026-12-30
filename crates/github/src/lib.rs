@@ -1,7 +1,7 @@
 //! GitHub App client and webhook parsing. Nothing GitHub-shaped leaves this crate.
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use eph_core::{
+use veyra_core::{
     config::GitHubConfig,
     git::{Change, GitEvent},
 };
@@ -31,7 +31,7 @@ pub struct Account {
 impl GitHub {
     pub fn new(config: GitHubConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent("ephemeral-platform")
+            .user_agent("veyra")
             .timeout(std::time::Duration::from_secs(20))
             .build()?;
         Ok(Self { http, config })

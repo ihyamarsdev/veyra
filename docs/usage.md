@@ -1,129 +1,129 @@
-# Panduan pengguna
+# User guide
 
-Untuk developer, QA, dan siapa pun yang memakai environment. Nama tombol ditulis seperti yang tampil di layar.
+For developers, QA and everyone else who uses environments. Buttons are named as they appear on the screen.
 
-## Membuat environment
+## Creating an environment
 
-Klik **New environment** di Overview atau Environments.
+Click **New environment** on the Overview or under Environments.
 
-| Isian | Keterangan |
+| Field | What it does |
 |---|---|
-| **Contents** | Blueprint yang dipakai, atau **The application alone** untuk aplikasi saja |
-| **Name** | Menjadi bagian alamatnya, misalnya `qa-checkout` |
-| **Version** | Versi blueprint. Muncul kalau ada lebih dari satu |
-| **Image tag of …** | Tag lain untuk satu service. Kosong berarti sesuai blueprint |
-| **Branch**, **Commit** | Kosong berarti commit terbaru di branch utama |
-| **Address** | Nama lain di depan domain preview |
-| **Keep it for** | Masa hidup, misalnya `4h`, `24h`, `7d` |
-| **Variables that differ** | Variabel yang berbeda dari blueprint, hanya untuk environment ini |
-| **Deploy now** | Kalau dimatikan, environment dibuat tanpa memakai tempat di cluster sampai kamu men-deploy |
+| **Contents** | The blueprint to use, or **The application alone** |
+| **Name** | Becomes part of the address, for example `qa-checkout` |
+| **Version** | The version of the blueprint. Shown if there is more than one |
+| **Image tag of …** | Another tag for one service. Empty means what the blueprint says |
+| **Branch**, **Commit** | Empty means the newest commit on the main branch |
+| **Address** | Another name in front of the preview domain |
+| **Keep it for** | How long it lives, for example `4h`, `24h` or `7d` |
+| **Variables that differ** | Variables with another value than in the blueprint, for this environment only |
+| **Deploy now** | When off, the environment takes no place in the cluster until you deploy it |
 
-Pull request dan branch biasanya tidak perlu dibuat dengan tangan, karena [workflow GitHub](ci.md) yang melakukannya.
+You seldom create one for a pull request or branch by hand, because the [GitHub workflow](ci.md) does that.
 
-## Satu sumber, satu environment
+## One source, one environment
 
-| Sumber | Dikenali dari | Dibuat oleh |
+| Source | Known by | Made by |
 |---|---|---|
-| Pull request | Nomornya | Workflow atau webhook |
-| Branch | Namanya | Workflow atau webhook |
-| Manual | Nama yang kamu beri | Dashboard, CLI, atau API |
-| Scheduled | Branch-nya | Jadwal |
+| Pull request | Its number | Workflow or webhook |
+| Branch | Its name | Workflow or webhook |
+| Manual | The name you gave it | Dashboard, CLI or API |
+| Scheduled | Its branch | Schedule |
 
-Commit baru memperbarui environment yang sama; alamatnya tetap. Pull request mengambil alih environment milik branch-nya, dan menutup pull request membersihkannya. Kejadian yang datang terlambat tidak pernah mengembalikan commit lama.
+A new commit updates the same environment, and the address stays. A pull request takes over the environment of its branch, and closing it cleans up. Events that arrive late never bring back an older commit.
 
-## Halaman environment
+## The page of an environment
 
 ![Environment](images/environment.png)
 
-| Tombol | Yang terjadi |
+| Button | What happens |
 |---|---|
-| **Open preview** | Membuka aplikasinya |
-| **Redeploy** | Men-deploy lagi, termasuk menjalankan migration lagi. Dipakai setelah mengubah variabel |
-| **Retry** | Setelah gagal atau dibatalkan: melanjutkan, dan melewati job yang sudah sukses |
-| **End deployment** | Membatalkan deployment yang sedang berjalan. Versi sebelumnya tetap berjalan. Migration yang sudah mulai dibiarkan selesai, kecuali kamu memilih menghentikannya |
-| **Restart** | Menyalakan ulang container tanpa deployment baru |
-| **Stop** / **Start** | Mematikan container dan mempertahankan data serta alamat. Waktunya tetap berjalan |
-| **Extend** | Mengatur sisa waktu, dihitung dari sekarang |
-| Ikon tempat sampah | Menghapus environment beserta datanya |
+| **Open preview** | Opens the application |
+| **Redeploy** | Deploys again, migrations included. Use it after changing a variable |
+| **Retry** | After a failure or cancellation: goes on, and skips jobs that already succeeded |
+| **End deployment** | Cancels the running deployment. The previous version keeps running. A migration that has started may finish, unless you choose to stop it |
+| **Restart** | Restarts the containers without a new deployment |
+| **Stop** / **Start** | Turns the containers off, and keeps data and address. Time keeps running |
+| **Extend** | Sets the time left, counted from now |
+| Trash icon | Deletes the environment and its data |
 
-Tombol yang tidak muncul berarti tidak berlaku untuk status saat ini, atau role kamu tidak mengizinkannya.
+A button that is missing does not apply to the current status, or your role does not allow it.
 
-| Tab | Isi |
+| Tab | Contents |
 |---|---|
-| **Services** | Status tiap service, lognya, dan diagram koneksi. **Run** di sebelah job menjalankan job itu saja |
-| **Deployments** | Riwayat deployment dan langkah-langkahnya |
-| **History** | Semua yang pernah terjadi |
-| **Variables** | Variabel khusus environment ini. Klik **Redeploy** supaya berlaku |
-| **Resources** | CPU dan memori yang dipesan dibanding kuotanya |
+| **Services** | The status and log of each service, and the diagram. **Run** next to a job runs only that job |
+| **Deployments** | Past deployments and their steps |
+| **History** | Everything that ever happened |
+| **Variables** | Variables of this environment alone. Click **Redeploy** to apply them |
+| **Resources** | CPU and memory requested, against the quota |
 
-Environment tanpa blueprint memiliki tab **Logs** sendiri sebagai pengganti Services.
+An environment without a blueprint has a **Logs** tab in place of Services.
 
-### Log
+### Logs
 
-Klik ikon log di sebelah service, di daftar maupun di diagram. Yang tampil adalah 1.000 baris terakhir dari setiap Pod.
+Click the log icon of a service, in the list or in the diagram. It shows the last 1,000 lines of every Pod.
 
 ### Diagram
 
-![Diagram koneksi](images/environment-diagram.png)
+![Diagram of the connections](images/environment-diagram.png)
 
-**Show connections** menampilkan service dan hubungannya. Garis yang mengalir berarti kedua ujungnya sehat. Service yang mati tampak merah, dan garis yang bergantung padanya terputus. Diagram menunjukkan kondisi service, bukan lalu lintas data yang sebenarnya.
+**Show connections** draws the services and what they need from each other. A flowing line means both ends are healthy. A service that is down turns red, and the lines that depend on it break. The diagram shows the health of services, not actual traffic.
 
-## Beberapa environment sekaligus
+## Several environments at once
 
-Di halaman **Environments**, centang yang kamu mau, lalu **Extend** atau **Delete**. **Select all** memilih semua yang sedang tampil, jadi saring dulu dengan pencarian, misalnya nama branch. Yang tersembunyi oleh saringan tidak pernah ikut.
+Under **Environments**, tick the ones you want, then **Extend** or **Delete**. **Select all** takes everything currently shown, so filter first, for example by branch. What the filter hides is never included.
 
-Extend menghitung dari sekarang untuk semuanya, termasuk yang sisa waktunya lebih panjang. Kalau ada yang ditolak, yang lain tetap dikerjakan dan alasannya tampil di sebelah namanya. Tombolnya hanya muncul kalau kamu berhak atas semua yang dicentang.
+Extend counts from now for all of them, also for those with more time left. If one is refused, the others still go ahead, and the reason appears next to its name. The buttons only appear if you may act on everything you ticked.
 
-## Status
+## Statuses
 
-| Status | Arti |
+| Status | Meaning |
 |---|---|
-| `created` | Dibuat, belum pernah di-deploy |
-| `pending` | Menunggu giliran |
-| `waiting_capacity` | Semua tempat di cluster terpakai. Lanjut sendiri begitu ada yang kosong |
-| `provisioning`, `building`, `deploying`, `updating` | Sedang dikerjakan |
-| `ready` | Bisa dibuka |
-| `provision_failed`, `build_failed`, `deploy_failed` | Gagal pada tahap itu. Alasannya tampil di halaman |
-| `health_check_failed` | Pernah siap, sekarang tidak sehat. Kembali `ready` sendiri bila pulih |
-| `cancelled` | Deployment terakhir dibatalkan. Versi sebelumnya masih berjalan |
-| `stopping`, `stopped` | Dimatikan. Data masih ada |
-| `expired`, `deleting`, `deleted` | Waktunya habis atau dihapus |
+| `created` | Made, never deployed |
+| `pending` | Waiting for its turn |
+| `waiting_capacity` | Every place in the cluster is taken. Goes on by itself once one is free |
+| `provisioning`, `building`, `deploying`, `updating` | Work in progress |
+| `ready` | Can be opened |
+| `provision_failed`, `build_failed`, `deploy_failed` | Failed at that point. The page shows why |
+| `health_check_failed` | Was ready, and is now unhealthy. Returns to `ready` by itself when it recovers |
+| `cancelled` | The last deployment was cancelled. The previous version still runs |
+| `stopping`, `stopped` | Turned off. The data is still there |
+| `expired`, `deleting`, `deleted` | Its time is up, or it was deleted |
 
-## Batas waktu
+## Time limits
 
-Setiap environment berakhir sendiri, secara bawaan setelah 24 jam. Setiap deployment baru dan setiap **Extend** menghitung ulang dari sekarang, paling lama sampai batas dari aturan (bawaan 7 hari).
+Every environment ends by itself, after 24 hours unless told otherwise. Each deployment and each **Extend** starts counting again from now, up to the longest time the rules allow (7 days unless changed).
 
-Satu jam sebelum habis, halamannya menampilkan peringatan, dan pembuatnya melihatnya di semua halaman. Environment yang masa hidupnya dua jam atau kurang tidak diperingatkan.
+An hour before the end its page shows a warning, and whoever made it sees that on every page. Environments that live two hours or less get no warning.
 
-**Setelah waktunya habis, environment dihapus bersama datanya. Tidak ada backup.**
+**When its time is up, an environment is deleted together with its data. There is no backup.**
 
-## Variabel
+## Variables
 
-Variabel bisa disimpan di empat tingkat. Yang lebih sempit menang: environment, lalu application, project, dan organization.
+Variables can be kept at four levels. The narrower one wins: environment, then application, project and organization.
 
-- Aplikasi tanpa blueprint menerima semua variabel dari keempat tingkat.
-- Service dalam blueprint hanya menerima yang disebut di blueprint-nya, supaya secret tidak masuk ke container yang tidak memerlukannya. Lihat [Blueprint](blueprints.md#variabel).
-- Variabel bertanda **Secret** disimpan terenkripsi dan tidak pernah ditampilkan lagi.
-- Perubahan berlaku pada deployment berikutnya. Klik **Redeploy**, bukan Retry.
+- An application without a blueprint gets all variables of all four levels.
+- A service in a blueprint only gets what the blueprint names, so that secrets do not reach containers that have no use for them. See [Blueprints](blueprints.md#variables).
+- Variables marked **Secret** are stored encrypted and never shown again.
+- Changes apply from the next deployment. Click **Redeploy**, not Retry.
 
-## Notifikasi
+## Notifications
 
-**Settings → Notifications** mengirim kabar ke Slack atau ke program sendiri. Yang bisa mengatur adalah Owner, Admin, atau role lain dengan izin `organization.update`.
+**Settings → Notifications** sends news to Slack or to a program of your own. Owners, Admins and other roles with `organization.update` can set it up.
 
-![Notifikasi](images/notifications.png)
+![Notifications](images/notifications.png)
 
-| Pilihan | Dikirim saat |
+| Choice | Sent when |
 |---|---|
-| **Ready** | Environment siap dibuka, atau pulih |
-| **Failed** | Deployment gagal, atau environment berhenti sehat |
-| **Ending** | Sisa waktunya kurang dari satu jam |
-| **Cluster** | Cluster tidak menjawab selama tiga menit, dan saat kembali |
+| **Ready** | An environment can be opened, or has recovered |
+| **Failed** | A deployment failed, or an environment became unhealthy |
+| **Ending** | Less than an hour is left |
+| **Cluster** | A cluster has not answered for three minutes, and when it is back |
 
-Untuk Slack: buat app di Slack, nyalakan **Incoming Webhooks**, tambahkan ke channel, lalu tempel alamatnya. **Send test** langsung memberi tahu apakah pesannya sampai. Kalau penerima sedang terganggu, Veyra mencoba lagi beberapa kali; kalau ditolak, alasannya tampil di daftar. Notifikasi berlaku untuk seluruh organisasi, belum bisa per project.
+For Slack: create an app in Slack, turn on **Incoming Webhooks**, add one to a channel, and paste its address. **Send test** tells you at once whether the message arrives. If the receiver is having trouble, Veyra tries a few more times; if it refuses, the list shows why. Notifications cover a whole organization, not yet a single project.
 
-### Menerima webhook
+### Receiving a webhook
 
-Veyra mengirim POST berisi JSON:
+Veyra sends a POST with JSON:
 
 ```json
 {
@@ -138,14 +138,14 @@ Veyra mengirim POST berisi JSON:
 }
 ```
 
-`event` berisi `environment.ready`, `environment.failed`, `environment.expiring`, `cluster.disconnected`, `cluster.connected`, atau `test`. Dua kejadian cluster membawa `cluster` sebagai pengganti `environment`.
+`event` is `environment.ready`, `environment.failed`, `environment.expiring`, `cluster.disconnected`, `cluster.connected` or `test`. The two about clusters carry `cluster` in place of `environment`.
 
-| Header | Isi |
+| Header | Contents |
 |---|---|
-| `X-Veyra-Signature-256` | `sha256=` diikuti HMAC-SHA256 dari isi mentah, dengan signing secret sebagai kunci. Sama seperti GitHub |
-| `X-Veyra-Delivery` | Tetap sama bila pesan yang sama dikirim ulang. Pakai untuk menyaring duplikat |
+| `X-Veyra-Signature-256` | `sha256=` and the HMAC-SHA256 of the raw body, keyed with the signing secret. The same as GitHub's |
+| `X-Veyra-Delivery` | Stays the same when a message is sent again. Use it to drop duplicates |
 
-Periksa tanda tangannya sebelum membaca isinya:
+Check the signature before reading the body:
 
 ```js
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -157,9 +157,9 @@ export function fromVeyra(rawBody, header, secret) {
 }
 ```
 
-## Aturan (policy)
+## Rules
 
-Aturan dipasang di organization (**Settings → Rules**), project, atau application. Tingkat di bawah hanya bisa lebih ketat. Bentuk lengkapnya di API, dengan nilai bawaannya kecuali pada `branch` dan `scheduled`:
+Rules are set on an organization (**Settings → Rules**), a project or an application. A lower level can only be stricter. This is their full form in the API, with the defaults except under `branch` and `scheduled`:
 
 ```json
 {
@@ -181,20 +181,20 @@ Aturan dipasang di organization (**Settings → Rules**), project, atau applicat
 }
 ```
 
-- **Branch:** tidak ada branch yang ikut sampai kamu mencantumkannya di `include`.
-- **Pull request lewat webhook** mati secara bawaan, karena workflow GitHub sudah men-deploy-nya. Nyalakan hanya kalau menginginkan keduanya.
-- **Schedule** mati secara bawaan. Cron memakai UTC.
+- **Branch:** no branch takes part until `include` names it.
+- **Pull requests through the webhook** are off unless turned on, because the GitHub workflow already deploys them. Turn this on only if you want both.
+- **Schedule** is off unless turned on. Cron times are in UTC.
 
-## Mencari dan berpindah
+## Searching and moving around
 
-**Ctrl K** (atau ⌘ K) membuka pencarian untuk environment, blueprint, project, aplikasi, dan halaman. Nama di bagian atas layar juga bisa diklik untuk berpindah. Tema terang dan gelap ada di menu avatar.
+**Ctrl K** (or ⌘ K) searches environments, blueprints, projects, applications and pages. The names at the top of the screen switch between them too. The light and dark themes are in the avatar menu.
 
-## Akunmu
+## Your account
 
-Menu avatar → **Security**:
+Avatar menu → **Security**:
 
 ![Security](images/security.png)
 
-- **Password:** mengubahnya mengeluarkan semua browser dan terminal lain.
-- **Two-step sign-in:** setelah password, Veyra meminta kode dari aplikasi seperti Google Authenticator atau 1Password. Simpan delapan kode cadangan yang muncul sekali. Kalau ponsel dan kode cadangan hilang, admin bisa mematikannya lewat **Access**.
-- **Browsers** dan **Terminals:** tempat kamu sedang masuk. Keluarkan yang tidak kamu kenal, lalu ganti password.
+- **Password:** changing it signs out every other browser and terminal.
+- **Two-step sign-in:** after the password, Veyra asks for a code from an app such as Google Authenticator or 1Password. Keep the eight recovery codes, which are shown once. If both phone and codes are lost, an admin can turn it off under **Access**.
+- **Browsers** and **Terminals:** where you are signed in. Sign out any you do not know, then change your password.

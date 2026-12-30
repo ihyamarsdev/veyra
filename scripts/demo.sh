@@ -12,10 +12,10 @@ halt() { [ ! -f "$state/pids" ] || while read -r p; do kill "$p" 2>/dev/null || 
 up() { local log=$1; shift; setsid nohup "$@" >"$state/$log.log" 2>&1 </dev/null & echo $! >>"$state/pids"; }
 serve() {
   set -a; . "$state/env"; set +a
-  METRICS_ADDR=127.0.0.1:18091 up api target/debug/eph-api
+  METRICS_ADDR=127.0.0.1:18091 up api target/debug/veyra-api
   local n=60; until curl -sf -o /dev/null http://127.0.0.1:18090/; do n=$((n - 1)); [ $n -gt 0 ] || { tail -5 "$state/api.log" >&2; exit 1; }; sleep .5; done
-  METRICS_ADDR=127.0.0.1:18092 up worker target/debug/eph-worker
-  METRICS_ADDR=127.0.0.1:18093 up scheduler target/debug/eph-scheduler
+  METRICS_ADDR=127.0.0.1:18092 up worker target/debug/veyra-worker
+  METRICS_ADDR=127.0.0.1:18093 up scheduler target/debug/veyra-scheduler
   up relay node scripts/demo.mjs relay
 }
 build() { cargo build -q --bins & local rust=$!; (cd frontend && { [ -d node_modules ] || npm ci --silent; } && npm run --silent build >/dev/null); wait $rust; }
@@ -56,6 +56,6 @@ V
     } | sed -E "s/=(.*)/='\1'/" >"$state/env")
     serve
     docker run -d --name veyra-floci-web --network host alpine/socat:1.8.0.3 tcp-listen:80,bind=127.0.0.2,fork,reuseaddr tcp:127.0.0.1:58082 >/dev/null
-    SETUP_CODE=$(set -a; . "$state/env"; target/debug/eph-api setup-code) node scripts/demo.mjs ;;
+    SETUP_CODE=$(set -a; . "$state/env"; target/debug/veyra-api setup-code) node scripts/demo.mjs ;;
   *) echo "usage: scripts/demo.sh [restart|stop]" >&2; exit 2 ;;
 esac

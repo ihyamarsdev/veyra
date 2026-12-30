@@ -5,11 +5,11 @@
 use crate::{Engine, status::event};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use eph_agent_protocol::{Action, Amounts, Check, OFFLINE_SECS, Outcome, Slot, Workload, passed};
-use eph_core::{Error, policy::{Cpu, Memory, Quota}};
-use eph_database::{Cluster, Environment, RegistryConnection, fetch};
-use eph_queue::Job;
-use eph_registry::Connection;
+use veyra_agent_protocol::{Action, Amounts, Check, OFFLINE_SECS, Outcome, Slot, Workload, passed};
+use veyra_core::{Error, policy::{Cpu, Memory, Quota}};
+use veyra_database::{Cluster, Environment, RegistryConnection, fetch};
+use veyra_queue::Job;
+use veyra_registry::Connection;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json};
 use std::time::Duration as Wait;
@@ -154,7 +154,7 @@ impl Engine {
             .fetch_one(&mut *db)
             .await?;
             if due {
-                eph_queue::enqueue(db, "verify_cluster", &key, json!({"cluster": cluster}), Uuid::new_v4(), Default::default()).await?;
+                veyra_queue::enqueue(db, "verify_cluster", &key, json!({"cluster": cluster}), Uuid::new_v4(), Default::default()).await?;
             }
             return Ok(());
         }
@@ -263,7 +263,7 @@ impl Engine {
     }
 
     /// Asks the agent something and forgets the answer, which may be log text, once it is read.
-    pub async fn ask(&self, c: &Cluster, env: &Environment, logs: Option<(i64, Option<String>)>) -> eph_core::Result<Value> {
+    pub async fn ask(&self, c: &Cluster, env: &Environment, logs: Option<(i64, Option<String>)>) -> veyra_core::Result<Value> {
         let offline = || Error::conflict("the cluster's agent did not answer");
         if !is_online(c) {
             return Err(offline());
@@ -285,7 +285,7 @@ impl Engine {
     }
 
     /// A longer life counts only once the agent, which may have to end it alone, knows.
-    pub(crate) async fn confirm_expiry(&self, env: &Environment, expires_at: DateTime<Utc>, correlation: Uuid) -> eph_core::Result<()> {
+    pub(crate) async fn confirm_expiry(&self, env: &Environment, expires_at: DateTime<Utc>, correlation: Uuid) -> veyra_core::Result<()> {
         let c = self.cluster_of(env).await?;
         if c.mode != "agent" {
             return Ok(());
@@ -309,7 +309,7 @@ impl Engine {
         }
     }
 
-    pub async fn cluster_of(&self, env: &Environment) -> eph_core::Result<Cluster> {
+    pub async fn cluster_of(&self, env: &Environment) -> veyra_core::Result<Cluster> {
         let c = fetch!(&self.db, Cluster, "clusters", env.cluster_id).await.context("loading cluster")?;
         c.ok_or(Error::NotFound("cluster"))
     }
@@ -370,7 +370,7 @@ impl Engine {
         for run in runs {
             slots.extend(self.lease(&mut db, id, run, &Quota::default()).await?);
         }
-        use eph_agent_protocol::Verdict::*;
+        use veyra_agent_protocol::Verdict::*;
         let mut dirty = None;
         let mut checks = Vec::new();
         // Too few places say nothing about the cluster, so what is known of it stays.
@@ -512,12 +512,12 @@ impl Engine {
     }
 }
 
-pub(crate) fn amounts(v: (eph_core::policy::Cpu, eph_core::policy::Memory)) -> Amounts {
+pub(crate) fn amounts(v: (veyra_core::policy::Cpu, veyra_core::policy::Memory)) -> Amounts {
     Amounts { cpu: v.0.to_string(), memory: v.1.to_string() }
 }
 
 /// Everything about a workload except the variables, which are never written to the operation.
-pub(crate) fn workload(image: String, d: &eph_database::Deploy, p: &eph_core::policy::Resolved) -> Workload {
+pub(crate) fn workload(image: String, d: &veyra_database::Deploy, p: &veyra_core::policy::Resolved) -> Workload {
     Workload {
         image,
         port: d.port,

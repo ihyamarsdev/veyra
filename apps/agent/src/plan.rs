@@ -1,24 +1,24 @@
 //! What a plan becomes: the local rules it must pass, the order of its steps and the objects for
 //! each service. Nothing here talks to the cluster.
 use crate::{cluster::{SERVICE_ACCOUNT, admissible}, config::Config};
-use eph_agent_protocol::{Plan, Values};
-use eph_core::{
+use veyra_agent_protocol::{Plan, Values};
+use veyra_core::{
     crypto::sha256_hex,
     spec::{self, Container, Database, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec},
 };
-use eph_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, MANAGER};
+use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, MANAGER};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
 /// On every object, next to the environment.
-pub const SERVICE_LABEL: &str = "ephemeral.platform/service";
+pub const SERVICE_LABEL: &str = "veyra.dev/service";
 /// On services whose failure is only a warning.
-pub const OPTIONAL_LABEL: &str = "ephemeral.platform/optional";
+pub const OPTIONAL_LABEL: &str = "veyra.dev/optional";
 /// On jobs that must not run beside each other.
-pub const EXCLUSIVE_LABEL: &str = "ephemeral.platform/exclusive";
+pub const EXCLUSIVE_LABEL: &str = "veyra.dev/exclusive";
 /// Version and storage of a database, which cannot change once it holds data.
-pub const DATABASE_ANNOTATION: &str = "ephemeral.platform/database";
+pub const DATABASE_ANNOTATION: &str = "veyra.dev/database";
 pub const POSTGRES_PORT: u16 = 5432;
 const CREDENTIALS: [&str; 3] = ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"];
 
@@ -237,7 +237,7 @@ impl Objects<'_> {
         if !targets.is_empty() {
             pod["initContainers"] = json!([{
                 "name": "veyra-wait", "image": self.config.canary_image, "imagePullPolicy": "IfNotPresent",
-                "command": ["eph-agent", "wait"], "args": targets,
+                "command": ["veyra-agent", "wait"], "args": targets,
                 "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}, "limits": {"cpu": "100m", "memory": "64Mi"}},
                 "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
             }]);

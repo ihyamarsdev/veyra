@@ -1,4 +1,4 @@
-//! What a blueprint describes: services, their order and their variables (PRD 2.3, 29 to 35).
+//! What a blueprint describes: services, their order and their variables.
 //! Knows nothing of databases or clusters, so the API, workers and the agent can share it.
 use crate::{
     naming::is_slug,
@@ -844,27 +844,27 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    /// The example of PRD 2.3, 29.3.
+    /// Every kind of service, and every source of a variable.
     fn example() -> Value {
         json!({
             "services": [
                 {"name": "postgres", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "10Gi"}},
-                {"name": "rust-mock", "type": "container", "image": {"repository": "rust-mock", "tag": "1.4.2"}, "port": 8081,
+                {"name": "mock-api", "type": "container", "image": {"repository": "mock-api", "tag": "1.4.2"}, "port": 8081,
                  "health": {"readiness": {"type": "tcp"}}},
                 {"name": "migrate", "type": "job", "image": {"from": "web"}, "command": ["/app/migrate", "up"],
                  "hooks": ["before_deploy", "before_start"], "exclusive": "postgres", "timeout": "10m", "depends_on": ["postgres"],
                  "variables": [{"key": "DATABASE_URL", "alias": "services.postgres.connection_url"}]},
                 {"name": "web", "type": "container", "image": {"repository": "team/web", "tag": "${{ deployment.commit_sha }}"},
-                 "port": 8080, "exposure": "public", "depends_on": ["postgres", "rust-mock", "migrate"],
+                 "port": 8080, "exposure": "public", "depends_on": ["postgres", "mock-api", "migrate"],
                  "health": {"readiness": {"type": "http", "path": "/health", "interval": "5s"}, "verify": {"path": "/health", "expected_status": [200]}},
                  "variables": [
-                    {"key": "MOCK", "value": "http://${{ services.rust-mock.host }}:8081/v1"},
+                    {"key": "MOCK", "value": "http://${{ services.mock-api.host }}:8081/v1"},
                     {"key": "APP_URL", "alias": "environment.public_url"},
                     {"key": "COPY", "alias": "variables.MOCK"},
                     {"key": "APP_SECRET", "secret_ref": {"connection": "doppler-preview", "name": "APP_SECRET"}}]}
             ],
             "stages": [
-                {"name": "Infrastructure", "services": ["postgres", "rust-mock"]},
+                {"name": "Infrastructure", "services": ["postgres", "mock-api"]},
                 {"name": "Initialization", "services": ["migrate"]},
                 {"name": "Application", "services": ["web"]}
             ]
@@ -906,7 +906,7 @@ mod tests {
         breaks("/services/2/hooks", json!(["before_delete"]), "stages.Initialization", "has no stage");
         // Within one stage, services may wait for each other.
         let mut v = example();
-        v["stages"] = json!([{"name": "All", "services": ["web", "migrate", "rust-mock", "postgres"]}]);
+        v["stages"] = json!([{"name": "All", "services": ["web", "migrate", "mock-api", "postgres"]}]);
         assert_eq!(errors(v), vec![]);
     }
 
@@ -914,12 +914,12 @@ mod tests {
     fn references_are_checked() {
         let var = "/services/3/variables/0/value";
         breaks(var, json!("${{ services.gone.host }}"), "services.web.variables.MOCK", "no service 'gone'");
-        breaks(var, json!("${{ services.rust-mock.password }}"), "services.web.variables.MOCK", "'rust-mock' has host, port, internal_url");
-        breaks(var, json!("${{ services.rust-mock.public_url }}"), "services.web.variables.MOCK", "has host");
+        breaks(var, json!("${{ services.mock-api.password }}"), "services.web.variables.MOCK", "'mock-api' has host, port, internal_url");
+        breaks(var, json!("${{ services.mock-api.public_url }}"), "services.web.variables.MOCK", "has host");
         breaks(var, json!("${{ services.migrate.host }}"), "services.web.variables.MOCK", "a job has nothing");
         breaks(var, json!("${{ variables.COPY }}"), "services.web.variables", "COPY → MOCK → COPY");
         breaks(var, json!("${{ other.thing }}"), "services.web.variables.MOCK", "unknown");
-        breaks(var, json!("${{ services.rust-mock.host"), "services.web.variables.MOCK", "never closed");
+        breaks(var, json!("${{ services.mock-api.host"), "services.web.variables.MOCK", "never closed");
         breaks("/services/3/variables/0", json!({"key": "MOCK"}), "services.web.variables.MOCK", "exactly one");
     }
 
@@ -947,7 +947,7 @@ mod tests {
         breaks("/services/2/timeout", json!("60m"), "services.migrate.timeout", "30m");
         breaks("/services/1/name", json!("Rust_Mock"), "services.Rust_Mock", "lowercase");
         breaks("/services/1/name", json!("web"), "services.web", "another service");
-        breaks("/services/1/health/readiness", json!({"type": "http"}), "services.rust-mock.health.readiness", "needs a path");
+        breaks("/services/1/health/readiness", json!({"type": "http"}), "services.mock-api.health.readiness", "needs a path");
         let mut v = example();
         v["services"][3]["run_as_user"] = json!(0);
         v["services"][3]["resources"] = json!({"requests": {"cpu": "2"}, "limits": {"cpu": "1"}});

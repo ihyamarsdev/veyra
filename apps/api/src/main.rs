@@ -1,23 +1,24 @@
 use anyhow::{Context, Result, bail};
-use eph_api::{App, Inner, link_url, metrics_router, router};
-use eph_auth::{
+use veyra_api::{App, Inner, link_url, metrics_router, router};
+use veyra_auth::{
     oidc::{Issuer, Login},
     password, second_factor,
 };
-use eph_core::{config, crypto, telemetry};
-use eph_environment::Engine;
+use veyra_core::{config, crypto, telemetry};
+use veyra_environment::Engine;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _telemetry = telemetry::init("api")?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Logs go to stdout, where a command prints its answer for scripts to read.
+    let _telemetry = if args.is_empty() { Some(telemetry::init("api")?) } else { None };
     let engine = Engine::from_env().await?;
     let db = engine.db.clone();
     let public_url = config::required("PUBLIC_URL")?.trim_end_matches('/').to_owned();
     let setup_code = crypto::setup_code(&config::required("MASTER_KEY")?);
     // For the owner who is locked out and has nobody to ask.
-    let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => {}
         ["password-link", email] => {
@@ -33,7 +34,7 @@ async fn main() -> Result<()> {
         ["second-factor-off", email] => {
             let user = sqlx::query_scalar("select id from users where email = $1").bind(email.to_lowercase()).fetch_optional(&db).await?.context("no such user")?;
             second_factor::turn_off(&mut *db.acquire().await?, user).await?;
-            eph_database::audit_person(&db, user, "second_factor.disable", serde_json::json!({"with": "command line"})).await?;
+            veyra_database::audit_person(&db, user, "second_factor.disable", serde_json::json!({"with": "command line"})).await?;
             println!("{email} signs in with the password alone now");
             return Ok(());
         }
@@ -55,7 +56,7 @@ async fn main() -> Result<()> {
             println!("{setup_code}");
             return Ok(());
         }
-        _ => bail!("usage: eph-api [password-link EMAIL | second-factor-off EMAIL | setup-code | rotate-key]"),
+        _ => bail!("usage: veyra-api [password-link EMAIL | second-factor-off EMAIL | setup-code | rotate-key]"),
     }
     let login = match config::optional("OIDC_ISSUER") {
         None => None,

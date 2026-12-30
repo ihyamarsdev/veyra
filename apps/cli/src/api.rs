@@ -1,11 +1,11 @@
 //! Talks to Veyra's API: who is calling, repeating what is safe to repeat, and what an answer means.
-use eph_core::crypto::sha256_hex;
+use veyra_core::crypto::sha256_hex;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use std::{env, fmt, fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::LazyLock, time::Duration};
 use tokio::time::sleep;
 
-/// Exit codes, so that a pipeline can tell what to do (PRD 2.3, 38.4).
+/// Exit codes, so that a pipeline can tell what to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Unexpected = 1,
@@ -172,7 +172,7 @@ impl Api {
 }
 
 /// Stands for this one run of the command, when nothing else does.
-static PROCESS: LazyLock<String> = LazyLock::new(|| eph_core::crypto::random_token(""));
+static PROCESS: LazyLock<String> = LazyLock::new(|| veyra_core::crypto::random_token(""));
 
 pub fn in_github() -> bool {
     env::var_os("ACTIONS_ID_TOKEN_REQUEST_URL").is_some()

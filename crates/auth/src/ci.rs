@@ -1,6 +1,6 @@
 //! GitHub Actions OIDC: a workflow's signed identity is exchanged for a short session.
 use crate::oidc::Issuer;
-use eph_core::{
+use veyra_core::{
     Error, Result,
     crypto::{random_token, sha256_hex},
     policy::glob_match,
@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{FromRow, PgPool, types::Json};
 use uuid::Uuid;
 
-pub const SESSION_PREFIX: &str = "ephci_";
+pub const SESSION_PREFIX: &str = "veyci_";
 /// Long enough for `wait` to see a slow build through.
 const SESSION_MINUTES: i32 = 30;
 

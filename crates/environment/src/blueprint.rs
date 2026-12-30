@@ -3,8 +3,8 @@
 use crate::{ACTIVE, DeployRequest, Engine, Scope, Source, Trigger, agents::connection};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::SecondsFormat;
-use eph_agent_protocol::{Plan, Values};
-use eph_core::{
+use veyra_agent_protocol::{Plan, Values};
+use veyra_core::{
     Error,
     crypto::random_token,
     naming,
@@ -12,7 +12,7 @@ use eph_core::{
     resolve::{self, DATABASE_PASSWORD, Pairs},
     spec::{Container, Hook, Service, Severity, Spec, Variable},
 };
-use eph_database::{Blueprint, Cluster, Environment, RegistryConnection, audit, fetch};
+use veyra_database::{Blueprint, Cluster, Environment, RegistryConnection, audit, fetch};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{PgConnection, types::Json};
@@ -99,10 +99,10 @@ fn random_secret(length: usize) -> String {
 }
 
 /// Puts the overrides into the spec, except for secret values, which are returned.
-fn apply(spec: &mut Spec, o: Overrides) -> eph_core::Result<Vec<(String, String, String)>> {
+fn apply(spec: &mut Spec, o: Overrides) -> veyra_core::Result<Vec<(String, String, String)>> {
     for (name, choice) in o.images {
         match spec.services.iter_mut().find(|s| s.name() == name) {
-            Some(Service::Container(Container { image, .. }) | Service::Job(eph_core::spec::Job { image, .. })) if image.from.is_none() => {
+            Some(Service::Container(Container { image, .. }) | Service::Job(veyra_core::spec::Job { image, .. })) if image.from.is_none() => {
                 (image.tag, image.digest) = (choice.tag, choice.digest);
             }
             _ => return Err(Error::invalid(format!("'{name}' has no image of its own to replace"))),
@@ -149,7 +149,7 @@ pub(crate) struct Prepared {
 /// Whether any image or variable depends on which commit is deployed.
 fn needs_commit(spec: &Spec) -> bool {
     let tag = |s: &Service| match s {
-        Service::Container(Container { image, .. }) | Service::Job(eph_core::spec::Job { image, .. }) => {
+        Service::Container(Container { image, .. }) | Service::Job(veyra_core::spec::Job { image, .. }) => {
             image.repository.is_some() && image.digest.is_none() && image.tag.as_ref().is_none_or(|t| t.contains("deployment.commit_sha"))
         }
         Service::Database(_) => false,
@@ -160,7 +160,7 @@ fn needs_commit(spec: &Spec) -> bool {
 
 impl Engine {
     /// A new environment with the content of a published version, and nothing of any other environment.
-    pub async fn clone_blueprint(&self, id: Uuid, c: CloneRequest) -> eph_core::Result<Environment> {
+    pub async fn clone_blueprint(&self, id: Uuid, c: CloneRequest) -> veyra_core::Result<Environment> {
         let mut tx = self.db.begin().await.context("begin")?;
         let b = fetch!(&mut *tx, Blueprint, "blueprints", id).await.context("loading blueprint")?;
         let b = b.filter(|b| b.deleted_at.is_none()).ok_or(Error::NotFound("blueprint"))?;
@@ -209,7 +209,7 @@ impl Engine {
     }
 
     /// A published version with the overrides in it, checked and ready to become an environment.
-    async fn prepare(&self, tx: &mut PgConnection, scope: &Scope, b: &Blueprint, version: Option<i32>, o: Overrides) -> eph_core::Result<Prepared> {
+    async fn prepare(&self, tx: &mut PgConnection, scope: &Scope, b: &Blueprint, version: Option<i32>, o: Overrides) -> veyra_core::Result<Prepared> {
         let version = version.unwrap_or(b.latest_version);
         if version == 0 {
             return Err(Error::conflict("publish the blueprint first"));
@@ -227,7 +227,7 @@ impl Engine {
         Ok(Prepared { version, spec, secrets, domain, blueprint: b.slug.clone() })
     }
 
-    async fn sound(&self, tx: &mut PgConnection, project: Uuid, spec: &Spec) -> eph_core::Result<()> {
+    async fn sound(&self, tx: &mut PgConnection, project: Uuid, spec: &Spec) -> veyra_core::Result<()> {
         if let Some(f) = spec.check().into_iter().find(|f| f.severity == Severity::Error) {
             return Err(Error::invalid(format!("{}: {}", f.path, f.message)));
         }
@@ -235,7 +235,7 @@ impl Engine {
     }
 
     /// The blueprint a new environment of a branch or pull request is made from, if any.
-    pub(crate) async fn chosen(&self, tx: &mut PgConnection, s: &Scope, r: &DeployRequest) -> eph_core::Result<Option<Prepared>> {
+    pub(crate) async fn chosen(&self, tx: &mut PgConnection, s: &Scope, r: &DeployRequest) -> veyra_core::Result<Option<Prepared>> {
         let found: Option<Blueprint> = match &r.blueprint {
             Some(slug) => {
                 let b: Option<Blueprint> = sqlx::query_as("select * from blueprints where project_id = $1 and slug = $2 and deleted_at is null")
@@ -266,7 +266,7 @@ impl Engine {
     }
 
     /// An environment stays with the blueprint it was made from.
-    pub(crate) async fn same_blueprint(&self, tx: &mut PgConnection, env: &Environment, r: &DeployRequest) -> eph_core::Result<()> {
+    pub(crate) async fn same_blueprint(&self, tx: &mut PgConnection, env: &Environment, r: &DeployRequest) -> veyra_core::Result<()> {
         let Some(wanted) = &r.blueprint else { return Ok(()) };
         let slug: Option<String> = sqlx::query_scalar("select b.slug from blueprints b join blueprint_versions v on v.blueprint_id = b.id where v.id = $1")
             .bind(env.blueprint_version_id).fetch_optional(tx).await.context("loading blueprint")?;
@@ -279,7 +279,7 @@ impl Engine {
     }
 
     /// Puts overrides into an environment that exists. Returns whether that changed anything.
-    pub(crate) async fn adjust(&self, tx: &mut PgConnection, env: &Environment, o: Overrides) -> eph_core::Result<bool> {
+    pub(crate) async fn adjust(&self, tx: &mut PgConnection, env: &Environment, o: Overrides) -> veyra_core::Result<bool> {
         if o.is_empty() {
             return Ok(false);
         }
@@ -306,7 +306,7 @@ impl Engine {
         Ok(true)
     }
 
-    async fn keep_secret(&self, tx: &mut PgConnection, env: Uuid, service: &str, key: &str, value: &str) -> eph_core::Result<()> {
+    async fn keep_secret(&self, tx: &mut PgConnection, env: Uuid, service: &str, key: &str, value: &str) -> veyra_core::Result<()> {
         sqlx::query(
             "insert into environment_secrets (environment_id, service, key, value_encrypted) values ($1, $2, $3, $4)
              on conflict (environment_id, service, key) do update set value_encrypted = excluded.value_encrypted",
@@ -321,7 +321,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn known_connections(&self, tx: &mut PgConnection, project: Uuid, spec: &Spec) -> eph_core::Result<()> {
+    async fn known_connections(&self, tx: &mut PgConnection, project: Uuid, spec: &Spec) -> veyra_core::Result<()> {
         let names: Vec<String> = sqlx::query_scalar("select name from secret_connections where project_id = $1").bind(project).fetch_all(tx).await.context("loading connections")?;
         let used = spec.services.iter().flat_map(|s| s.variables()).filter_map(|v| v.secret_ref.as_ref());
         match used.map(|r| &r.connection).find(|c| *c != APPLICATION && !names.contains(c)) {
@@ -331,7 +331,7 @@ impl Engine {
     }
 
     /// Everything that belongs to the new environment alone: its spec, addresses and secrets.
-    pub(crate) async fn equip(&self, tx: &mut PgConnection, s: &Scope, cluster: &Cluster, env: &Environment, p: Prepared) -> eph_core::Result<()> {
+    pub(crate) async fn equip(&self, tx: &mut PgConnection, s: &Scope, cluster: &Cluster, env: &Environment, p: Prepared) -> veyra_core::Result<()> {
         let template = match env.source_type.as_str() {
             "pull_request" => &p.spec.domain.pull_request,
             "manual" => &p.spec.domain.named,
@@ -490,16 +490,16 @@ impl Engine {
             let (repository, tag, digest) = match s {
                 // shortcut: the mirror of PostgreSQL is always `postgres`, tagged with the version; make it a cluster setting when a team names it otherwise.
                 Service::Database(d) => ("postgres".to_owned(), d.version.clone(), None),
-                Service::Container(Container { image, .. }) | Service::Job(eph_core::spec::Job { image, .. }) => {
+                Service::Container(Container { image, .. }) | Service::Job(veyra_core::spec::Job { image, .. }) => {
                     let image = match image.from.as_deref().and_then(|f| spec.service(f)) {
                         Some(Service::Container(c)) => &c.image,
                         _ => image,
                     };
                     let commit = commit.unwrap_or_default();
                     let tag = match &image.tag {
-                        Some(t) => eph_core::spec::parse(t).map_err(Ok)?.into_iter().map(|p| match p {
-                            eph_core::spec::Part::Text(t) => t,
-                            eph_core::spec::Part::Reference(_) => commit.to_owned(),
+                        Some(t) => veyra_core::spec::parse(t).map_err(Ok)?.into_iter().map(|p| match p {
+                            veyra_core::spec::Part::Text(t) => t,
+                            veyra_core::spec::Part::Reference(_) => commit.to_owned(),
                         }).collect(),
                         None => commit.to_owned(),
                     };
@@ -538,7 +538,7 @@ impl Engine {
     }
 
     /// Stores a token after proving that Doppler accepts it.
-    pub async fn connect_secrets(&self, organization: Uuid, project: Uuid, name: &str, token: &str, actor: &str) -> eph_core::Result<()> {
+    pub async fn connect_secrets(&self, organization: Uuid, project: Uuid, name: &str, token: &str, actor: &str) -> veyra_core::Result<()> {
         if !naming::is_slug(name) || name == APPLICATION {
             return Err(Error::invalid("a name has lowercase letters, digits and dashes, and is not 'application'"));
         }
@@ -560,7 +560,7 @@ impl Engine {
     }
 }
 
-async fn reserve(tx: &mut PgConnection, env: Uuid, service: &str, host: &str) -> eph_core::Result<bool> {
+async fn reserve(tx: &mut PgConnection, env: Uuid, service: &str, host: &str) -> veyra_core::Result<bool> {
     let done = sqlx::query(
         "insert into domains (hostname, environment_id, service) select $1, $2, $3
          where not exists (select 1 from environments where hostname = $1 and deleted_at is null and id <> $2) on conflict (hostname) do nothing",

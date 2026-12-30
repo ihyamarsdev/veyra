@@ -1,68 +1,70 @@
-# Keamanan
+# Security
 
-## Yang ditegakkan
+How to report a vulnerability is in [SECURITY.md](../SECURITY.md).
 
-**Izin**
-- Semua ditolak kecuali diizinkan. Orang tanpa akses mendapat 404, sehingga tidak tahu bahwa sesuatu ada.
-- Tidak ada yang bisa memberi, membuat, atau mengubah role dengan izin yang tidak ia miliki, atau memasukkan orang ke team dengan role seperti itu.
-- Admin hanya bisa membuat link password atau mematikan 2FA seseorang yang tidak punya izin lebih besar darinya dan tidak menjadi anggota organisasi lain.
+## What is enforced
 
-**Masuk**
-- Password minimal 12 karakter, disimpan sebagai hash Argon2id.
-- Paling banyak 20 percobaan per menit per alamat, dan 10 per akun dalam 15 menit. Jawabannya sama untuk akun yang ada maupun tidak.
-- Two-step sign-in (TOTP) tersedia untuk setiap orang. Setiap kode hanya berlaku sekali, dan link password tidak melewatinya. Menyalakan dan mematikannya memerlukan password.
-- Akun pertama memerlukan kode setup dari log server.
-- Terminal hanya mendapat token setelah pemiliknya menyetujui kode di browser. Token itu tidak bisa menyetujui token lain.
+**Permissions**
+- Everything is refused unless allowed. Someone without access gets a 404, and so does not learn that something exists.
+- Nobody can give, create or change a role with permissions they do not have, or add people to a team with such a role.
+- Admins can only make a password link, or turn off 2FA, for someone who has no permission they lack and belongs to no other organization.
 
-**Pipeline**
-- Identitas workflow terpisah dari orang, hanya untuk satu project, dan hanya bisa mengurus environment.
-- `pull_request_target` dan pull request dari fork ditolak.
-- Repository terikat ke organisasi setelah pemasangan GitHub App dibuktikan. ID repository dicatat, sehingga nama yang didaftarkan ulang orang lain tidak mewarisi apa pun.
+**Signing in**
+- Passwords have at least 12 characters and are stored as Argon2id hashes.
+- At most 20 attempts a minute per address, and 10 per account in 15 minutes. The answer is the same whether the account exists or not.
+- Two-step sign-in (TOTP) is available to everyone. Each code works once, and a password link does not get around it. Turning it on or off takes the password.
+- The first account needs a setup code from the server's log.
+- A terminal only gets a token after its owner approves a code in the browser. That token cannot approve others.
 
-**Secret**
-- Dienkripsi AES-256-GCM dan terikat pada tempat penyimpanannya. Tidak pernah ditampilkan, dicatat, atau masuk Activity.
-- Token sesi, terminal, CI, dan kode cadangan hanya disimpan sebagai hash.
-- `MASTER_KEY` [bisa diganti](operations.md#mengganti-master_key) tanpa kehilangan data.
+**Pipelines**
+- The identity of a workflow is separate from people, works for one project, and can only handle environments.
+- `pull_request_target` and pull requests from forks are refused.
+- A repository belongs to an organization once the GitHub App's installation is proven. Its ID is recorded, so that someone who registers the name again inherits nothing.
 
-**Environment**
-- Masing-masing punya namespace sendiri, Pod Security `restricted`, kuota, dan tidak mendapat token Kubernetes.
-- Lalu lintas masuk hanya dari gateway. Di cluster agent, lalu lintas keluar diblokir kecuali DNS dan yang dicantumkan admin. Di cluster langsung, DNS dan internet publik diizinkan.
-- Verifikasi cluster menguji isolasi ini, bukan hanya memasangnya.
+**Secrets**
+- Encrypted with AES-256-GCM and bound to where they are stored. Never shown, logged or put in Activity.
+- Tokens of sessions, terminals and CI, and recovery codes, are only stored as hashes.
+- `MASTER_KEY` [can be replaced](operations.md#replacing-master_key) without losing data.
 
-**Agent**
-- Hanya membuka koneksi keluar. Perintahnya berasal dari daftar tetap dengan isian bertipe; manifest bebas tidak bisa dikirim.
-- Setiap perintah diperiksa lagi terhadap setelan di cluster: image yang diizinkan, batas CPU dan memori, dan pool. Veyra tidak bisa mengubah setelan itu.
-- Admission policy menjadi lapis kedua.
+**Environments**
+- Each has its own namespace, the `restricted` Pod Security level and a quota, and gets no Kubernetes token.
+- Traffic only comes in from the gateway. In agent clusters, outgoing traffic is blocked except DNS and what an admin lists. In direct clusters, DNS and the public internet are allowed.
+- Verifying a cluster tests this isolation rather than only setting it up.
 
-**Browser dan notifikasi**
-- Perubahan hanya diterima dari `PUBLIC_URL`. Dashboard memakai Content-Security-Policy, dan HSTS bila lewat HTTPS.
-- Notifikasi hanya bisa menuju HTTPS di internet publik, diperiksa lagi saat mengirim, dan tidak mengikuti pengalihan. Webhook ditandatangani.
+**The agent**
+- Only opens outgoing connections. Its orders come from a fixed list with typed fields; free-form manifests cannot be sent.
+- Every order is checked again against settings in the cluster: allowed images, CPU and memory limits, and the pool. Veyra cannot change those settings.
+- An admission policy is the second layer.
 
-**Catatan**
-- Activity mencatat setiap perubahan, login dan penolakannya, serta permintaan yang ditolak karena izin (paling banyak sekali per jam untuk permintaan yang sama).
+**Browsers and notifications**
+- Changes are only accepted from `PUBLIC_URL`. The dashboard uses a Content-Security-Policy, and HSTS over HTTPS.
+- Notifications only go to HTTPS on the public internet, are checked again when sent, and follow no redirects. Webhooks are signed.
 
-## Batas yang perlu diketahui
+**Records**
+- Activity records every change, signing in and its refusals, and requests refused for lack of permission (at most once an hour for the same one).
 
-- **Orang yang bisa mengubah blueprint atau environment dapat menjalankan image yang diizinkan dengan secret milik environment itu.** Pakai secret khusus preview, jangan milik staging atau production.
-- **Orang yang bisa mengubah aplikasi** dapat mengarahkannya ke repository mana pun yang terhubung dengan organisasinya, lalu membaca kodenya lewat build.
-- **Admin cluster** bisa membaca secret environment yang sedang berjalan.
-- **Build Dockerfile** di cluster langsung punya akses jaringan dan bisa membaca kredensial build-nya sendiri: token GitHub read-only satu jam untuk repository-nya, dan login registry aplikasinya. Pakai login yang terbatas pada image itu. Pod build memerlukan seccomp dan AppArmor `unconfined`; untuk kode yang tidak dipercaya, sediakan cluster terpisah.
-- **2FA tidak bisa diwajibkan** untuk semua orang. Gunakan SSO kalau itu diperlukan, atau `CLUSTER_ADMIN_MFA` untuk pengelolaan cluster.
-- **Akun password tidak membuktikan kepemilikan email.** Kalau organisasi yang tidak saling percaya berbagi satu instalasi, pakai SSO.
-- **Siapa pun yang tahu email seseorang** bisa menahan login password-nya dengan terus menebak. Sesi yang sudah terbuka, terminal, dan SSO tidak terpengaruh.
-- **Batas permintaan per alamat** dihitung per replika API. Batas per akun berlaku untuk semuanya.
-- **Port metrics** tidak memakai login. Chart menutupnya dengan NetworkPolicy, yang hanya berlaku kalau plugin jaringan cluster menegakkannya.
-- **Belum pernah diaudit pihak luar.**
+## Limits to know about
 
-## Daftar periksa sebelum dipakai tim
+- **Whoever can change a blueprint or environment can run any allowed image with that environment's secrets.** Use secrets made for previews, not those of staging or production.
+- **Whoever can change an application** can point it at any repository connected to the organization, and read its code through a build.
+- **Cluster admins** can read the secrets of running environments.
+- **Dockerfile builds** in direct clusters have network access and can read the build's own credentials: a read-only GitHub token for its repository that lasts an hour, and the application's registry login. Use a login limited to that image. Build Pods need seccomp and AppArmor `unconfined`; for code you do not trust, use a separate cluster.
+- **2FA cannot be required** of everyone. Use SSO if you need that, or `CLUSTER_ADMIN_MFA` for managing clusters.
+- **An account with a password does not prove who owns the email address.** If organizations that do not trust each other share an installation, use SSO.
+- **Anyone who knows someone's email address** can block their password sign-in by guessing over and over. Open sessions, terminals and SSO are not affected.
+- **The request limit per address** is counted per API replica. The limit per account covers them all.
+- **The metrics port** asks for no login. The chart closes it with a NetworkPolicy, which only helps if the cluster's network plugin enforces it.
+- **No outsider has ever audited it.**
 
-- [ ] Alamatnya HTTPS, dan domain preview terpisah dari domain Veyra
-- [ ] `MASTER_KEY` tersimpan di luar cluster, terpisah dari backup database
-- [ ] SSO menyala, atau semua Owner dan Admin memakai two-step sign-in
-- [ ] Ada lebih dari satu Owner
-- [ ] Port metrics tidak bisa dibuka dari Pod sembarang
-- [ ] `node scripts/check-dependencies.mjs` tidak menemukan kerentanan
-- [ ] Secret preview berbeda dari staging dan production
-- [ ] Cluster lulus **Verify**, dengan service staging tercantum di `verification.stagingEndpoints`
-- [ ] Notifikasi **Cluster** dan **Failed** terpasang
-- [ ] Pemulihan backup sudah pernah dicoba di instalasi kalian
+## Checklist before a team relies on it
+
+- [ ] Its address uses HTTPS, and the preview domain is separate from Veyra's
+- [ ] `MASTER_KEY` is kept outside the cluster, apart from the database backups
+- [ ] SSO is on, or every Owner and Admin uses two-step sign-in
+- [ ] There is more than one Owner
+- [ ] Not just any Pod can open the metrics port
+- [ ] `node scripts/check-dependencies.mjs` finds no vulnerabilities
+- [ ] Preview secrets differ from those of staging and production
+- [ ] The cluster passes **Verify**, with staging services listed in `verification.stagingEndpoints`
+- [ ] Notifications for **Cluster** and **Failed** are set up
+- [ ] Restoring a backup has been tried in your own installation

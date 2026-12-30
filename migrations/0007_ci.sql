@@ -1,4 +1,4 @@
--- Pipelines and people at a terminal (PRD 2.3, chapters 10, 11, 14 and 38).
+-- Pipelines and people at a terminal.
 alter table environments
     drop constraint environments_status_check,
     add check (status in (

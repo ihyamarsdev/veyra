@@ -4,9 +4,9 @@ use crate::{
     plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, POSTGRES_PORT, SERVICE_LABEL, Task, Work, database, job_name, jobs, keepsake, storage_class, tasks},
 };
 use chrono::Utc;
-use eph_agent_protocol::{Plan, Step, StepStatus};
-use eph_core::spec::{Container, Exposure, Hook, Job, ProbeKind, Service as SpecService};
-use eph_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, Rollout, apply, opaque, restarted, rollout, waiting};
+use veyra_agent_protocol::{Plan, Step, StepStatus};
+use veyra_core::spec::{Container, Exposure, Hook, Job, ProbeKind, Service as SpecService};
+use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, Rollout, apply, opaque, restarted, rollout, waiting};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},

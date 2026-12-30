@@ -6,14 +6,14 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use eph_core::{
+use veyra_core::{
     Error,
     policy::{Policy, Resources, Ttl},
 };
-use eph_database::{Cluster, Deployment, Environment, EnvironmentEvent, fetch};
-use eph_environment::{DeployRequest, Source, Trigger};
-use eph_kubernetes::kube::Client;
-use eph_rbac::{self as rbac};
+use veyra_database::{Cluster, Deployment, Environment, EnvironmentEvent, fetch};
+use veyra_environment::{DeployRequest, Source, Trigger};
+use veyra_kubernetes::kube::Client;
+use veyra_rbac::{self as rbac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
@@ -276,7 +276,7 @@ async fn logs(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Quer
         let pods = app.engine.ask(&c, &e, Some((1000, q.service))).await?;
         return Ok(Json(serde_json::from_value(pods).map_err(anyhow::Error::from)?));
     }
-    let logs = eph_kubernetes::logs(&cluster(&app, &e).await?, &e.namespace, "app=app", 1000, 1 << 20).await.map_err(unreachable)?;
+    let logs = veyra_kubernetes::logs(&cluster(&app, &e).await?, &e.namespace, "app=app", 1000, 1 << 20).await.map_err(unreachable)?;
     Ok(Json(logs.into_iter().map(|(pod, log)| PodLog { pod, log }).collect()))
 }
 
@@ -287,7 +287,7 @@ async fn usage(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> 
     if let Some(c) = behind_agent(&app, &e).await? {
         return Ok(Json(app.engine.ask(&c, &e, None).await?["usage"].clone()));
     }
-    Ok(Json(eph_kubernetes::usage(&cluster(&app, &e).await?, &e.namespace).await.map_err(unreachable)?))
+    Ok(Json(veyra_kubernetes::usage(&cluster(&app, &e).await?, &e.namespace).await.map_err(unreachable)?))
 }
 
 /// State of each service of an environment made from a blueprint, as its cluster sees it now.

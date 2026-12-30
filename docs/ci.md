@@ -1,72 +1,70 @@
-# CI, CLI, dan API
+# CI, CLI and API
 
-Tiga jalan otomatis menuju hal yang sama: GitHub Actions, command line `veyra`, dan REST API.
+Three automated ways to the same thing: GitHub Actions, the `veyra` command line and the REST API.
 
 ## GitHub Actions
 
-Workflow tidak menyimpan token. Identitas OIDC dari job GitHub ditukar dengan sesi 30 menit, yang diperpanjang sendiri selama job menunggu.
+A workflow stores no token. The OIDC identity of the GitHub job is exchanged for a session of 30 minutes, which renews itself while the job waits.
 
-1. Terbitkan `integrations/setup-veyra` sebagai repository sendiri, misalnya `YOUR_ORG/setup-veyra`, dengan tag `v1`. Action ini mengunduh CLI dari server Veyra kalian.
-2. Di halaman project, tab **CI access**, klik **Trust a workflow**. Isi repository, file workflow, branch, dan apa yang boleh dilakukan.
-3. Salin workflow dari `integrations/workflows` ke `.github/workflows/`, lalu ganti semua nilai yang ditulis dengan huruf kapital.
+1. On a project's **CI access** tab, click **Trust a workflow**. Fill in the repository, workflow file and branch, and what it may do.
+2. Copy a workflow from `integrations/workflows` to `.github/workflows/` in your repository, and replace every value in capitals.
+3. Pin `ihyamarsdev/veyra/integrations/setup-veyra` to a commit SHA in place of `main`. This action fetches the CLI from your own Veyra server.
 
-| File | Kegunaan |
+| File | What it does |
 |---|---|
-| `preview.yml` | Pull request dengan label `pentest`: build, deploy, komentar alamat, lalu hapus saat ditutup atau labelnya dilepas |
-| `environment.yml` | Dijalankan dengan tangan dari tab Actions: create, deploy, redeploy, start, stop, delete |
-| `branch-cleanup.yml` | Menghapus environment saat branch-nya dihapus |
+| `preview.yml` | Pull requests with the label `preview`: builds, deploys, comments the address, and cleans up when the request is closed or loses the label |
+| `environment.yml` | Started by hand from the Actions tab: create, deploy, redeploy, start, stop, delete |
+| `branch-cleanup.yml` | Deletes an environment when its branch is deleted |
 
-Inti sebuah workflow:
+The core of a workflow:
 
 ```yaml
 permissions:
   contents: read
-  id-token: write        # tanpa ini GitHub tidak memberi identitas
+  id-token: write        # without this, GitHub gives no identity
 steps:
-  - uses: YOUR_ORG/setup-veyra@v1
+  - uses: ihyamarsdev/veyra/integrations/setup-veyra@main
   - run: |
       veyra auth login --github-oidc
       veyra environment deploy --pr "$PR" --branch "$BRANCH" --commit "$SHA" --image "web=$SHA" --wait
 ```
 
-Yang perlu diketahui:
+Good to know:
 
-- Run dari push atau pull request hanya bisa menyentuh branch atau pull request-nya sendiri. Pull request dari fork dan `pull_request_target` ditolak.
-- Kalau commit tidak bisa dibuktikan dari identitas job, yang selalu terjadi pada pull request, Veyra menanyakannya ke GitHub. Untuk repository privat ini memerlukan [GitHub App](configuration.md#github-app).
-- Mengulang permintaan yang sama di dalam satu job dianggap satu operasi.
-- Veyra tidak menulis komentar di pull request yang di-deploy workflow, karena workflow-nya sudah melakukannya.
-
-`integrations/github-action` dan reusable workflow-nya adalah cara lama. Keduanya tetap berfungsi.
+- A run started by a push or pull request can only touch its own branch or pull request. Pull requests from forks and `pull_request_target` are refused.
+- If the job's identity does not prove the commit, which is always so for pull requests, Veyra asks GitHub. For a private repository this needs the [GitHub App](configuration.md#github-app).
+- Repeating the same request within a job counts as one operation.
+- Veyra does not comment on pull requests that a workflow deploys, because the workflow already does.
 
 ## CLI
 
-Server menyediakan CLI untuk Linux di `/cli/veyra-linux-amd64` (atau `arm64`, sesuai arsitektur image server). Untuk sistem lain, bangun dengan `cargo build --release -p veyra`.
+The server offers the CLI for Linux at `/cli/veyra-linux-amd64` (or `arm64`, depending on the server's image). For other systems, build it with `cargo build --release -p veyra`.
 
 ```sh
 export VEYRA_API_URL=https://veyra.example.com VEYRA_PROJECT=shop
-veyra auth login          # membuka halaman untuk menyetujui kode; berlaku 30 hari
+veyra auth login          # opens a page to approve a code; lasts 30 days
 veyra environment list
 ```
 
-### Environment
+### Environments
 
 ```sh
 veyra environment deploy --branch feature/pay --image web=v2 --wait
 veyra environment deploy --name staging --redeploy --var LOG_LEVEL=debug --wait
-veyra environment clone --name qa-checkout --blueprint toko --ttl 8h --deploy --wait
+veyra environment clone --name qa-checkout --blueprint shop --ttl 8h --deploy --wait
 veyra environment status --pr 101
 veyra environment wait --name staging --timeout 25m
 veyra environment extend-ttl --name staging --ttl 24h
-veyra environment stop --name staging          # datanya tetap
+veyra environment stop --name staging          # keeps the data
 veyra environment start --name staging --wait
-veyra environment cancel --name staging        # membatalkan deployment yang berjalan
-veyra environment retry --name staging --wait  # melanjutkan dari yang gagal
+veyra environment cancel --name staging        # cancels the running deployment
+veyra environment retry --name staging --wait  # goes on from what failed
 veyra environment delete --pr 101 --yes
 ```
 
-Pilih environment dengan salah satu: `--id`, `--name`, `--pr`, atau `--branch`. `deploy` memperbarui environment milik sumber itu, atau membuatnya dari blueprint bawaan project.
+Choose an environment with one of `--id`, `--name`, `--pr` or `--branch`. `deploy` updates the environment of that source, or makes it from the project's default blueprint.
 
-### Service, job, dan blueprint
+### Services, jobs and blueprints
 
 ```sh
 veyra service list --name staging
@@ -74,58 +72,58 @@ veyra service logs web --name staging --follow
 veyra service update-image web=v3 --name staging --wait
 veyra job run migrate --name staging --wait
 veyra blueprint list
-veyra blueprint validate toko --file blueprint.yaml
-veyra blueprint publish toko --file blueprint.yaml --note "tambah cache"
+veyra blueprint validate shop --file blueprint.yaml
+veyra blueprint publish shop --file blueprint.yaml --note "add a cache"
 veyra cluster list
 ```
 
-### Mengubah image dan variabel
+### Changing images and variables
 
-| Opsi | Contoh | Keterangan |
+| Option | Example | Notes |
 |---|---|---|
-| `--image` | `web=v2`, `web@sha256:…` | Bisa diulang |
-| `--var` | `LOG_LEVEL=debug`, `web:LOG_LEVEL=debug` | Dengan awalan, hanya untuk service itu |
-| `--alias` | `DB_HOST=services.db.host` | Menunjuk service lain |
-| `--secret-from-env` | `API_TOKEN` | Nilainya dibaca dari variabel lingkungan dan disimpan sebagai secret |
+| `--image` | `web=v2`, `web@sha256:…` | Can be repeated |
+| `--var` | `LOG_LEVEL=debug`, `web:LOG_LEVEL=debug` | With a prefix, for that service only |
+| `--alias` | `DB_HOST=services.db.host` | Points at another service |
+| `--secret-from-env` | `API_TOKEN` | Reads the value from the environment variable and stores it as a secret |
 
-Perubahan ini menetap untuk deployment berikutnya.
+These changes stay for later deployments.
 
-### Untuk skrip
+### In scripts
 
-Dengan `--output json`, stdout hanya berisi hasilnya; progres ditulis ke stderr.
+With `--output json`, stdout holds only the result; progress goes to stderr.
 
-| Kode keluar | Arti |
+| Exit code | Meaning |
 |---|---|
-| 0 | Berhasil |
-| 1 | Kesalahan tak terduga |
-| 2 | Argumen salah |
-| 3 | Belum masuk |
-| 4 | Tidak diizinkan atau tidak ditemukan |
-| 5 | Bentrok, atau digantikan deployment yang lebih baru |
-| 6 | Deployment gagal |
-| 7 | Waktu tunggu habis. Pekerjaannya tetap berjalan |
-| 8 | Tidak ada tempat di cluster |
-| 9 | Server tidak menjawab |
+| 0 | Success |
+| 1 | Unexpected error |
+| 2 | Wrong arguments |
+| 3 | Not signed in |
+| 4 | Not allowed or not found |
+| 5 | Conflict, or replaced by a newer deployment |
+| 6 | The deployment failed |
+| 7 | Waiting took too long. The work goes on |
+| 8 | No place in the cluster |
+| 9 | The server does not answer |
 
-| Variabel | Pengganti |
+| Variable | Stands for |
 |---|---|
 | `VEYRA_API_URL` | `--api-url` |
 | `VEYRA_PROJECT` | `--project` |
-| `VEYRA_APPLICATION` | `--application`, bawaannya aplikasi dari blueprint default |
-| `VEYRA_ORGANIZATION` | `--organization`, hanya kalau beberapa organisasi punya project itu |
+| `VEYRA_APPLICATION` | `--application`; the default blueprint's application if empty |
+| `VEYRA_ORGANIZATION` | `--organization`, only if several organizations have that project |
 | `VEYRA_OUTPUT` | `--output` |
-| `VEYRA_TOKEN` | Token yang dipakai langsung, tanpa `auth login` |
-| `VEYRA_AUDIENCE` | Audience OIDC, kalau `CI_OIDC_AUDIENCE` di server diubah |
+| `VEYRA_TOKEN` | A token to use as it is, without `auth login` |
+| `VEYRA_AUDIENCE` | The OIDC audience, if the server's `CI_OIDC_AUDIENCE` was changed |
 
-Hasil login disimpan di `~/.config/veyra/config.json`, hanya bisa dibaca pemiliknya.
+Signing in is remembered in `~/.config/veyra/config.json`, readable by its owner only.
 
-## CI selain GitHub
+## CI other than GitHub
 
-Di tab **CI access** pada project, klik **Create token**. Token hanya tampil sekali, berlaku paling lama 365 hari, dan hanya untuk satu project. Pakai lewat `VEYRA_TOKEN` pada CLI, atau sebagai Bearer token pada API.
+On a project's **CI access** tab, click **Create token**. A token is shown once, lasts 365 days at most, and works for one project. Use it as `VEYRA_TOKEN` with the CLI, or as a Bearer token with the API.
 
 ## API
 
-Alamat dasarnya `https://<veyra>/api/v1`. Daftar lengkap endpoint, isian, dan jawabannya ada di `/api/v1/openapi.json`, yang dibuat dari kode dan karena itu selalu cocok dengan server yang berjalan.
+The base address is `https://<veyra>/api/v1`. Every endpoint, field and answer is in `/api/v1/openapi.json`, which is made from the code and so always fits the running server.
 
 ```sh
 curl -sS https://veyra.example.com/api/v1/ci/environments/deploy \
@@ -134,29 +132,29 @@ curl -sS https://veyra.example.com/api/v1/ci/environments/deploy \
   -d '{"project": "shop", "source": {"type": "manual", "name": "staging", "branch": "main"}, "images": {"web": {"tag": "v2"}}}'
 ```
 
-`source.type` berisi `manual` (dengan `name`), `branch`, atau `pull_request` (dengan `pull_request_number`).
+`source.type` is `manual` (with a `name`), `branch` or `pull_request` (with a `pull_request_number`).
 
-| Kelompok | Isi |
+| Group | Contents |
 |---|---|
-| `/ci/environments/…` | Untuk pipeline: `deploy`, `status`, `cleanup`, `extend`, `redeploy`, `stop`, `start`, `run-job`, `cancel` |
-| `/environments`, `/deployments` | Environment, log, event, langkah deployment |
-| `/projects`, `/applications`, `/blueprints` | Isi organisasi |
-| `/clusters`, `/registries` | Cluster, agent, namespace, role ECR |
-| `/organizations`, `/teams`, `/roles`, `/role-assignments`, `/audit-logs` | Orang, izin, dan catatan |
-| `/auth`, `/me` | Masuk, sesi, 2FA, terminal |
+| `/ci/environments/…` | For pipelines: `deploy`, `status`, `cleanup`, `extend`, `redeploy`, `stop`, `start`, `run-job`, `cancel` |
+| `/environments`, `/deployments` | Environments, logs, events, deployment steps |
+| `/projects`, `/applications`, `/blueprints` | What an organization holds |
+| `/clusters`, `/registries` | Clusters, agents, namespaces, ECR roles |
+| `/organizations`, `/teams`, `/roles`, `/role-assignments`, `/audit-logs` | People, permissions and records |
+| `/auth`, `/me` | Signing in, sessions, 2FA, terminals |
 
-**Autentikasi.** Bearer token dari terminal (`ephp_`), sesi workflow, atau token CI. Browser memakai cookie, dan perubahan hanya diterima dari `PUBLIC_URL`.
+**Authentication.** A Bearer token from a terminal (`veyp_`), a workflow's session or a CI token. Browsers use a cookie, and may only make changes from `PUBLIC_URL`.
 
-**Kesalahan** selalu berbentuk `{"error": {"code": "…", "message": "…"}}`:
+**Errors** always look like `{"error": {"code": "…", "message": "…"}}`:
 
-| HTTP | `code` | Arti |
+| HTTP | `code` | Meaning |
 |---|---|---|
-| 401 | `unauthorized` | Belum masuk, atau sesinya habis |
-| 403 | `forbidden` | Izin kurang |
-| 404 | `not_found` | Tidak ada, atau kamu tidak punya akses apa pun di sana |
-| 409 | `conflict` | Bentrok dengan keadaan sekarang |
-| 422 | `invalid` | Isian salah |
-| 429 | `rate_limited` | Terlalu sering. Tunggu sesuai `Retry-After` |
-| 500 | `internal` | Kesalahan server. Sertakan `X-Request-Id` saat melapor |
+| 401 | `unauthorized` | Not signed in, or the session has ended |
+| 403 | `forbidden` | Not enough permission |
+| 404 | `not_found` | Does not exist, or you have no access to it at all |
+| 409 | `conflict` | Does not fit the current state |
+| 422 | `invalid` | A field is wrong |
+| 429 | `rate_limited` | Too often. Wait as `Retry-After` says |
+| 500 | `internal` | An error in the server. Mention `X-Request-Id` when you report it |
 
-**Mengulang dengan aman.** Kirim `Idempotency-Key` pada POST untuk environment, blueprint, dan endpoint CI. Permintaan kedua dengan kunci yang sama mendapat jawaban yang pertama. Kunci diingat sehari.
+**Repeating safely.** Send an `Idempotency-Key` with a POST for environments, blueprints and the CI endpoints. A second request with the same key gets the first one's answer. Keys are remembered for a day.

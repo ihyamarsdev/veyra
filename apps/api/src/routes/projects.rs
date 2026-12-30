@@ -5,14 +5,14 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use eph_core::{
+use veyra_core::{
     Error,
     naming::{is_branch, is_hostname, is_repository},
     policy::{Policy, check_child},
 };
-use eph_database::{Application, Build, Deploy, Organization, Project, audit, fetch};
-use eph_environment::Registry;
-use eph_rbac::{self as rbac, Target};
+use veyra_database::{Application, Build, Deploy, Organization, Project, audit, fetch};
+use veyra_environment::Registry;
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, types::Json as Db};
@@ -379,7 +379,7 @@ async fn variables(app: &App, application: Uuid, environment: Option<Uuid>) -> R
     .fetch_all(app.db())
     .await?;
     let open = |r: VariableRow| -> Result<Variable> {
-        let context = eph_environment::variable_context(application, r.environment_id, &r.key);
+        let context = veyra_environment::variable_context(application, r.environment_id, &r.key);
         let value = if r.secret { None } else { Some(app.engine.cipher.open(&context, &r.value_encrypted)?) };
         Ok(Variable { key: r.key, value, secret: r.secret })
     };

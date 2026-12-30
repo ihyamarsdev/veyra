@@ -11,10 +11,10 @@ use axum::{
     http::{HeaderName, StatusCode, header},
     response::{AppendHeaders, IntoResponse, Response},
 };
-use eph_auth::{SESSION_HOURS, password::{self, Outcome}, second_factor};
-use eph_core::{Error, crypto::sha256_hex};
-use eph_database::{audit, audit_person};
-use eph_rbac::{self as rbac, Target};
+use veyra_auth::{SESSION_HOURS, password::{self, Outcome}, second_factor};
+use veyra_core::{Error, crypto::sha256_hex};
+use veyra_database::{audit, audit_person};
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
@@ -36,7 +36,7 @@ pub fn router() -> OpenApiRouter<App> {
 type SignedIn = (AppendHeaders<[(HeaderName, String); 1]>, StatusCode);
 
 async fn sign_in(app: &App, user: Uuid, mfa: bool, visitor: &Visitor) -> Result<SignedIn> {
-    let session = eph_auth::create_session(app.db(), user, mfa, &visitor.address(), &visitor.agent).await?;
+    let session = veyra_auth::create_session(app.db(), user, mfa, &visitor.address(), &visitor.agent).await?;
     let cookie = app.set_cookie("session", &session, i64::from(SESSION_HOURS) * 3600);
     Ok((AppendHeaders([(header::SET_COOKIE, cookie)]), StatusCode::NO_CONTENT))
 }
@@ -91,7 +91,7 @@ async fn login(State(app): State<App>, Attempt(from): Attempt, Json(b): Json<Cre
 
 #[derive(Deserialize, ToSchema)]
 struct Setup {
-    /// From the server's log, or `eph-api setup-code`.
+    /// From the server's log, or `veyra-api setup-code`.
     code: String,
     email: String,
     name: String,

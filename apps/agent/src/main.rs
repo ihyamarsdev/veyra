@@ -12,8 +12,8 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use cluster::Cluster;
 use config::Config;
-use eph_agent_protocol::{Action, FromAgent, HEARTBEAT_SECS, NOT_HERE, OFFLINE_SECS, Operation, Outcome, Plan, Report, Slot, ToAgent, VERSION};
-use eph_core::{crypto::random_token, naming::is_slug, spec::{Hook, Service}, telemetry};
+use veyra_agent_protocol::{Action, FromAgent, HEARTBEAT_SECS, NOT_HERE, OFFLINE_SECS, Operation, Outcome, Plan, Report, Slot, ToAgent, VERSION};
+use veyra_core::{crypto::random_token, naming::is_slug, spec::{Hook, Service}, telemetry};
 use futures::{SinkExt, StreamExt, future::BoxFuture};
 use ledger::{Admission, Entry, Farewell, Ledger};
 use plan::Objects;
@@ -55,7 +55,7 @@ async fn main() -> Result<()> {
     let _telemetry = telemetry::init("agent")?;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = Config::from_env()?;
-    let client = eph_kubernetes::kube::Client::try_default().await.context("no in-cluster credentials")?;
+    let client = veyra_kubernetes::kube::Client::try_default().await.context("no in-cluster credentials")?;
     let ledger = Ledger::load(&client, &config.namespace).await.context("reading the ledger")?;
     info!(environments = ledger.environments.values().filter(|e| !e.gone).count(), "ledger loaded");
     let made = match &config.provision {
@@ -100,7 +100,7 @@ impl Agent {
         let c = &self.cluster;
         let saved = c.secret(IDENTITY).await.context("reading the identity")?.unwrap_or_default();
         let token = std::fs::read_to_string(&c.config.token_file).unwrap_or_default().trim().to_owned();
-        let digest = eph_core::crypto::sha256_hex(&token);
+        let digest = veyra_core::crypto::sha256_hex(&token);
         let known = saved.get("cluster").is_some_and(|id| *id == c.config.cluster_id.to_string());
         if known && saved.get("enrolled").is_some_and(|e| e == "true") {
             return Ok(saved["credential"].clone());

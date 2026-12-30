@@ -5,9 +5,9 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use eph_core::{Error, naming::is_hostname};
-use eph_database::{Cluster, audit, fetch};
-use eph_rbac::{self as rbac, Target};
+use veyra_core::{Error, naming::is_hostname};
+use veyra_database::{Cluster, audit, fetch};
+use veyra_rbac::{self as rbac, Target};
 use serde::Deserialize;
 use serde_json::json;
 use utoipa::ToSchema;
@@ -63,7 +63,7 @@ fn check_server(url: &str) -> Result<()> {
 }
 
 fn check_ca(pem: &str) -> Result<()> {
-    eph_kubernetes::pem_certificates(pem).map(drop).map_err(|e| Error::invalid(format!("ca_certificate: {e}")).into())
+    veyra_kubernetes::pem_certificates(pem).map(drop).map_err(|e| Error::invalid(format!("ca_certificate: {e}")).into())
 }
 
 fn check_domain(d: &str) -> Result<()> {
@@ -117,8 +117,8 @@ async fn create(State(app): State<App>, caller: Caller, Json(b): Json<NewCluster
 }
 
 async fn queue_check(db: &mut sqlx::PgConnection, id: Uuid, correlation: Uuid) -> Result<()> {
-    let trace = eph_core::telemetry::inject();
-    eph_queue::enqueue(db, "reconcile", &format!("cluster:{id}"), json!({"cluster": id}), correlation, trace).await?;
+    let trace = veyra_core::telemetry::inject();
+    veyra_queue::enqueue(db, "reconcile", &format!("cluster:{id}"), json!({"cluster": id}), correlation, trace).await?;
     Ok(())
 }
 

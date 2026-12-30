@@ -310,7 +310,7 @@ enum Service {
 }
 
 fn duration(s: &str) -> Result<Duration, String> {
-    s.parse::<eph_core::policy::Ttl>().ok().and_then(|t| t.duration().to_std().ok()).ok_or_else(|| "expected for example 90s, 25m or 1h".into())
+    s.parse::<veyra_core::policy::Ttl>().ok().and_then(|t| t.duration().to_std().ok()).ok_or_else(|| "expected for example 90s, 25m or 1h".into())
 }
 
 fn usage<T>(why: impl Into<String>) -> Result<T> {

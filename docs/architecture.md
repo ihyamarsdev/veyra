@@ -1,84 +1,83 @@
-# Arsitektur dan pengembangan
+# Architecture and development
 
-## Gambaran
+## Overview
 
 ```mermaid
 flowchart LR
-  D[Dashboard dan CLI] --> A[eph-api]
-  G[GitHub Actions dan webhook] --> A
-  A --> P[(PostgreSQL<br>state dan antrean)]
-  S[eph-scheduler] --> P
-  P --> W[eph-worker]
-  W -->|cluster langsung| K[Kubernetes API]
-  W -->|perintah lewat database| A
-  E[eph-agent di cluster] -->|WebSocket keluar| A
-  E --> N[Namespace preview]
+  D[Dashboard and CLI] --> A[veyra-api]
+  G[GitHub Actions and webhooks] --> A
+  A --> P[(PostgreSQL<br>state and queue)]
+  S[veyra-scheduler] --> P
+  P --> W[veyra-worker]
+  W -->|direct clusters| K[Kubernetes API]
+  W -->|orders through the database| A
+  E[veyra-agent in a cluster] -->|outgoing WebSocket| A
+  E --> N[Preview namespaces]
   W --> R[ECR, GitHub, Doppler, Slack]
 ```
 
-Prinsipnya:
+The principles:
 
-- **PostgreSQL adalah sumber kebenaran.** Perubahan keadaan dan pekerjaan yang mengikutinya disimpan dalam satu transaksi, sehingga tidak ada pekerjaan yang hilang atau berjalan tanpa dasar.
-- **Satu pintu.** Dashboard, CLI, webhook, dan jadwal semuanya lewat `Engine::deploy` di `crates/environment`.
-- **Setiap pekerjaan bisa diulang** dari titik mana pun setelah proses mati.
-- **Reconciler** membandingkan cluster dengan database dan membereskan selisihnya.
+- **PostgreSQL is the source of truth.** A change of state and the work that follows from it are saved in one transaction, so no work is lost or done without cause.
+- **One door.** The dashboard, CLI, webhooks and schedules all go through `Engine::deploy` in `crates/environment`.
+- **Any work can be repeated** from any point after a process died.
+- **A reconciler** compares clusters with the database and settles the differences.
 
-## Perjalanan satu deployment
+## What happens in a deployment
 
-1. API memeriksa izin dan aturan, menyimpan environment dan deployment, lalu memasukkan job `deploy` ke antrean.
-2. Worker mengambil job, meminjam satu namespace kosong, mencari digest setiap image di ECR, dan menghitung variabel.
-3. Worker menyimpan perintah `apply`. API mengirimkannya ke agent lewat WebSocket yang dibuka agent.
-4. Agent memeriksa perintah terhadap setelannya sendiri, mencatatnya di ledger, lalu menjalankan stage demi stage sambil melaporkan langkahnya.
-5. Setelah verifikasi lulus, statusnya menjadi `ready`, dan status GitHub serta notifikasi dikirim oleh job terpisah supaya tidak menghambat.
+1. The API checks permissions and rules, saves the environment and deployment, and puts a `deploy` job in the queue.
+2. A worker takes the job, leases a free namespace, looks up the digest of each image in ECR, and works out the variables.
+3. The worker saves an `apply` order. The API sends it to the agent over the WebSocket the agent opened.
+4. The agent checks the order against its own settings, writes it in its ledger, then goes through the stages while reporting each step.
+5. Once verification passes, the status becomes `ready`. Separate jobs send the GitHub status and notifications, so they hold nothing up.
 
-## Isi repository
+## What is where
 
-| Path | Isi |
+| Path | Contents |
 |---|---|
-| `apps/api` | REST API, dashboard, koneksi agent, webhook |
-| `apps/worker`, `apps/scheduler` | Menjalankan antrean; pekerjaan berkala |
-| `apps/agent` | Agent, dan `eph-agent provision` untuk membuat namespace |
+| `apps/api` | REST API, dashboard, agent connections, webhooks |
+| `apps/worker`, `apps/scheduler` | Works through the queue; does what recurs |
+| `apps/agent` | The agent, and `veyra-agent provision` which makes namespaces |
 | `apps/cli` | `veyra` |
-| `crates/environment` | Engine, status, job, reconciler, notifikasi, penggantian kunci |
-| `crates/core` | Spec blueprint, aturan, penamaan, enkripsi. Tidak bergantung pada database atau Kubernetes |
-| `crates/rbac`, `crates/auth` | Izin; password, 2FA, SSO, identitas workflow |
-| `crates/database`, `crates/job-queue` | Tipe tabel; antrean di PostgreSQL |
-| `crates/kubernetes`, `crates/github`, `crates/registry` | Satu-satunya kode yang bicara dengan masing-masing |
-| `crates/agent-protocol` | Pesan antara Veyra dan agent, sekarang versi 3 |
+| `crates/environment` | Engine, statuses, jobs, reconciler, notifications, key replacement |
+| `crates/core` | Blueprint spec, rules, naming, encryption. Depends on neither database nor Kubernetes |
+| `crates/rbac`, `crates/auth` | Permissions; passwords, 2FA, SSO, workflow identities |
+| `crates/database`, `crates/job-queue` | Table types; the queue in PostgreSQL |
+| `crates/kubernetes`, `crates/github`, `crates/registry` | The only code that talks to each of them |
+| `crates/agent-protocol` | Messages between Veyra and the agent, now at version 3 |
 | `frontend` | Dashboard: React, TypeScript, Vite, Tailwind |
-| `migrations` | Migrasi SQL, berjalan sendiri saat proses mulai |
-| `integrations` | Action dan workflow GitHub |
-| `deploy` | Chart Helm, contoh GitOps, Terraform role ECR, lingkungan lokal |
-| `scripts` | Demo dan uji menyeluruh |
+| `migrations` | SQL migrations, run by the processes when they start |
+| `integrations` | GitHub action and workflows |
+| `deploy` | Helm charts, a GitOps example, Terraform for the ECR role, local development |
+| `scripts` | The demo and end-to-end tests |
 
-## Menjalankan tes
+## Running the tests
 
-| Perintah | Yang diuji | Perkiraan waktu |
+| Command | Tests | Takes about |
 |---|---|---|
-| `cargo test --workspace` | API dan engine terhadap PostgreSQL sungguhan. Isi `TEST_DATABASE_URL` dengan server tempat database boleh dibuat | 1 menit setelah dikompilasi |
-| `cd frontend && npm test` | Pengubahan blueprint oleh form | detik |
-| `node --test integrations/github-action/` | GitHub Action | detik |
-| `node --test scripts/` | Pembaca daftar library | detik |
-| `scripts/e2e.sh` | Semuanya, di PostgreSQL dan k3d sekali pakai | sekitar 20 menit |
-| `scripts/e2e-floci.sh` | Jalur AWS, di EKS, ECR, dan IAM tiruan | sekitar 7 menit lebih |
+| `cargo test --workspace` | API and engine against a real PostgreSQL. Set `TEST_DATABASE_URL` to a server where databases may be created | 1 minute once compiled |
+| `cd frontend && npm test` | How the forms change a blueprint | seconds |
+| `node --test scripts/` | Reading the lists of libraries | seconds |
+| `scripts/e2e.sh` | Everything, on a throwaway PostgreSQL and k3d | 20 minutes |
+| `scripts/e2e-floci.sh` | The AWS path, on an emulated EKS, ECR and IAM | 7 minutes or more |
 
-Tes yang memerlukan cluster dilewati kecuali lewat skripnya. `scripts/e2e.sh` memakai kubeconfig sendiri dan tidak menyentuh context kamu. Pakai `ONLY=<nama tes>` untuk satu tes, dan `KEEP=1` supaya cluster-nya tidak dihapus.
+Tests that need a cluster are skipped unless run through the scripts. `scripts/e2e.sh` uses a kubeconfig of its own and does not touch your context. `ONLY=<test name>` runs one test, and `KEEP=1` keeps the cluster.
 
-EKS tiruan membuktikan IAM, pengambilan image, dan isolasi. Ia tidak membuktikan VPC, load balancer, DNS, atau sertifikat yang sebenarnya.
+The emulated EKS proves IAM, pulling images and isolation. It does not prove a real VPC, load balancer, DNS or certificate.
 
-Sebelum commit:
+CI runs the first three, clippy, both charts and the image build. Before a commit:
 
 ```sh
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 (cd frontend && npm run build && npm test)
 ```
 
-## Kebiasaan di kode ini
+## Habits in this code
 
-- **Tabel atau kolom baru:** tambah file baru di `migrations`; jangan mengubah yang sudah ada. Proses versi lama masih berjalan sebentar saat pembaruan.
-- **Kolom terenkripsi baru:** daftarkan juga di `crates/environment/src/keys.rs`, supaya ikut saat `MASTER_KEY` diganti. Tes `the_master_key_is_replaced` gagal kalau lupa.
-- **Izin baru:** tambah di `crates/rbac`, dan beri ke role yang sudah ada lewat migrasi.
-- **Pesan agent baru:** agent versi lama masih harus dilayani. Naikkan versi protokol kalau maknanya berubah.
-- **Agent melaporkan catatannya** (`Report.held`) di setiap heartbeat, dan `recall` di `apps/api/src/routes/agents.rs` mencocokkannya. Database harus selalu tahu lebih dulu dari agent: simpan perubahan sebelum mengirimnya, dan lepas namespace setelah agent selesai.
-- **Kejadian environment** selalu lewat `transition` atau `event` di `status.rs`. Notifikasi menggantung di sana.
-- Komentar `shortcut:` menandai jalan pintas yang disengaja, beserta kapan harus diganti.
+- **A new table or column:** add a file to `migrations`; never change one that exists. Processes of the old version keep running for a moment during an upgrade.
+- **A new encrypted column:** also list it in `crates/environment/src/keys.rs`, so that it takes part when `MASTER_KEY` is replaced. The test `the_master_key_is_replaced` fails if you forget.
+- **A new permission:** add it to `crates/rbac`, and give it to existing roles in a migration.
+- **A new agent message:** older agents must still be served. Raise the protocol version if a meaning changes.
+- **Agents report their ledger** (`Report.held`) with every heartbeat, and `recall` in `apps/api/src/routes/agents.rs` compares it. The database must always know before the agent does: save a change before sending it, and release a namespace after the agent is done.
+- **Events of environments** always go through `transition` or `event` in `status.rs`. Notifications hang on them.
+- A `shortcut:` comment marks a deliberate shortcut, and says when to replace it.

@@ -2,22 +2,22 @@
 use crate::{DeployRequest, Engine, Scope, Trigger, agents::workload, blocked, is_online, renewing, shared_context, status::event, transition, variable_context};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use eph_agent_protocol::{Action, Outcome, Plan, Slot, Source, Step, StepStatus};
-use eph_core::{
+use veyra_agent_protocol::{Action, Outcome, Plan, Slot, Source, Step, StepStatus};
+use veyra_core::{
     Error,
     crypto::sha256_hex,
     git::{Change, GitEvent},
     policy::{Cpu, Memory, Policy, Quota},
     spec::{Service, Spec},
 };
-use eph_database::{Build, Cluster, Deployment, Environment, fetch};
-use eph_kubernetes::{
+use veyra_database::{Build, Cluster, Deployment, Environment, fetch};
+use veyra_kubernetes::{
     EnvironmentSpec, Rollout, WorkloadSpec,
     build::{self, BuildSpec, BuildStatus},
     docker_config,
     kube::Client,
 };
-use eph_queue::Job;
+use veyra_queue::Job;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, types::Json};
@@ -192,7 +192,7 @@ impl Engine {
             port: app.deploy.port,
             ingress_namespace: &w.cluster.ingress_namespace,
         };
-        eph_kubernetes::apply_foundation(w.client(), &spec).await.stage("provision_failed")?;
+        veyra_kubernetes::apply_foundation(w.client(), &spec).await.stage("provision_failed")?;
 
         let registry = match &app.registry_encrypted {
             None => None,
@@ -221,12 +221,12 @@ impl Engine {
             ingress_class: &w.cluster.ingress_class,
             tls_cluster_issuer: w.cluster.tls_cluster_issuer.as_deref(),
         };
-        eph_kubernetes::apply_workload(w.client(), &workload).await.stage("deploy_failed")?;
+        veyra_kubernetes::apply_workload(w.client(), &workload).await.stage("deploy_failed")?;
 
         let started = Instant::now();
         loop {
             self.check(w).await?;
-            match eph_kubernetes::rollout(w.client(), &w.env.namespace, eph_kubernetes::APP).await.stage("deploy_failed")? {
+            match veyra_kubernetes::rollout(w.client(), &w.env.namespace, veyra_kubernetes::APP).await.stage("deploy_failed")? {
                 Rollout::Ready => break,
                 Rollout::Failed(m) => return Err(Stop::Failed("health_check_failed", m)),
                 Rollout::Missing => return Err(Stop::Retry("deploy_failed", anyhow!("the deployment disappeared"))),
@@ -596,7 +596,7 @@ impl Engine {
         }
         let client = self.cluster_client(&cluster)?;
         let started = Instant::now();
-        while !eph_kubernetes::delete_namespace(&client, &env.namespace).await? {
+        while !veyra_kubernetes::delete_namespace(&client, &env.namespace).await? {
             if started.elapsed() > Duration::from_secs(300) {
                 bail!("namespace {} is still terminating", env.namespace);
             }
@@ -746,14 +746,14 @@ impl Engine {
                 None => bail!("the cluster's agent did not answer in time"),
             };
         }
-        eph_kubernetes::restart(&self.cluster_client(&cluster)?, &env.namespace).await
+        veyra_kubernetes::restart(&self.cluster_client(&cluster)?, &env.namespace).await
     }
 
     /// Commit status and pull request comment, always describing the present state.
     async fn run_notify(&self, job: &Job) -> Result<()> {
         let id: Uuid = serde_json::from_value(job.payload["environment"].clone())?;
         let (env, _) = self.environment(id).await?;
-        let app = fetch!(&self.db, eph_database::Application, "applications", env.application_id)
+        let app = fetch!(&self.db, veyra_database::Application, "applications", env.application_id)
             .await?
             .context("application is gone")?;
         let permissions = json!({"statuses": "write", "pull_requests": "write"});
@@ -830,7 +830,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn apply_event(&self, app: Uuid, e: &GitEvent, correlation: Uuid) -> eph_core::Result<()> {
+    async fn apply_event(&self, app: Uuid, e: &GitEvent, correlation: Uuid) -> veyra_core::Result<()> {
         let (source, branch, commit) = match &e.change {
             Change::Pushed { branch, commit } => (crate::Source::Branch, branch, commit),
             Change::PullRequestUpdated { from_fork: true, number, .. } => {
@@ -875,14 +875,14 @@ impl Engine {
     }
 
     /// Whether the provider has the branch right now.
-    pub async fn branch_exists(&self, application: Uuid, branch: &str) -> eph_core::Result<bool> {
-        let app = fetch!(&self.db, eph_database::Application, "applications", application).await.context("loading application")?;
+    pub async fn branch_exists(&self, application: Uuid, branch: &str) -> veyra_core::Result<bool> {
+        let app = fetch!(&self.db, veyra_database::Application, "applications", application).await.context("loading application")?;
         let app = app.ok_or(Error::NotFound("application"))?;
         let token = self.git_token(app.organization_id, &app.repository, json!({"contents": "read"})).await?;
         Ok(self.github.branch_head(token.as_deref(), &app.repository, branch).await?.is_some())
     }
 
-    async fn source_gone(&self, app: Uuid, matching: &'static str, value: &str, e: &GitEvent, correlation: Uuid) -> eph_core::Result<()> {
+    async fn source_gone(&self, app: Uuid, matching: &'static str, value: &str, e: &GitEvent, correlation: Uuid) -> veyra_core::Result<()> {
         let mut tx = self.db.begin().await.context("begin")?;
         let scope = Scope::load(&mut tx, app).await?;
         // `matching` is one of the two literals above.

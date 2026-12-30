@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/YOUR_ORG/ephemeral-platform
+  repository: ""   # where you pushed the image, see docs/configuration.md
   tag: ""          # defaults to the chart's appVersion
 
 # Name of an existing Secret whose keys are environment variables. Required keys:
@@ -8,7 +8,7 @@ image:
 #   OIDC_CLIENT_SECRET
 # and with the GitHub App also:
 #   GITHUB_APP_PRIVATE_KEY, GITHUB_APP_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET
-existingSecret: ephemeral-platform
+existingSecret: veyra
 
 # Non-secret configuration, see docs/configuration.md. PUBLIC_URL is derived from the host.
 # For single sign-on set OIDC_ISSUER and OIDC_CLIENT_ID.
@@ -32,10 +32,10 @@ metrics:
   allowFrom: []
 
 ingress:
-  host: platform.example.com
+  host: veyra.example.com
   className: ""
   annotations: {}
-  tlsSecretName: ephemeral-platform-tls
+  tlsSecretName: veyra-tls
 
 resources:
   requests: {cpu: 50m, memory: 64Mi}

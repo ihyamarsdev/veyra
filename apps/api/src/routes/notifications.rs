@@ -6,10 +6,10 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use eph_core::{Error, crypto::random_token};
-use eph_database::audit;
-use eph_environment::{EVENTS, channel_context};
-use eph_rbac::{self as rbac, Target};
+use veyra_core::{Error, crypto::random_token};
+use veyra_database::audit;
+use veyra_environment::{EVENTS, channel_context};
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
@@ -88,7 +88,7 @@ async fn create(State(app): State<App>, caller: Caller, Path(org): Path<Uuid>, J
     }
     let url = app.engine.outside.check(&b.url).map_err(Error::invalid)?;
     let (id, cipher) = (Uuid::new_v4(), &app.engine.cipher);
-    let signing_secret = (b.kind == "webhook").then(|| random_token("ephw_"));
+    let signing_secret = (b.kind == "webhook").then(|| random_token("veyw_"));
     let mut tx = app.db().begin().await?;
     // Two at once: the second waits, and counts the first.
     sqlx::query("select 1 from organizations where id = $1 for update").bind(org).execute(&mut *tx).await?;

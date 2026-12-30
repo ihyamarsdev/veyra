@@ -1,5 +1,5 @@
 //! Deny by default. A grant at some scope covers that resource and everything below it.
-use eph_core::{Error, Result};
+use veyra_core::{Error, Result};
 use sqlx::{FromRow, PgConnection, PgPool};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -247,8 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn default_matrix_matches_the_prd() {
-        // Rows of PRD 13.5: Owner, Admin, Platform Engineer, Developer, QA, Viewer.
+    fn built_in_roles_get_what_they_should() {
+        // In this order: Owner, Admin, Platform Engineer, Developer, QA, Viewer.
         let rows = [
             (ORG_UPDATE, [1, 1, 0, 0, 0, 0]),
             (MEMBERS_MANAGE, [1, 1, 0, 0, 0, 0]),

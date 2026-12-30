@@ -1,5 +1,5 @@
 {{- $root := . }}
-{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- $image := printf "%s:%s" (required "image.repository is required" .Values.image.repository) (.Values.image.tag | default .Chart.AppVersion) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -48,7 +48,7 @@ spec:
       containers:
         - name: {{ $name }}
           image: {{ $image }}
-          command: [eph-{{ $name }}]
+          command: [veyra-{{ $name }}]
           envFrom:
             - configMapRef: {name: {{ $root.Release.Name }}}
             - secretRef: {name: {{ $root.Values.existingSecret }}}

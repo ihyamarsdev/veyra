@@ -1,17 +1,19 @@
 [package]
-name = "eph-environment"
+name = "veyra-environment"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-eph-core.workspace = true
-eph-database.workspace = true
-eph-queue.workspace = true
-eph-registry.workspace = true
-eph-agent-protocol.workspace = true
-eph-github.workspace = true
-eph-kubernetes.workspace = true
+veyra-core.workspace = true
+veyra-database.workspace = true
+veyra-queue.workspace = true
+veyra-registry.workspace = true
+veyra-agent-protocol.workspace = true
+veyra-github.workspace = true
+veyra-kubernetes.workspace = true
 anyhow.workspace = true
 utoipa.workspace = true
 chrono.workspace = true

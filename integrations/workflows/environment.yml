@@ -24,8 +24,8 @@ concurrency:
 env:
   VEYRA_API_URL: https://VEYRA_HOST
   VEYRA_PROJECT: SERVICE
-  AWS_REGION: ap-southeast-3
-  IMAGE: ACCOUNT.dkr.ecr.ap-southeast-3.amazonaws.com/SERVICE
+  AWS_REGION: REGION
+  IMAGE: ACCOUNT.dkr.ecr.REGION.amazonaws.com/SERVICE
 
 jobs:
   run:
@@ -57,7 +57,7 @@ jobs:
             docker build -t "$IMAGE:$SHA" .
             docker push "$IMAGE:$SHA"
           }
-      - uses: YOUR_ORG/setup-veyra@v1
+      - uses: ihyamarsdev/veyra/integrations/setup-veyra@main
       - env:
           SHA: ${{ steps.git.outputs.sha }}
         run: |

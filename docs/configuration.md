@@ -1,164 +1,164 @@
-# Instalasi dan pengaturan
+# Installation and settings
 
-## Yang diperlukan
+## What you need
 
-- Kubernetes untuk menjalankan Veyra sendiri, dengan ingress controller dan sertifikat TLS
-- PostgreSQL 15 atau lebih baru
-- Registry untuk image Veyra
+- Kubernetes to run Veyra itself, with an ingress controller and a TLS certificate
+- PostgreSQL 15 or newer
+- A registry for Veyra's image
 
-## Memasang
+## Installing
 
-1. Buat database PostgreSQL.
-2. Bangun dan kirim image:
+1. Create a PostgreSQL database.
+2. Build and push the image. There is no published one yet:
    ```sh
-   docker build -t REGISTRY/ephemeral-platform:0.1.0 .
-   docker push REGISTRY/ephemeral-platform:0.1.0
+   docker build -t REGISTRY/veyra:0.1.0 .
+   docker push REGISTRY/veyra:0.1.0
    ```
-3. Buat Secret berisi setelan rahasia. Simpan `MASTER_KEY` juga di luar cluster:
+3. Create a Secret with the confidential settings. Keep `MASTER_KEY` outside the cluster too:
    ```sh
-   kubectl create secret generic ephemeral-platform \
+   kubectl create secret generic veyra \
      --from-literal=DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DATABASE' \
      --from-literal=MASTER_KEY="$(openssl rand -base64 32)"
    ```
-4. Pasang chart:
+4. Install the chart:
    ```sh
-   helm install platform deploy/helm/ephemeral-platform \
-     --set image.repository=REGISTRY/ephemeral-platform --set image.tag=0.1.0 \
+   helm install veyra deploy/helm/veyra \
+     --set image.repository=REGISTRY/veyra --set image.tag=0.1.0 \
      --set ingress.host=veyra.example.com
    ```
-5. Ambil link untuk akun pertama dari log, lalu buka:
+5. Take the link for the first account from the log, and open it:
    ```sh
-   kubectl logs deploy/platform-api | grep 'create the first account'
+   kubectl logs deploy/veyra-api | grep 'create the first account'
    ```
-   Link itu membawa kode setup, sehingga orang lain yang lebih dulu membuka alamatnya tidak bisa mengambil alih. `eph-api setup-code` di dalam container API mencetak kodenya lagi.
-6. Buat organisasi. Kamu menjadi Owner-nya.
+   The link carries a setup code, so that nobody who finds the address first can take over. `veyra-api setup-code` in the API's container prints the code again.
+6. Create an organization. You become its Owner.
 
-Semua proses menjalankan migrasi database sendiri saat mulai.
+Every process runs the database migrations by itself when it starts.
 
-## Setelan
+## Settings
 
-Setelan rahasia masuk ke Secret, sisanya ke `config` pada values chart. `PUBLIC_URL` dan `TRUST_PROXY` sudah diatur chart.
+Confidential settings go into the Secret, the others into `config` in the chart's values. The chart already sets `PUBLIC_URL` and `TRUST_PROXY`.
 
-### Wajib
+### Required
 
-| Variabel | Dipakai | Keterangan |
+| Variable | Used by | Notes |
 |---|---|---|
-| `DATABASE_URL` | semua | Rahasia |
-| `MASTER_KEY` | semua | Rahasia. Mengenkripsi semua secret yang disimpan. **Kalau hilang, semua secret itu ikut hilang.** Cara menggantinya ada di [Operasional](operations.md#mengganti-master_key) |
-| `PUBLIC_URL` | api, worker | Alamat yang dibuka orang. Perubahan dari alamat lain ditolak, dan link di notifikasi memakainya |
+| `DATABASE_URL` | all | Confidential |
+| `MASTER_KEY` | all | Confidential. Encrypts every stored secret. **If it is lost, so are all those secrets.** [Operations](operations.md#replacing-master_key) says how to replace it |
+| `PUBLIC_URL` | api, worker | The address people open. Changes from any other address are refused, and links in notifications use it |
 
-### Masuk
+### Signing in
 
-| Variabel | Dipakai | Keterangan |
+| Variable | Used by | Notes |
 |---|---|---|
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | api | Single sign-on. Isi semua atau tidak sama sekali |
-| `PASSWORD_LOGIN` | api | Bawaan `true` tanpa SSO, `false` dengan SSO |
-| `CLUSTER_ADMIN_MFA` | api | `true`: mengelola cluster memerlukan sesi dengan faktor kedua |
-| `CI_OIDC_AUDIENCE` | api | Bawaan `PUBLIC_URL` |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | api | Single sign-on. Set all or none |
+| `PASSWORD_LOGIN` | api | `true` without SSO, `false` with it, unless set |
+| `CLUSTER_ADMIN_MFA` | api | `true`: managing clusters needs a session with a second factor |
+| `CI_OIDC_AUDIENCE` | api | `PUBLIC_URL` unless set |
 
 ### GitHub
 
-| Variabel | Dipakai | Keterangan |
+| Variable | Used by | Notes |
 |---|---|---|
-| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | semua | Isi semua atau tidak sama sekali |
-| `GITHUB_WEBHOOK_SECRET` | api | Tanpa ini webhook dijawab 404 |
-| `GITHUB_URL`, `GITHUB_API_URL`, `GITHUB_OIDC_ISSUER` | semua | Untuk GitHub Enterprise Server |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | all | Set all or none |
+| `GITHUB_WEBHOOK_SECRET` | api | Without it, webhooks get a 404 |
+| `GITHUB_URL`, `GITHUB_API_URL`, `GITHUB_OIDC_ISSUER` | all | For GitHub Enterprise Server |
 
-### Lainnya
+### Others
 
-| Variabel | Dipakai | Keterangan |
+| Variable | Used by | Notes |
 |---|---|---|
-| `MASTER_KEY_PREVIOUS` | semua | Rahasia. Hanya selama mengganti `MASTER_KEY` |
-| `TRUST_PROXY` | api | `true` di belakang tepat satu proxy yang mengisi `X-Forwarded-For`. Tanpa ini, alamat IP yang tercatat adalah milik proxy |
-| `REQUESTS_PER_MINUTE` | api | Per alamat dan per replika, bawaan 600 |
-| `PRIVATE_WEBHOOKS` | api, worker | `true`: notifikasi boleh ke alamat internal dan HTTP biasa. Siapa pun yang bisa mengatur organisasi lalu dapat menjangkau layanan di jaringan kalian |
-| `DOPPLER_API_URL` | semua | Bawaan `https://api.doppler.com`. Ubah hanya untuk lewat proxy |
-| `WORKER_CONCURRENCY` | worker | Bawaan 8 |
-| `LISTEN_ADDR` | api | Bawaan `0.0.0.0:8080` |
-| `METRICS_ADDR` | api | Bawaan `0.0.0.0:9090`. Tertutup oleh chart, lihat [memberi akses ke Prometheus](operations.md#memberi-akses-ke-prometheus) |
-| `STATIC_DIR` | api | Folder dashboard. Sudah diatur di image |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | semua | Menyalakan trace lewat OTLP/HTTP |
-| `RUST_LOG` | semua | Bawaan `info` |
+| `MASTER_KEY_PREVIOUS` | all | Confidential. Only while replacing `MASTER_KEY` |
+| `TRUST_PROXY` | api | `true` behind exactly one proxy that sets `X-Forwarded-For`. Without it, recorded IP addresses are the proxy's |
+| `REQUESTS_PER_MINUTE` | api | Per address and per replica, 600 unless set |
+| `PRIVATE_WEBHOOKS` | api, worker | `true`: notifications may go to internal addresses and plain HTTP. Anyone who can manage an organization can then reach services in your network |
+| `DOPPLER_API_URL` | all | `https://api.doppler.com` unless set. Only change it to go through a proxy |
+| `WORKER_CONCURRENCY` | worker | 8 unless set |
+| `LISTEN_ADDR` | api | `0.0.0.0:8080` unless set |
+| `METRICS_ADDR` | api | `0.0.0.0:9090` unless set. Closed by the chart, see [giving Prometheus access](operations.md#giving-prometheus-access) |
+| `STATIC_DIR` | api | Folder of the dashboard. Set in the image |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | all | Turns on traces over OTLP/HTTP |
+| `RUST_LOG` | all | `info` unless set |
 
-## Identitas AWS untuk worker
+## An AWS identity for the worker
 
-Diperlukan kalau ada cluster EKS, supaya worker bisa memakai [role ECR](clusters.md#langkahnya). Tidak ada access key yang disimpan. Chart membuat ServiceAccount `<rilis>-worker`, misalnya `platform-worker`.
+Needed with an EKS cluster, so that the worker can use the [ECR role](clusters.md#steps). No access key is stored. The chart makes a ServiceAccount `<release>-worker`, for example `veyra-worker`.
 
-1. Buat role IAM untuk worker. Izinnya cukup `sts:AssumeRole` pada role ECR yang didaftarkan di Veyra.
-2. Hubungkan role itu dengan ServiceAccount worker:
-   - **IRSA:** beri anotasi di values chart, dan izinkan ServiceAccount itu di trust policy role-nya:
+1. Create an IAM role for the worker. All it needs is `sts:AssumeRole` on the ECR roles registered in Veyra.
+2. Connect that role to the worker's ServiceAccount:
+   - **IRSA:** add an annotation in the chart's values, and allow that ServiceAccount in the role's trust policy:
      ```yaml
      worker:
        serviceAccountAnnotations:
          eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/veyra-worker
      ```
-   - **EKS Pod Identity:** buat association untuk ServiceAccount itu. Anotasi tidak diperlukan.
-3. Klik **Test** di **Clusters → Registries**. Hasilnya menyebut identitas yang dipakai worker; isi itu sebagai `trusted_principal_arn` pada Terraform role ECR.
+   - **EKS Pod Identity:** create an association for that ServiceAccount. It needs no annotation.
+3. Click **Test** under **Clusters → Registries**. The result names the identity the worker uses; put it in `trusted_principal_arn` in the Terraform of the ECR role.
 
-Kalau Veyra berjalan di luar AWS, berikan kredensial lewat variabel `AWS_*` di Secret.
+If Veyra runs outside AWS, give it credentials through `AWS_*` variables in the Secret.
 
-## Akun dan izin
+## Accounts and permissions
 
-### Menambah orang
+### Adding people
 
-Di **Access → Add person**, isi emailnya. Veyra menampilkan link undangan yang berlaku sekali, selama tiga hari. Veyra tidak mengirim email, jadi kirim sendiri link itu secara pribadi. Orang baru tidak melihat apa pun sampai kamu memberi role lewat **Give access**.
+Under **Access → Add person**, fill in an email address. Veyra shows an invitation link that works once, for three days. Veyra sends no email, so pass the link on privately. New people see nothing until you give them a role with **Give access**.
 
-Role bisa diberikan untuk seluruh organisasi, satu project, satu aplikasi, atau satu environment, dan berlaku juga untuk semua di bawahnya. Memberi role ke **team** berlaku untuk semua anggotanya.
+A role can be given for a whole organization, a project, an application or one environment, and covers everything below it. A role given to a **team** covers all its members.
 
-### Role bawaan
+### Built-in roles
 
-| Kemampuan | Owner | Admin | Platform Engineer | Developer | QA Engineer | Viewer |
+| Can | Owner | Admin | Platform Engineer | Developer | QA Engineer | Viewer |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
-| Melihat project, blueprint, environment | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Membaca log | ✓ | ✓ | ✓ | ✓ | ✓ | |
-| Membuat, men-deploy, menghapus environment | ✓ | ✓ | ✓ | ✓ | | |
-| Mengubah aplikasi dan blueprint | ✓ | ✓ | ✓ | ✓ | | |
-| Menghapus blueprint, membuat project | ✓ | ✓ | ✓ | | | |
-| Mengelola cluster dan namespace | ✓ | ✓ | ✓ | | | |
-| Melihat Activity | ✓ | ✓ | ✓ | | | |
-| Mengatur orang, role, dan setelan organisasi | ✓ | ✓ | | | | |
-| Menghapus organisasi | ✓ | | | | | |
+| See projects, blueprints, environments | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Read logs | ✓ | ✓ | ✓ | ✓ | ✓ | |
+| Create, deploy, delete environments | ✓ | ✓ | ✓ | ✓ | | |
+| Change applications and blueprints | ✓ | ✓ | ✓ | ✓ | | |
+| Delete blueprints, create projects | ✓ | ✓ | ✓ | | | |
+| Manage clusters and namespaces | ✓ | ✓ | ✓ | | | |
+| See Activity | ✓ | ✓ | ✓ | | | |
+| Manage people, roles and organization settings | ✓ | ✓ | | | | |
+| Delete the organization | ✓ | | | | | |
 
-Di **Access → Roles** kamu bisa mengubah role ini atau membuat yang baru. Tidak ada yang bisa memberi izin yang tidak ia miliki sendiri, dan organisasi selalu punya minimal satu Owner.
+Under **Access → Roles** you can change these or make your own. Nobody can give a permission they do not have, and an organization always keeps at least one Owner.
 
-### Lupa password atau kehilangan 2FA
+### A lost password or second factor
 
-| Keadaan | Jalan keluar |
+| Situation | Way out |
 |---|---|
-| Lupa password | Admin membuat **New password link** di Access |
-| Ponsel hilang, kode cadangan ada | Masuk dengan salah satu kode cadangan |
-| Ponsel dan kode cadangan hilang | Admin mengklik **Turn off two-step** di Access, setelah memastikan itu benar orangnya |
-| Satu-satunya Owner terkunci | Jalankan perintah di bawah di dalam container API |
+| Forgotten password | An admin makes a **New password link** under Access |
+| Lost phone, recovery codes at hand | Sign in with one of the recovery codes |
+| Lost phone and codes | An admin clicks **Turn off two-step** under Access, after making sure it really is that person |
+| The only Owner is locked out | Run one of the commands below in the API's container |
 
 ```sh
-eph-api password-link owner@example.com
-eph-api second-factor-off owner@example.com
+veyra-api password-link owner@example.com
+veyra-api second-factor-off owner@example.com
 ```
 
 ### Single sign-on
 
-Buat OIDC client dengan redirect URI `https://<host>/api/v1/auth/callback`, lalu isi variabel `OIDC_*`. Penyedianya harus mengirim `email` yang terverifikasi.
+Create an OIDC client with the redirect URI `https://<host>/api/v1/auth/callback`, then set the `OIDC_*` variables. The provider must send a verified `email`.
 
-- Login password mati, kecuali `PASSWORD_LOGIN=true`.
-- Orang yang pertama kali masuk lewat SSO mempertahankan role-nya, dan password lamanya dihapus.
-- Faktor kedua diatur oleh penyedia SSO, bukan Veyra.
-- Siapa pun yang diloloskan penyedia bisa membuat organisasi sendiri. Batasi aksesnya di sana.
+- Signing in with a password is off, unless `PASSWORD_LOGIN=true`.
+- Someone who signs in through SSO for the first time keeps their roles, and their old password is removed.
+- The SSO provider handles the second factor, not Veyra.
+- Anyone the provider lets through can create an organization of their own. Limit access there.
 
 ## GitHub App
 
-Diperlukan untuk webhook, repository privat, serta status dan komentar pull request. Tanpa App, workflow, API, dan repository publik tetap berfungsi.
+Needed for webhooks, private repositories, and statuses and comments on pull requests. Workflows, the API and public repositories work without it.
 
-Buat GitHub App dengan:
+Create a GitHub App with:
 
-- Izin repository: Contents (read), Commit statuses (write), Pull requests (write)
-- Event: Push, Pull request, Delete
-- Webhook `https://<host>/api/v1/webhooks/github`, dengan secret
-- Callback `https://<host>/api/v1/integrations/github/callback`, dengan "Request user authorization (OAuth) during installation" menyala
+- Repository permissions: Contents (read), Commit statuses (write), Pull requests (write)
+- Events: Push, Pull request, Delete
+- Webhook `https://<host>/api/v1/webhooks/github`, with a secret
+- Callback `https://<host>/api/v1/integrations/github/callback`, with "Request user authorization (OAuth) during installation" turned on
 
-Isi variabel `GITHUB_*`, lalu buka **Settings → GitHub → Connect GitHub**.
+Set the `GITHUB_*` variables, then open **Settings → GitHub → Connect GitHub**.
 
-## Berikutnya
+## Next
 
-- [Menghubungkan cluster](clusters.md)
-- [Backup, pemantauan, dan pembaruan](operations.md)
-- [Batas keamanan yang perlu diketahui](security.md)
+- [Connecting a cluster](clusters.md)
+- [Backups, monitoring and upgrades](operations.md)
+- [Limits to its security](security.md)

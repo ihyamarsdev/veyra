@@ -9,9 +9,9 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{AppendHeaders, IntoResponse, Redirect},
 };
-use eph_auth::{SESSION_HOURS, ci, oidc::LoginState};
-use eph_core::{Error, crypto::sha256_hex};
-use eph_rbac::Grants;
+use veyra_auth::{SESSION_HOURS, ci, oidc::LoginState};
+use veyra_core::{Error, crypto::sha256_hex};
+use veyra_rbac::Grants;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
@@ -57,9 +57,9 @@ async fn callback(State(app): State<App>, from: Visitor, headers: HeaderMap, Que
         tracing::warn!("login refused: {e:#}");
         Error::forbidden("the identity provider's answer was not accepted")
     })?;
-    let session = eph_auth::create_session(app.db(), user, mfa, &from.address(), &from.agent).await?;
+    let session = veyra_auth::create_session(app.db(), user, mfa, &from.address(), &from.agent).await?;
     let how = json!({"with": "single sign-on", "second_factor": mfa, "address": from.address()});
-    eph_database::audit_person(app.db(), user, "session.start", how).await?;
+    veyra_database::audit_person(app.db(), user, "session.start", how).await?;
     let max_age = i64::from(SESSION_HOURS) * 3600;
     Ok((
         AppendHeaders([
@@ -73,7 +73,7 @@ async fn callback(State(app): State<App>, from: Visitor, headers: HeaderMap, Que
 #[utoipa::path(post, path = "/auth/logout", responses((status = 204)))]
 async fn logout(State(app): State<App>, _: Caller, headers: HeaderMap) -> Result<impl IntoResponse> {
     if let Some(session) = cookie(&headers, &app.cookie_name("session")) {
-        eph_auth::delete_session(app.db(), &session).await?;
+        veyra_auth::delete_session(app.db(), &session).await?;
     }
     if let Some(token) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ")) {
         sqlx::query("delete from user_tokens where token_hash = $1").bind(sha256_hex(token)).execute(app.db()).await?;

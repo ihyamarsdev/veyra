@@ -4,12 +4,12 @@ pub mod oidc;
 pub mod password;
 pub mod second_factor;
 
-use eph_core::{
+use veyra_core::{
     Error, Result,
     crypto::{random_token, sha256_hex},
     policy::Ttl,
 };
-use eph_rbac::{Grant, Grants, Target};
+use veyra_rbac::{Grant, Grants, Target};
 use sqlx::{FromRow, PgPool, types::Json};
 use uuid::Uuid;
 
@@ -70,7 +70,7 @@ impl Principal {
 
 /// `address` and `agent` are only for the person to recognize the session by.
 pub async fn create_session(db: &PgPool, user: Uuid, mfa: bool, address: &str, agent: &str) -> anyhow::Result<String> {
-    let token = random_token("ephu_");
+    let token = random_token("veyu_");
     sqlx::query("insert into user_sessions (token_hash, user_id, expires_at, mfa, address, user_agent) values ($1, $2, now() + make_interval(hours => $3), $4, $5, $6)")
         .bind(sha256_hex(&token))
         .bind(user)
@@ -101,11 +101,11 @@ pub async fn user_principal(db: &PgPool, session: &str) -> Result<Principal> {
     if stale {
         sqlx::query("update user_sessions set last_used_at = now() where token_hash = $1").bind(sha256_hex(session)).execute(db).await.map_err(anyhow::Error::from)?;
     }
-    let grants = eph_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
+    let grants = veyra_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
     Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa })
 }
 
-pub const TOKEN_PREFIX: &str = "ephp_";
+pub const TOKEN_PREFIX: &str = "veyp_";
 
 /// A person's own token, for the command line. It can do what the person can, except what asks for
 /// a second factor, which a terminal cannot show.
@@ -118,7 +118,7 @@ pub async fn token_principal(db: &PgPool, token: &str) -> Result<Principal> {
     .await
     .map_err(anyhow::Error::from)?;
     let (id, email) = user.ok_or(Error::Unauthorized)?;
-    let grants = eph_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
+    let grants = veyra_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
     Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa: false })
 }
 

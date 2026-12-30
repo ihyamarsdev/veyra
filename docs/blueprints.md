@@ -1,24 +1,24 @@
-# Blueprint
+# Blueprints
 
-Blueprint adalah resep satu environment: container, database, job seperti migration, urutannya, dan variabelnya. Satu blueprint bisa menghasilkan banyak environment yang terpisah.
+A blueprint is the recipe of an environment: containers, a database, jobs such as migrations, their order and their variables. One blueprint can make many separate environments.
 
 ![Blueprint](images/blueprint.png)
 
-## Alurnya
+## How it goes
 
-1. **Buat** blueprint di Blueprints. Yang pertama di sebuah project menjadi **Default**, dipakai saat workflow tidak menyebut blueprint.
-2. **Add service** untuk setiap container, database, atau job. Klik kartunya untuk mengubah. Setiap simpan masuk ke draft.
-3. **Atur urutan** di tab Stages.
-4. **Publish.** Setiap publish membuat versi baru yang tidak pernah berubah. Yang masih salah ditampilkan di atas gambar, dan form publish menampilkan semua yang berubah sejak versi terakhir.
-5. **Create environment** dari versi itu.
+1. **Create** a blueprint under Blueprints. The first one in a project becomes the **Default**, used when a workflow names none.
+2. **Add service** for every container, database or job. Click its card to change it. Every save goes into the draft.
+3. **Set the order** on the Stages tab.
+4. **Publish.** Each time makes a new version that never changes. Mistakes are listed above the diagram, and the publish form shows what changed since the last version.
+5. **Create environment** from that version.
 
-Mengubah blueprint tidak menyentuh environment yang sudah ada. Di tab **Versions**, **Compare** membandingkan satu versi dengan versi lain atau dengan draft, setelan demi setelan. Urutan penulisan service dan variabel tidak dihitung sebagai perubahan. **Use as draft** mengembalikan versi lama ke draft. Tab **Definition** berisi hal yang sama dalam JSON, termasuk setelan yang tidak ada di form.
+Changing a blueprint does not touch environments that exist. On the **Versions** tab, **Compare** puts a version next to another one or the draft, setting by setting. The order in which services and variables are written does not count as a change. **Use as draft** brings an old version back. The **Definition** tab has the same contents as JSON, including settings the forms do not offer.
 
-Blueprint hanya bisa dijalankan di cluster yang terhubung lewat [agent](clusters.md).
+Blueprints only run in clusters connected through the [agent](clusters.md).
 
-## Contoh lengkap
+## A complete example
 
-Toko dengan PostgreSQL, service tiruan, migration, dan aplikasi yang bisa dibuka:
+A shop with PostgreSQL, a mock service, a migration and an application that can be opened:
 
 ```json
 {
@@ -53,119 +53,119 @@ Toko dengan PostgreSQL, service tiruan, migration, dan aplikasi yang bisa dibuka
 }
 ```
 
-`web` tidak menyebut tag, jadi memakai commit yang sedang di-deploy. `migrate` memakai image yang sama dengan `web`.
+`web` names no tag, so it uses the commit being deployed. `migrate` uses the same image as `web`.
 
-## Service
+## Services
 
-Berlaku untuk semua: nama 1 sampai 30 huruf kecil, angka, dan tanda hubung, diawali huruf. Paling banyak 20 service, dan satu di antaranya boleh database.
+For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, one of which may be a database.
 
 ### Container
 
-| Kolom | Bawaan | Keterangan |
+| Field | Default | Notes |
 |---|---|---|
-| `image` | wajib | Lihat [Image](#image) |
-| `port` | wajib | Port tempat aplikasi mendengarkan |
-| `exposure` | `internal` | `public` membuatnya bisa dibuka lewat alamat environment |
-| `replicas` | `1` | 1 sampai 50, dan tidak melebihi batas di cluster (bawaan 2) |
-| `command`, `args` | dari image | Daftar kata, bukan satu kalimat |
-| `run_as_user` | dari image | Angka, tidak boleh 0. Wajib kalau image memakai nama user |
-| `health` | koneksi TCP | `startup`, `readiness`, `liveness`, dan `verify` |
-| `resources` | dari cluster | `requests` dan `limits` untuk `cpu` dan `memory`. Jumlahnya menentukan [namespace mana yang cukup](clusters.md#kuota-cpu-dan-memori) |
-| `variables` | kosong | Lihat [Variabel](#variabel) |
-| `depends_on` | kosong | Service yang harus siap lebih dulu |
-| `required` | `true` | `false`: kegagalannya hanya peringatan |
+| `image` | required | See [Images](#images) |
+| `port` | required | The port the application listens on |
+| `exposure` | `internal` | `public` makes it open at the environment's address |
+| `replicas` | `1` | 1 to 50, and no more than the cluster allows (2 unless changed) |
+| `command`, `args` | from the image | A list of words, not one sentence |
+| `run_as_user` | from the image | A number other than 0. Required if the image names its user |
+| `health` | a TCP connection | `startup`, `readiness`, `liveness` and `verify` |
+| `resources` | from the cluster | `requests` and `limits` for `cpu` and `memory`. Their sum decides [which namespace is large enough](clusters.md#cpu-and-memory-quota) |
+| `variables` | none | See [Variables](#variables) |
+| `depends_on` | none | Services that must be ready first |
+| `required` | `true` | `false`: its failure is only a warning |
 
-Probe memakai `type` (`http`, `https`, atau `tcp`), `path`, `port`, `initial_delay`, `interval`, `timeout`, `failure_threshold`, dan `success_threshold`. `verify` memeriksa service publik sekali setelah rollout, dengan `path` dan `expected_status` berupa daftar status.
+Probes take `type` (`http`, `https` or `tcp`), `path`, `port`, `initial_delay`, `interval`, `timeout`, `failure_threshold` and `success_threshold`. `verify` checks a public service once after the rollout, with a `path` and a list of statuses in `expected_status`.
 
 ### Database
 
-PostgreSQL 14, 15, 16, atau 17, dengan `storage.size` dan `storage.class` (opsional). Setiap environment mendapat database kosong dengan password acak. Versi dan ukurannya tidak bisa diubah pada environment yang sudah ada.
+PostgreSQL 14, 15, 16 or 17, with `storage.size` and optionally `storage.class`. Every environment gets an empty database with a random password. Version and size cannot be changed for an environment that exists.
 
-Datanya bertahan saat redeploy, restart, dan stop, lalu hilang bersama environment.
+Its data survives redeploying, restarting and stopping, and goes when the environment does.
 
-Image-nya diambil dari repository bernama `postgres` di registry kalian, dengan versi sebagai tag, misalnya `postgres:17`. Salin image resminya ke sana lebih dulu.
+The image comes from a repository called `postgres` in your registry, tagged with the version, for example `postgres:17`. Copy the official image there first.
 
 ### Job
 
-| Kolom | Bawaan | Keterangan |
+| Field | Default | Notes |
 |---|---|---|
-| `hooks` | wajib | Kapan job berjalan, lihat di bawah |
-| `timeout` | `10m` | 1 detik sampai 30 menit |
-| `retries` | `0` | Paling banyak 10 |
-| `on_failure` | `stop` | `continue`: deployment jalan terus walaupun job gagal |
-| `exclusive` | kosong | Nama database yang diubah job ini. Dua job seperti itu tidak pernah berjalan bersamaan, dan tidak dipotong di tengah jalan |
+| `hooks` | required | When it runs, see below |
+| `timeout` | `10m` | 1 second to 30 minutes |
+| `retries` | `0` | At most 10 |
+| `on_failure` | `stop` | `continue`: the deployment goes on even if the job fails |
+| `exclusive` | none | The database this job changes. Two such jobs never run together, and are not cut off halfway |
 
-| Hook | Kapan |
+| Hook | When |
 |---|---|
-| `before_deploy` | Di dalam stage-nya, pada setiap deployment. Untuk migration |
-| `after_deploy` | Setelah semua stage dan pemeriksaan lulus |
-| `before_start` | Saat environment yang dimatikan dinyalakan lagi |
-| `before_delete` | Sebelum environment dihapus, juga ketika waktunya habis |
+| `before_deploy` | In its stage, on every deployment. For migrations |
+| `after_deploy` | After all stages and checks have passed |
+| `before_start` | When a stopped environment is started again |
+| `before_delete` | Before the environment is deleted, also when its time is up |
 
-**Migration harus aman dijalankan dua kali.** Setiap deployment menjalankan `before_deploy` lagi. Hanya **Retry** yang melewati job yang sudah sukses, selama image dan definisinya sama.
+**A migration must be safe to run twice.** Every deployment runs `before_deploy` again. Only **Retry** skips jobs that succeeded, as long as their image and definition are the same.
 
-### Image
+### Images
 
-Pilih salah satu:
+Choose one:
 
-- `{"repository": "shop", "tag": "v2"}`. Tulis repository seperti namanya di registry cluster, tanpa alamat. Tanpa `tag`, dipakai commit yang sedang di-deploy.
-- `{"repository": "shop", "digest": "sha256:…"}` untuk satu image yang pasti.
-- `{"from": "web"}` untuk memakai image service lain.
+- `{"repository": "shop", "tag": "v2"}`. Write the repository as it is called in the cluster's registry, without an address. Without a `tag`, it uses the commit being deployed.
+- `{"repository": "shop", "digest": "sha256:…"}` for one exact image.
+- `{"from": "web"}` for the image of another service.
 
-Registry-nya ECR yang terhubung dengan cluster. Repository harus terdaftar di **Clusters → Registries** dan di daftar image agent.
+The registry is the ECR connected to the cluster. The repository must be listed under **Clusters → Registries** and among the agent's allowed images.
 
-## Stage
+## Stages
 
 ![Stages](images/blueprint-stages.png)
 
-Stage berjalan satu per satu. Service di dalam satu stage mulai bersamaan, kecuali ada `depends_on`. Seret stage untuk mengubah urutannya, atau seret service ke stage lain; tombol panah melakukan hal yang sama. Service tidak bisa ditaruh sebelum yang ia butuhkan.
+Stages run one after the other. Services within a stage start together, unless `depends_on` says otherwise. Drag a stage to change the order, or a service to another stage; the arrow buttons do the same. A service cannot be placed before something it needs.
 
-Stage **Verification** selalu ditambahkan di akhir. Ia memeriksa HTTP, routing, dan TLS.
+A **Verification** stage is always added at the end. It checks HTTP, routing and TLS.
 
-Kalau satu langkah gagal, stage setelahnya dilewati. Pada redeploy, versi lama tetap berjalan.
+If a step fails, later stages are skipped. On a redeployment the old version keeps running.
 
-## Variabel
+## Variables
 
-Setiap variabel memakai tepat satu dari empat sumber:
+Every variable uses exactly one of four sources:
 
-| Sumber | Contoh | Dipakai untuk |
+| Source | Example | Used for |
 |---|---|---|
-| `value` | `"debug"` atau `"${{ services.mock-api.internal_url }}/v1"` | Teks biasa, boleh berisi referensi |
-| `alias` | `"services.postgres.connection_url"` | Satu referensi saja |
-| `generated` | `32` | Secret acak 16 sampai 128 karakter, dibuat sekali per environment |
-| `secret_ref` | `{"connection": "application", "name": "SMTP_PASSWORD"}` | Secret yang disimpan di Veyra atau Doppler |
+| `value` | `"debug"` or `"${{ services.mock-api.internal_url }}/v1"` | Plain text, which may hold references |
+| `alias` | `"services.postgres.connection_url"` | A single reference |
+| `generated` | `32` | A random secret of 16 to 128 characters, made once per environment |
+| `secret_ref` | `{"connection": "application", "name": "SMTP_PASSWORD"}` | A secret kept in Veyra or Doppler |
 
-### Referensi
+### References
 
-| Tentang | Yang tersedia |
+| About | Available |
 |---|---|
-| Container | `host`, `port`, `internal_url`, dan `public_url` kalau publik |
-| Database | `host`, `port`, `database`, `username`, `password`, `connection_url` |
-| Environment | `environment.id`, `environment.name`, `environment.public_url`, `environment.expires_at` |
-| Deployment | `deployment.commit_sha`, `deployment.branch`, `deployment.number` |
-| Variabel lain di service yang sama | `variables.NAMA` |
+| A container | `host`, `port`, `internal_url`, and `public_url` if it is public |
+| The database | `host`, `port`, `database`, `username`, `password`, `connection_url` |
+| The environment | `environment.id`, `environment.name`, `environment.public_url`, `environment.expires_at` |
+| The deployment | `deployment.commit_sha`, `deployment.branch`, `deployment.number` |
+| Another variable of the same service | `variables.NAME` |
 
-Tulis `$${{` untuk teks `${{` apa adanya. `connection_url` tidak membawa opsi; untuk driver yang memaksa TLS, tulis `${{ services.postgres.connection_url }}?sslmode=disable`.
+Write `$${{` for a literal `${{`. `connection_url` carries no options; for a driver that insists on TLS, write `${{ services.postgres.connection_url }}?sslmode=disable`.
 
-### Secret
+### Secrets
 
-- `"connection": "application"` mengambil variabel yang disimpan di Veyra, dari environment, application, project, atau organization. Yang pertama memiliki nama itu dipakai.
-- Nama lain berarti koneksi Doppler, yang dipasang di tab **Secrets** pada project dengan service token read-only. Nilainya dibaca pada setiap deployment dan tidak disimpan di Veyra.
+- `"connection": "application"` takes a variable kept in Veyra, from the environment, application, project or organization. The first that has the name is used.
+- Any other name is a Doppler connection, set up on a project's **Secrets** tab with a read-only service token. Its values are read on every deployment and not kept in Veyra.
 
-Secret yang berubah tidak dianggap perubahan oleh Retry. Pakai **Redeploy**.
+Retry does not notice a changed secret. Use **Redeploy**.
 
-## Alamat
+## Addresses
 
-Template di `domain` membentuk nama di depan domain preview milik cluster:
+The templates in `domain` make the name in front of the cluster's preview domain:
 
-| Kunci | Bawaan |
+| Key | Default |
 |---|---|
 | `pull_request` | `pr-{{pr_number}}-{{project_name}}` |
 | `branch` | `{{branch_slug}}-{{project_name}}` |
 | `named` | `{{environment_name}}-{{project_name}}` |
 
-Bisa juga memakai `{{service_name}}` dan `{{blueprint_name}}`. Kalau ada lebih dari satu service publik, `{{service_name}}` wajib ada. Titik tidak boleh dipakai, karena sertifikat wildcard tidak mencakupnya.
+`{{service_name}}` and `{{blueprint_name}}` are available too. With more than one public service, `{{service_name}}` is required. Dots are not allowed, because a wildcard certificate does not cover them.
 
-## Memeriksa definisi
+## Checking a definition
 
-`veyra blueprint validate toko --file blueprint.yaml` atau `POST /api/v1/blueprints/{id}/validate` menampilkan kesalahan tanpa menyimpan apa pun. YAML dan JSON sama-sama diterima CLI. Bentuk pastinya ada di `crates/core/src/spec.rs` dan di OpenAPI.
+`veyra blueprint validate shop --file blueprint.yaml` or `POST /api/v1/blueprints/{id}/validate` lists the mistakes without saving anything. The CLI takes both YAML and JSON. The exact form is in `crates/core/src/spec.rs` and in the OpenAPI document.

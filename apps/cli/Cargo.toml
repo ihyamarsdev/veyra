@@ -2,10 +2,12 @@
 name = "veyra"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-eph-core.workspace = true
+veyra-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 reqwest.workspace = true

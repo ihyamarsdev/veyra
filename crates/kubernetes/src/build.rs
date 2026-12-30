@@ -15,7 +15,7 @@ use kube::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const NAMESPACE: &str = "ephemeral-builds";
+const NAMESPACE: &str = "veyra-builds";
 const IMAGE: &str = "moby/buildkit:v0.35.2-rootless";
 const TIMEOUT_SECS: i64 = 1800;
 

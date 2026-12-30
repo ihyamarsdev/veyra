@@ -7,8 +7,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use eph_auth::TOKEN_PREFIX;
-use eph_core::{
+use veyra_auth::TOKEN_PREFIX;
+use veyra_core::{
     Error,
     crypto::{random_token, sha256_hex},
 };
@@ -129,7 +129,7 @@ async fn approve(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAd
         .fetch_optional(app.db())
         .await?;
     let name = name.ok_or(Error::NotFound("code"))?;
-    eph_database::audit_person(app.db(), user, "terminal.approve", serde_json::json!({"name": name})).await?;
+    veyra_database::audit_person(app.db(), user, "terminal.approve", serde_json::json!({"name": name})).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -17,15 +17,15 @@ pub async fn metrics(State(db): State<PgPool>) -> Result<String> {
             sqlx::query_as::<_, (String, f64)>($sql).fetch_all(&db).await?
         };
     }
-    family("ephemeral_environments", "gauge", "Live environments by status.", query!(
+    family("veyra_environments", "gauge", "Live environments by status.", query!(
         "select format('{status=\"%s\"}', status), count(*)::float8 from environments where deleted_at is null group by status"));
-    family("ephemeral_environments_expired_total", "counter", "Environments that reached their TTL.", query!(
+    family("veyra_environments_expired_total", "counter", "Environments that reached their TTL.", query!(
         "select '', count(*)::float8 from environment_events where to_status = 'expired'"));
-    family("ephemeral_deployments_total", "counter", "Finished deployments by result.", query!(
+    family("veyra_deployments_total", "counter", "Finished deployments by result.", query!(
         "select format('{status=\"%s\"}', status), count(*)::float8 from deployments where finished_at is not null group by status"));
-    family("ephemeral_queue_jobs", "gauge", "Jobs by kind and status.", query!(
+    family("veyra_queue_jobs", "gauge", "Jobs by kind and status.", query!(
         "select format('{kind=\"%s\",status=\"%s\"}', kind, status), count(*)::float8 from jobs where status <> 'done' group by kind, status"));
-    family("ephemeral_clusters", "gauge", "Clusters by status.", query!(
+    family("veyra_clusters", "gauge", "Clusters by status.", query!(
         "select format('{status=\"%s\"}', status), count(*)::float8 from clusters where deleted_at is null group by status"));
     // Sum and count per phase; a dashboard divides their rates for the mean duration.
     let phases = query!(
@@ -42,6 +42,6 @@ pub async fn metrics(State(db): State<PgPool>) -> Result<String> {
                     where d.to_status = 'deleting' and g.to_status = 'deleted'
             ) x group by phase
         ) y cross join lateral (values ('_sum', sum), ('_count', count)) v (part, value)");
-    family("ephemeral_phase_duration_seconds", "summary", "Time spent per phase.", phases);
+    family("veyra_phase_duration_seconds", "summary", "Time spent per phase.", phases);
     Ok(out)
 }

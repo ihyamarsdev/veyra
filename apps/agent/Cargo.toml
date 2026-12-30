@@ -1,13 +1,15 @@
 [package]
-name = "eph-agent"
+name = "veyra-agent"
 version = "0.3.2" # with the chart
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-eph-agent-protocol.workspace = true
-eph-core.workspace = true
-eph-kubernetes.workspace = true
+veyra-agent-protocol.workspace = true
+veyra-core.workspace = true
+veyra-kubernetes.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true

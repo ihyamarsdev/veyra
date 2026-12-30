@@ -45,7 +45,7 @@ spec:
       containers:
         - name: provisioner
           image: {{ include "agent.image" . }}
-          command: [eph-agent, provision]
+          command: [veyra-agent, provision]
           env:
             - name: AGENT_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}

@@ -1,4 +1,4 @@
--- Variables of a whole organization, or of one project in it (PRD 2.3, 33.2). An application's own win.
+-- Variables of a whole organization, or of one project in it. An application's own win.
 create table shared_variables (
     organization_id uuid not null references organizations on delete cascade,
     project_id uuid,

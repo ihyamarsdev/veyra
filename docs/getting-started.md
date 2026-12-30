@@ -1,49 +1,49 @@
-# Mulai cepat
+# Getting started
 
-Dua cara mencoba Veyra di komputer sendiri. **Demo** langsung terisi dan bisa diklik-klik. **Instalasi lokal** mulai dari kosong, cocok untuk mengembangkan Veyra.
+There are two ways to try Veyra on your own computer. The **demo** comes filled, ready to click around in. A **local installation** starts empty and suits working on Veyra itself.
 
 ## Demo
 
 ```sh
-scripts/demo.sh           # membuat semuanya dari nol, beberapa menit
-scripts/demo.sh restart   # memasang perubahan kode, datanya tetap
-scripts/demo.sh stop      # menghapus semuanya
+scripts/demo.sh           # makes everything from nothing, a few minutes
+scripts/demo.sh restart   # brings in code changes, keeps the data
+scripts/demo.sh stop      # removes everything
 ```
 
-Buka http://localhost:18090, masuk dengan `demo@example.com` dan `demo-password-local`.
+Open http://localhost:18090 and sign in as `demo@example.com` with `demo-password-local`.
 
-Yang diperlukan: Docker, Rust, Node, `kubectl`, Helm, Terraform, dan AWS CLI. Demo memakai [Floci](https://floci.io/aws/), tiruan AWS yang berjalan di dalam Docker-nya sendiri. Profil AWS dan context `kubectl` milikmu tidak dipakai.
+You need Linux with Docker, Rust, Node, `kubectl`, Helm, Terraform and the AWS CLI. The demo uses [Floci](https://floci.io/aws/), an AWS emulator, inside a Docker of its own. Your AWS profile and `kubectl` context are not used.
 
-Data demo disimpan di memori. Setelah komputer dinyalakan ulang, jalankan lagi `scripts/demo.sh`; demo dimulai dari awal.
+The demo keeps its data in memory. After a reboot, run `scripts/demo.sh` again; it starts over.
 
-### Yang bisa dicoba
+### Things to try
 
-1. Buka environment `uji-bayar`, lalu **Show connections**. Setiap kartu adalah satu service; ikon di sudutnya membuka log.
-2. Klik **Open preview** untuk membuka aplikasinya.
-3. Klik **New environment**, pilih blueprint **Toko lengkap** pada **Contents**, beri nama, lalu **Create and deploy**.
-4. Buka **Blueprints → Toko lengkap → Stages**, dan seret stage atau service untuk mengubah urutannya.
-5. Hapus environment buatanmu dengan ikon tempat sampah.
+1. Open the environment `payment-test`, then **Show connections**. Each card is a service; the icon in its corner opens the log.
+2. Click **Open preview** to open the application.
+3. Click **New environment**, choose the blueprint **Full shop** under **Contents**, give it a name, then **Create and deploy**.
+4. Open **Blueprints → Full shop → Stages**, and drag a stage or a service to change the order.
+5. Delete your environment with the trash icon.
 
-## Instalasi lokal
+## Local installation
 
-Memerlukan Rust, Node, dan Docker, serta cluster kalau ingin men-deploy.
+You need Rust, Node and Docker, and a cluster if you want to deploy.
 
 ```sh
 docker compose -f deploy/dev/compose.yaml up -d
 (cd frontend && npm ci && npm run build)
 cargo build
 set -a; . deploy/dev/env; set +a
-target/debug/eph-api & target/debug/eph-worker & target/debug/eph-scheduler &
+target/debug/veyra-api & target/debug/veyra-worker & target/debug/veyra-scheduler &
 ```
 
-1. Cari baris `create the first account at …` pada log API, lalu buka link itu. Kode di dalamnya memastikan hanya orang yang bisa membaca log yang dapat membuat akun pertama. Cara lain: `target/debug/eph-api setup-code`.
-2. Buat akun, lalu organisasi. Kamu menjadi Owner-nya.
-3. Overview menuntun tiga langkah berikutnya: daftarkan [cluster](clusters.md), buat project, lalu tambah aplikasi.
+1. Find the line `create the first account at …` in the API's log and open its link. The code in it makes sure that only someone who can read the log creates the first account. `target/debug/veyra-api setup-code` prints it too.
+2. Create your account, then an organization. You become its Owner.
+3. The Overview walks you through the next three steps: add a [cluster](clusters.md), create a project, and add an application.
 
-Kunci di `deploy/dev/env` hanya untuk komputer sendiri. Jangan dipakai di tempat lain.
+The key in `deploy/dev/env` is for your own computer only. Never use it anywhere else.
 
-## Berikutnya
+## Next
 
-- [Panduan pengguna](usage.md) untuk pemakaian sehari-hari
-- [Blueprint](blueprints.md) untuk aplikasi dengan database dan migration
-- [Instalasi dan pengaturan](configuration.md) untuk memasang Veyra di server
+- [User guide](usage.md) for everyday use
+- [Blueprints](blueprints.md) for applications with a database and migrations
+- [Installation and settings](configuration.md) to install Veyra on a server

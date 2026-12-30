@@ -1,4 +1,4 @@
--- Environments made from a blueprint (PRD 2.3, chapters 30, 33 and 35).
+-- Environments made from a blueprint.
 alter table environments
     add column blueprint_version_id uuid references blueprint_versions,
     -- The version's services with this environment's overrides. Never contains a secret value.

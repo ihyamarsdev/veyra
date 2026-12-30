@@ -38,7 +38,7 @@ export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
       const open = s.exposure === 'public'
       nodes.push({ id: s.name, kind: 'container', name: s.name, type: open ? 'Public container' : 'Container', meta: imageName(s.image), foot: stage(s.name), note: `${(s.health?.readiness?.type ?? 'tcp').toUpperCase()} · ${s.port}`, hub: open, column: open ? 1 : 2 })
       if (open) {
-        nodes.push({ id: `gateway:${s.name}`, kind: 'gateway', name: 'Preview gateway', type: 'HTTPS endpoint', meta: spec.domain?.pull_request ?? 'Preview domain', foot: 'Shared gateway', note: 'VPN only', column: 0 })
+        nodes.push({ id: `gateway:${s.name}`, kind: 'gateway', name: 'Preview gateway', type: 'HTTPS endpoint', meta: spec.domain?.pull_request ?? 'Preview domain', foot: 'Shared gateway', note: 'HTTPS · 443', column: 0 })
         edges.push({ from: `gateway:${s.name}`, to: s.name, label: 'HTTPS' })
       }
     } else if (s.type === 'database') {

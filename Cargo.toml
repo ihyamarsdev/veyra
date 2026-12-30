@@ -5,19 +5,21 @@ members = ["apps/*", "crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/ihyamarsdev/veyra"
 publish = false
 
 [workspace.dependencies]
-eph-agent-protocol = { path = "crates/agent-protocol" }
-eph-registry = { path = "crates/registry" }
-eph-core = { path = "crates/core" }
-eph-database = { path = "crates/database" }
-eph-rbac = { path = "crates/rbac" }
-eph-auth = { path = "crates/auth" }
-eph-queue = { path = "crates/job-queue" }
-eph-github = { path = "crates/github" }
-eph-kubernetes = { path = "crates/kubernetes" }
-eph-environment = { path = "crates/environment" }
+veyra-agent-protocol = { path = "crates/agent-protocol" }
+veyra-registry = { path = "crates/registry" }
+veyra-core = { path = "crates/core" }
+veyra-database = { path = "crates/database" }
+veyra-rbac = { path = "crates/rbac" }
+veyra-auth = { path = "crates/auth" }
+veyra-queue = { path = "crates/job-queue" }
+veyra-github = { path = "crates/github" }
+veyra-kubernetes = { path = "crates/kubernetes" }
+veyra-environment = { path = "crates/environment" }
 
 aes-gcm = "0.11"
 anyhow = "1"

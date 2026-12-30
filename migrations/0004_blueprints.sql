@@ -1,4 +1,4 @@
--- Environment templates (PRD 2.3, chapter 29). A blueprint is edited as a draft; publishing copies
+-- Environment templates. A blueprint is edited as a draft; publishing copies
 -- the draft into a version, which never changes again.
 create table blueprints (
     id uuid primary key default gen_random_uuid(),

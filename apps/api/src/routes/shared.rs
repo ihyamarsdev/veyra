@@ -6,8 +6,8 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use eph_database::audit;
-use eph_rbac::{self as rbac, Target};
+use veyra_database::audit;
+use veyra_rbac::{self as rbac, Target};
 use serde_json::json;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
@@ -39,7 +39,7 @@ async fn list(app: &App, t: &Target) -> Result<Json<Vec<Variable>>> {
             .fetch_all(app.db())
             .await?;
     let open = |(key, sealed, secret): (String, String, bool)| -> Result<Variable> {
-        let value = if secret { None } else { Some(app.engine.cipher.open(&eph_environment::shared_context(t.organization, t.project, &key), &sealed)?) };
+        let value = if secret { None } else { Some(app.engine.cipher.open(&veyra_environment::shared_context(t.organization, t.project, &key), &sealed)?) };
         Ok(Variable { key, value, secret })
     };
     Ok(Json(rows.into_iter().map(open).collect::<Result<_>>()?))

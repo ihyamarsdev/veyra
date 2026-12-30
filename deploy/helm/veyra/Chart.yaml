@@ -1,5 +1,5 @@
 apiVersion: v2
-name: ephemeral-platform
+name: veyra
 description: Self-hosted ephemeral environments with granular RBAC
 type: application
 version: 0.1.0

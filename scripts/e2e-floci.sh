@@ -103,5 +103,5 @@ export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY E2E_AGENT_DIGEST E2E_STOREFRONT_D
 export TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55434/postgres
 export E2E_INGRESS=http://127.0.0.1:58082 E2E_RELAY=127.0.0.1:57011 E2E_VEYRA_URL=http://$(address relay):8080
 if [ $# -gt 0 ]; then "$@"; else
-  cargo test -p eph-api --test platform -- --include-ignored --nocapture on_an_agent_cluster
+  cargo test -p veyra-api --test platform -- --include-ignored --nocapture on_an_agent_cluster
 fi

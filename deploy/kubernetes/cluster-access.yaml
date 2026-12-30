@@ -1,30 +1,30 @@
 # Apply this to every cluster the platform should deploy to, then register the
-# cluster with the token from the `ephemeral-platform-token` secret.
+# cluster with the token from the `veyra-access-token` secret.
 # It cannot read secrets, cannot exec into pods and cannot touch RBAC.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: ephemeral-platform
+  name: veyra-access
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: ephemeral-platform
-  namespace: ephemeral-platform
+  name: veyra-access
+  namespace: veyra-access
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: ephemeral-platform-token
-  namespace: ephemeral-platform
+  name: veyra-access-token
+  namespace: veyra-access
   annotations:
-    kubernetes.io/service-account.name: ephemeral-platform
+    kubernetes.io/service-account.name: veyra-access
 type: kubernetes.io/service-account-token
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: ephemeral-platform
+  name: veyra-access
 rules:
   - apiGroups: [""]
     resources: [namespaces]
@@ -54,12 +54,12 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: ephemeral-platform
+  name: veyra-access
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: ephemeral-platform
+  name: veyra-access
 subjects:
   - kind: ServiceAccount
-    name: ephemeral-platform
-    namespace: ephemeral-platform
+    name: veyra-access
+    namespace: veyra-access

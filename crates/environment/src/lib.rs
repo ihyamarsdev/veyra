@@ -18,7 +18,7 @@ pub use worker::Registry;
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
-use eph_core::{
+use veyra_core::{
     Error, Result, config,
     crypto::Cipher,
     naming,
@@ -26,9 +26,9 @@ use eph_core::{
     spec::Spec,
     telemetry,
 };
-use eph_database::{Application, Cluster, Deployment, Environment, Organization, Project, audit, fetch};
-use eph_github::GitHub;
-use eph_kubernetes::kube::Client;
+use veyra_database::{Application, Cluster, Deployment, Environment, Organization, Project, audit, fetch};
+use veyra_github::GitHub;
+use veyra_kubernetes::kube::Client;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, types::Json};
 use std::collections::BTreeMap;
@@ -251,10 +251,10 @@ fn allowed(policy: &Resolved, r: &DeployRequest) -> Result<()> {
 impl Engine {
     /// Connects to and migrates the database, and reads the rest of the configuration.
     pub async fn from_env() -> anyhow::Result<Self> {
-        let db = eph_database::connect(&config::required("DATABASE_URL")?).await?;
-        eph_database::migrate(&db).await?;
+        let db = veyra_database::connect(&config::required("DATABASE_URL")?).await?;
+        veyra_database::migrate(&db).await?;
         Ok(Self {
-            platform: eph_database::platform_id(&db).await?,
+            platform: veyra_database::platform_id(&db).await?,
             cipher: Cipher::new(&config::required("MASTER_KEY")?)?.reading(config::optional("MASTER_KEY_PREVIOUS").as_deref())?,
             github: GitHub::new(config::GitHubConfig::from_env()?)?,
             orphan_grace: chrono::Duration::minutes(10),
@@ -269,7 +269,7 @@ impl Engine {
     /// Client for a registered cluster.
     pub fn cluster_client(&self, c: &Cluster) -> anyhow::Result<Client> {
         let token = self.cipher.open(&format!("cluster:{}", c.id), &c.token_encrypted)?;
-        eph_kubernetes::connect(&c.api_server, &c.ca_certificate, token)
+        veyra_kubernetes::connect(&c.api_server, &c.ca_certificate, token)
     }
 
     /// Creates the environment for a source, or updates the one it already has.
@@ -395,7 +395,7 @@ impl Engine {
             false => naming::namespace(&s.organization.slug, &s.project.slug, &app.slug, &name, id),
         };
         let hostname = match agent {
-            true => eph_agent_protocol::hostname(id, &cluster.preview_domain),
+            true => veyra_agent_protocol::hostname(id, &cluster.preview_domain),
             false => naming::hostname(&name, &app.slug, id, app.preview_domain.as_deref(), &cluster.preview_domain),
         };
         let scheme = match agent {
@@ -576,7 +576,7 @@ impl Engine {
     }
 
     async fn enqueue(&self, tx: &mut PgConnection, kind: &str, env: Uuid, correlation: Uuid) -> Result<()> {
-        eph_queue::enqueue(tx, kind, &env.to_string(), json!({}), correlation, telemetry::inject())
+        veyra_queue::enqueue(tx, kind, &env.to_string(), json!({}), correlation, telemetry::inject())
             .await
             .context("enqueue")?;
         Ok(())
@@ -584,7 +584,7 @@ impl Engine {
 
     /// Reports to the Git provider, separately so that it never delays or fails a deployment.
     async fn enqueue_notify(&self, tx: &mut PgConnection, env: Uuid, correlation: Uuid) -> Result<()> {
-        eph_queue::enqueue(tx, "notify", &format!("notify:{env}"), json!({"environment": env}), correlation, telemetry::inject())
+        veyra_queue::enqueue(tx, "notify", &format!("notify:{env}"), json!({"environment": env}), correlation, telemetry::inject())
             .await
             .context("enqueue")?;
         Ok(())
@@ -651,7 +651,7 @@ impl Engine {
         let mut tx = self.db.begin().await.context("begin")?;
         let env = self.active(&mut tx, id).await?;
         self.accepting(&mut tx, env.cluster_id).await?;
-        if !env.spec.as_ref().is_some_and(|s| matches!(s.service(job), Some(eph_core::spec::Service::Job(_)))) {
+        if !env.spec.as_ref().is_some_and(|s| matches!(s.service(job), Some(veyra_core::spec::Service::Job(_)))) {
             return Err(Error::NotFound("job"));
         }
         if !["ready", "health_check_failed"].contains(&env.status.as_str()) {
@@ -661,7 +661,7 @@ impl Engine {
             return Err(Error::conflict("another job is still running"));
         }
         audit(&mut tx, env.organization_id, actor, "environment.job.run", ("environment", id), json!({"name": job})).await.context("audit")?;
-        eph_queue::enqueue(&mut tx, "run_job", &id.to_string(), json!({"job": job, "actor": actor}), correlation, telemetry::inject()).await.context("enqueue")?;
+        veyra_queue::enqueue(&mut tx, "run_job", &id.to_string(), json!({"job": job, "actor": actor}), correlation, telemetry::inject()).await.context("enqueue")?;
         Ok(tx.commit().await.context("commit")?)
     }
 
@@ -723,7 +723,7 @@ impl Engine {
         transition(&mut tx, env.id, "cancelled", &why, correlation).await.context("status")?;
         audit(&mut tx, env.organization_id, actor, "environment.cancel", ("environment", env.id), json!({"force": force})).await.context("audit")?;
         // Same key as the deployment's own job, which sees that it is over and makes way.
-        eph_queue::enqueue(&mut tx, "cancel", &env.id.to_string(), json!({"force": force}), correlation, telemetry::inject()).await.context("enqueue")?;
+        veyra_queue::enqueue(&mut tx, "cancel", &env.id.to_string(), json!({"force": force}), correlation, telemetry::inject()).await.context("enqueue")?;
         self.enqueue_notify(&mut tx, env.id, correlation).await?;
         Ok(tx.commit().await.context("commit")?)
     }

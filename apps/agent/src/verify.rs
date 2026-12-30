@@ -1,8 +1,8 @@
-//! Acceptance checks (PRD 2.2, 15.7), run with a canary in two borrowed namespaces. The canary is
+//! Acceptance checks, run with a canary in two borrowed namespaces. The canary is
 //! this same binary, so pulling it also proves that nodes can pull from the registry.
 use crate::cluster::Cluster;
 use anyhow::Result;
-use eph_agent_protocol::{Amounts, Check, Slot, Verdict::*, Workload, hostname};
+use veyra_agent_protocol::{Amounts, Check, Slot, Verdict::*, Workload, hostname};
 use k8s_openapi::api::authorization::v1::SelfSubjectAccessReview;
 use kube::{Api, api::PostParams};
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ fn workload(image: &str, open: &[String], closed: &[String]) -> Workload {
         replicas: 1,
         health_path: Some("/".into()),
         run_as_user: Some(65532),
-        command: vec!["eph-agent".into(), "canary".into()],
+        command: vec!["veyra-agent".into(), "canary".into()],
         requests: Amounts { cpu: "10m".into(), memory: "16Mi".into() },
         limits: Amounts { cpu: "100m".into(), memory: "64Mi".into() },
         variables: BTreeMap::from([("PROBE_OPEN".into(), open.join(",")), ("PROBE_CLOSED".into(), closed.join(","))]),
@@ -135,7 +135,7 @@ impl Cluster {
     async fn canaries(&self, run: Uuid, [a, b]: &[Slot; 2], checks: &mut Vec<Check>) {
         let c = &self.config;
         let service = |s: &Slot| format!("{APP}.{}.svc.cluster.local:80", s.namespace);
-        const APP: &str = eph_kubernetes::APP;
+        const APP: &str = veyra_kubernetes::APP;
         // The second canary only listens at first: something has to be there not to be reached.
         let listening = workload(&c.canary_image, &[], &[]);
         if let Err(check) = self.up(b, run, 1, &listening, "Image pull and start").await {
@@ -176,9 +176,9 @@ impl Cluster {
     async fn settled_pod(&self, ns: &str) -> Result<(), String> {
         let started = Instant::now();
         loop {
-            match eph_kubernetes::rollout(&self.client, ns, eph_kubernetes::APP).await {
-                Ok(eph_kubernetes::Rollout::Ready) => return Ok(()),
-                Ok(eph_kubernetes::Rollout::Failed(why)) => return Err(why),
+            match veyra_kubernetes::rollout(&self.client, ns, veyra_kubernetes::APP).await {
+                Ok(veyra_kubernetes::Rollout::Ready) => return Ok(()),
+                Ok(veyra_kubernetes::Rollout::Failed(why)) => return Err(why),
                 _ if started.elapsed() > Duration::from_secs(120) => return Err("the canary did not become ready".into()),
                 _ => sleep(Duration::from_secs(1)).await,
             }
@@ -188,7 +188,7 @@ impl Cluster {
     async fn probes(&self, slot: &Slot, name: &str) -> Check {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(90) {
-            let logs = eph_kubernetes::logs(&self.client, &slot.namespace, "app=app", 100, 65536).await.unwrap_or_default();
+            let logs = veyra_kubernetes::logs(&self.client, &slot.namespace, "app=app", 100, 65536).await.unwrap_or_default();
             // A canary being replaced may still be listed; only a finished one of ours counts.
             for (_, log) in logs {
                 let lines: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();

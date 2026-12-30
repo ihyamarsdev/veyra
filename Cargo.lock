@@ -1231,257 +1231,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "eph-agent"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "eph-agent-protocol",
- "eph-core",
- "eph-kubernetes",
- "futures",
- "k8s-openapi",
- "kube",
- "rand 0.10.5",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite 0.28.0",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "eph-agent-protocol"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "eph-core",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "eph-api"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "eph-agent-protocol",
- "eph-auth",
- "eph-core",
- "eph-database",
- "eph-environment",
- "eph-github",
- "eph-kubernetes",
- "eph-queue",
- "eph-rbac",
- "eph-registry",
- "futures",
- "hex",
- "hmac",
- "jsonwebtoken",
- "reqwest",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2",
- "sqlx",
- "tokio",
- "tokio-tungstenite 0.28.0",
- "tower-http 0.6.11",
- "tracing",
- "utoipa",
- "utoipa-axum",
- "uuid",
-]
-
-[[package]]
-name = "eph-auth"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "argon2",
- "chrono",
- "eph-core",
- "eph-rbac",
- "hex",
- "hmac",
- "jsonwebtoken",
- "rand 0.10.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "eph-core"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "globset",
- "hex",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "rand 0.10.5",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "eph-database"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "eph-core",
- "serde",
- "serde_json",
- "sqlx",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "eph-environment"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "croner",
- "eph-agent-protocol",
- "eph-core",
- "eph-database",
- "eph-github",
- "eph-kubernetes",
- "eph-queue",
- "eph-registry",
- "hex",
- "hmac",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "tokio",
- "tracing",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "eph-github"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "eph-core",
- "hex",
- "hmac",
- "jsonwebtoken",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
-]
-
-[[package]]
-name = "eph-kubernetes"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "eph-core",
- "k8s-openapi",
- "kube",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "eph-queue"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "eph-rbac"
-version = "0.1.0"
-dependencies = [
- "eph-core",
- "sqlx",
- "uuid",
-]
-
-[[package]]
-name = "eph-registry"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "aws-config",
- "aws-sdk-ecr",
- "aws-sdk-eks",
- "aws-sdk-sts",
- "eph-agent-protocol",
-]
-
-[[package]]
-name = "eph-scheduler"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eph-core",
- "eph-environment",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "eph-worker"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eph-core",
- "eph-environment",
- "eph-queue",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4540,12 +4289,263 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "eph-core",
  "reqwest",
  "rustls",
  "serde_json",
  "serde_norway",
  "tokio",
+ "veyra-core",
+]
+
+[[package]]
+name = "veyra-agent"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "k8s-openapi",
+ "kube",
+ "rand 0.10.5",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "uuid",
+ "veyra-agent-protocol",
+ "veyra-core",
+ "veyra-kubernetes",
+]
+
+[[package]]
+name = "veyra-agent-protocol"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "uuid",
+ "veyra-core",
+]
+
+[[package]]
+name = "veyra-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "hex",
+ "hmac",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "sqlx",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tower-http 0.6.11",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+ "veyra-agent-protocol",
+ "veyra-auth",
+ "veyra-core",
+ "veyra-database",
+ "veyra-environment",
+ "veyra-github",
+ "veyra-kubernetes",
+ "veyra-queue",
+ "veyra-rbac",
+ "veyra-registry",
+]
+
+[[package]]
+name = "veyra-auth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "chrono",
+ "hex",
+ "hmac",
+ "jsonwebtoken",
+ "rand 0.10.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+ "veyra-core",
+ "veyra-rbac",
+]
+
+[[package]]
+name = "veyra-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "globset",
+ "hex",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "veyra-database"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "utoipa",
+ "uuid",
+ "veyra-core",
+]
+
+[[package]]
+name = "veyra-environment"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "croner",
+ "hex",
+ "hmac",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
+ "veyra-agent-protocol",
+ "veyra-core",
+ "veyra-database",
+ "veyra-github",
+ "veyra-kubernetes",
+ "veyra-queue",
+ "veyra-registry",
+]
+
+[[package]]
+name = "veyra-github"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "hex",
+ "hmac",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "veyra-core",
+]
+
+[[package]]
+name = "veyra-kubernetes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "k8s-openapi",
+ "kube",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "veyra-core",
+]
+
+[[package]]
+name = "veyra-queue"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "veyra-rbac"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "uuid",
+ "veyra-core",
+]
+
+[[package]]
+name = "veyra-registry"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-config",
+ "aws-sdk-ecr",
+ "aws-sdk-eks",
+ "aws-sdk-sts",
+ "veyra-agent-protocol",
+]
+
+[[package]]
+name = "veyra-scheduler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tokio",
+ "tracing",
+ "veyra-core",
+ "veyra-environment",
+]
+
+[[package]]
+name = "veyra-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tokio",
+ "tracing",
+ "veyra-core",
+ "veyra-environment",
+ "veyra-queue",
 ]
 
 [[package]]

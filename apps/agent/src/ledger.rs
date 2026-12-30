@@ -2,7 +2,7 @@
 //! it lives, when it ends, and tombstones for the ones that ended. Kept in a ConfigMap; no secrets.
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
-use eph_agent_protocol::{Held, NOT_HERE, Operation, Outcome, Slot};
+use veyra_agent_protocol::{Held, NOT_HERE, Operation, Outcome, Slot};
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::{Api, Client};
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,7 @@ impl Ledger {
         let old = Utc::now() - Duration::days(TOMBSTONE_DAYS);
         self.environments.retain(|_, e| !e.gone || e.updated_at > old);
         let api = Api::<ConfigMap>::namespaced(client.clone(), namespace);
-        eph_kubernetes::apply(&api, NAME, json!({"data": {"ledger": serde_json::to_string(self)?}})).await
+        veyra_kubernetes::apply(&api, NAME, json!({"data": {"ledger": serde_json::to_string(self)?}})).await
     }
 
     pub fn holder(&self, namespace: &str) -> Option<Uuid> {
@@ -129,7 +129,7 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eph_agent_protocol::Action;
+    use veyra_agent_protocol::Action;
 
     fn op(env: Uuid, generation: i64) -> Operation {
         let slot = Slot { namespace: "p1".into(), uid: "u".into() };

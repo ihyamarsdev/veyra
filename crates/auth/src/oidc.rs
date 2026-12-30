@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use eph_core::crypto;
+use veyra_core::crypto;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use reqwest::Url;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

@@ -1,4 +1,4 @@
--- Clusters reached through an agent that dials out (PRD 2.2, chapter 15).
+-- Clusters reached through an agent that dials out.
 create table registry_connections (
     id uuid primary key default gen_random_uuid(),
     organization_id uuid not null references organizations on delete cascade,

@@ -13,9 +13,9 @@ use axum::{
     routing::post,
 };
 use chrono::{DateTime, Utc};
-use eph_core::{Error, crypto::random_token, telemetry};
-use eph_database::audit;
-use eph_rbac::{self as rbac, Target};
+use veyra_core::{Error, crypto::random_token, telemetry};
+use veyra_database::audit;
+use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
@@ -124,7 +124,7 @@ async fn remove(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
 async fn github(State(app): State<App>, Extension(RequestId(correlation)): Extension<RequestId>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let secret = app.webhook_secret.as_ref().ok_or(Error::NotFound("webhook"))?;
-    if !eph_github::verify_signature(secret, &body, header("x-hub-signature-256")) {
+    if !veyra_github::verify_signature(secret, &body, header("x-hub-signature-256")) {
         return Err(Error::Unauthorized.into());
     }
     let delivery = header("x-github-delivery");
@@ -132,7 +132,7 @@ async fn github(State(app): State<App>, Extension(RequestId(correlation)): Exten
         return Err(Error::invalid("missing X-GitHub-Delivery").into());
     }
     let payload: Value = serde_json::from_slice(&body).map_err(|e| Error::invalid(e.to_string()))?;
-    let event = eph_github::parse_event(header("x-github-event"), &payload).map_err(|e| Error::invalid(e.to_string()))?;
+    let event = veyra_github::parse_event(header("x-github-event"), &payload).map_err(|e| Error::invalid(e.to_string()))?;
     let Some((installation, event)) = event else { return Ok(StatusCode::NO_CONTENT) };
     let mut tx = app.db().begin().await?;
     let first = sqlx::query("insert into webhook_deliveries (provider, delivery_id) values ('github', $1) on conflict do nothing")
@@ -143,7 +143,7 @@ async fn github(State(app): State<App>, Extension(RequestId(correlation)): Exten
         == 1;
     if first {
         let payload = json!({"installation": installation, "event": event});
-        eph_queue::enqueue(&mut tx, "webhook", &format!("webhook:{delivery}"), payload, correlation, telemetry::inject()).await?;
+        veyra_queue::enqueue(&mut tx, "webhook", &format!("webhook:{delivery}"), payload, correlation, telemetry::inject()).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)

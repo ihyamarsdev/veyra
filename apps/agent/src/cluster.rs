@@ -2,9 +2,9 @@
 use crate::{config::Config, plan::SERVICE_LABEL, provision::Wanted};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use eph_agent_protocol::{Slot, SlotReport, Workload, hostname, pinned_image};
-use eph_core::policy::{Cpu, Memory, Quota};
-use eph_kubernetes::{APP, AppSpec, ENVIRONMENT_LABEL, MANAGER, Rollout, apply, deployment, opaque, rollout, service};
+use veyra_agent_protocol::{Slot, SlotReport, Workload, hostname, pinned_image};
+use veyra_core::policy::{Cpu, Memory, Quota};
+use veyra_kubernetes::{APP, AppSpec, ENVIRONMENT_LABEL, MANAGER, Rollout, apply, deployment, opaque, rollout, service};
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},
     batch::v1::Job,
@@ -156,7 +156,7 @@ impl Cluster {
         let [variables, secrets, service] = objects;
         apply(&self.api::<ConfigMap>(ns), APP, variables).await?;
         apply(&self.api::<Secret>(ns), APP, secrets).await?;
-        let amounts = |a: &eph_agent_protocol::Amounts| json!({"cpu": a.cpu, "memory": a.memory});
+        let amounts = |a: &veyra_agent_protocol::Amounts| json!({"cpu": a.cpu, "memory": a.memory});
         let mut d = deployment(&AppSpec {
             number: generation,
             image: &w.image,
@@ -247,8 +247,8 @@ impl Cluster {
 
     /// Pod logs with this environment's own secret values taken out.
     pub async fn tail(&self, ns: &str, selector: &str, lines: i64) -> Result<Vec<(String, String)>> {
-        use eph_agent_protocol::{MAX_LOG_BYTES, MAX_LOG_LINES};
-        let pods = eph_kubernetes::logs(&self.client, ns, selector, lines.clamp(1, MAX_LOG_LINES), MAX_LOG_BYTES).await?;
+        use veyra_agent_protocol::{MAX_LOG_BYTES, MAX_LOG_LINES};
+        let pods = veyra_kubernetes::logs(&self.client, ns, selector, lines.clamp(1, MAX_LOG_LINES), MAX_LOG_BYTES).await?;
         let secret = self.api::<Secret>(ns).get_opt(APP).await?.and_then(|s| s.data).unwrap_or_default();
         let mut values: Vec<String> = secret.into_values().filter_map(|v| String::from_utf8(v.0).ok()).collect();
         Ok(pods.into_iter().map(|(pod, log)| (pod, redact(log, &mut values))).collect())

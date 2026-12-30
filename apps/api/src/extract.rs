@@ -3,8 +3,8 @@ use axum::{
     extract::{ConnectInfo, FromRequestParts},
     http::{HeaderMap, Method, header, request::Parts},
 };
-use eph_auth::{Kind, Principal};
-use eph_core::Error;
+use veyra_auth::{Kind, Principal};
+use veyra_core::Error;
 use std::{convert::Infallible, net::{IpAddr, SocketAddr}};
 use uuid::Uuid;
 
@@ -121,9 +121,9 @@ impl FromRequestParts<App> for Caller {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ").map(str::to_owned));
         let principal = if let Some(token) = bearer {
-            match token.starts_with(eph_auth::TOKEN_PREFIX) {
-                true => eph_auth::token_principal(app.db(), &token).await?,
-                false => eph_auth::ci_principal(app.db(), &token).await?,
+            match token.starts_with(veyra_auth::TOKEN_PREFIX) {
+                true => veyra_auth::token_principal(app.db(), &token).await?,
+                false => veyra_auth::ci_principal(app.db(), &token).await?,
             }
         } else {
             let session = cookie(&parts.headers, &app.cookie_name("session")).ok_or(Error::Unauthorized)?;
@@ -133,7 +133,7 @@ impl FromRequestParts<App> for Caller {
             if !safe && origin != Some(&app.public_url) {
                 return Err(Error::forbidden("cross-origin request refused").into());
             }
-            eph_auth::user_principal(app.db(), &session).await?
+            veyra_auth::user_principal(app.db(), &session).await?
         };
         let request_id = parts.extensions.get::<RequestId>().map_or_else(Uuid::new_v4, |r| r.0);
         let caller = Caller { principal, request_id };

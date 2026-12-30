@@ -10,9 +10,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use eph_auth::{password::{self, Outcome}, second_factor};
-use eph_core::{Error, crypto::sha256_hex};
-use eph_database::audit_person;
+use veyra_auth::{password::{self, Outcome}, second_factor};
+use veyra_core::{Error, crypto::sha256_hex};
+use veyra_database::audit_person;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;

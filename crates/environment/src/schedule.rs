@@ -3,7 +3,7 @@ use crate::{ACTIVE, DeployRequest, Engine, Scope, Source, Trigger, status::event
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use croner::Cron;
-use eph_core::policy::Policy;
+use veyra_core::policy::Policy;
 use serde_json::json;
 use std::{collections::BTreeMap, str::FromStr};
 use tracing::warn;
@@ -83,7 +83,7 @@ impl Engine {
             "update clusters set status = 'disconnected' where mode = 'agent' and deleted_at is null
                and status in ('connected', 'deployed') and last_heartbeat_at < now() - make_interval(secs => $1)",
         )
-        .bind(eph_agent_protocol::OFFLINE_SECS as f64)
+        .bind(veyra_agent_protocol::OFFLINE_SECS as f64)
         .execute(&self.db)
         .await?;
         // An agent that was upgraded gets its checks without anyone asking for them.
@@ -165,7 +165,7 @@ impl Engine {
         .await?;
         let mut db = self.db.acquire().await?;
         for id in clusters {
-            eph_queue::enqueue(&mut db, "reconcile", &format!("cluster:{id}"), json!({"cluster": id}), Uuid::new_v4(), Default::default())
+            veyra_queue::enqueue(&mut db, "reconcile", &format!("cluster:{id}"), json!({"cluster": id}), Uuid::new_v4(), Default::default())
                 .await?;
         }
         Ok(())

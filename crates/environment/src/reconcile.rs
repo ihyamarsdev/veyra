@@ -2,11 +2,11 @@
 use crate::{Engine, is_online, transition};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use eph_agent_protocol::NOT_HERE;
-use eph_core::{Error, spec::Service};
-use eph_database::{Cluster, Environment, fetch};
-use eph_kubernetes::{Rollout, kube::Client};
-use eph_queue::Job;
+use veyra_agent_protocol::NOT_HERE;
+use veyra_core::{Error, spec::Service};
+use veyra_database::{Cluster, Environment, fetch};
+use veyra_kubernetes::{Rollout, kube::Client};
+use veyra_queue::Job;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -29,7 +29,7 @@ impl Engine {
             return Ok(());
         }
         let client = self.cluster_client(&cluster)?;
-        let seen = eph_kubernetes::inspect(&client).await;
+        let seen = veyra_kubernetes::inspect(&client).await;
         let (status, message) = match &seen {
             Ok(_) => ("connected", None),
             Err(e) => ("unreachable", Some(format!("{e:#}"))),
@@ -51,7 +51,7 @@ impl Engine {
             return Ok(());
         }
 
-        for ns in eph_kubernetes::managed_namespaces(&client, self.platform).await? {
+        for ns in veyra_kubernetes::managed_namespaces(&client, self.platform).await? {
             let old = ns.created_at.is_some_and(|t| t < Utc::now() - self.orphan_grace);
             if ns.terminating || !old {
                 continue;
@@ -65,7 +65,7 @@ impl Engine {
             .await?;
             if !wanted {
                 info!(namespace = ns.name, "deleting orphan");
-                eph_kubernetes::delete_namespace(&client, &ns.name).await?;
+                veyra_kubernetes::delete_namespace(&client, &ns.name).await?;
             }
         }
 
@@ -101,7 +101,7 @@ impl Engine {
             }
             "ready" | "health_check_failed" | "stopped" => {
                 let rollout = match client {
-                    Some(client) => eph_kubernetes::rollout(client, &env.namespace, eph_kubernetes::APP).await?,
+                    Some(client) => veyra_kubernetes::rollout(client, &env.namespace, veyra_kubernetes::APP).await?,
                     None => {
                         let status = match self.ask(cluster, env, None).await {
                             // Ended by the agent as its time was up, which the scheduler is about to notice.
