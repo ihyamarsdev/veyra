@@ -1,59 +1,40 @@
 # Veyra
 
-A self-hosted platform that gives every branch and pull request its own running copy of an application on Kubernetes, and removes it when its time is up. Who may do what is decided by built-in, resource-scoped RBAC.
+Veyra memberi setiap branch dan pull request salinan aplikasi yang berjalan sendiri di Kubernetes, lengkap dengan database dan alamatnya, lalu menghapusnya ketika waktunya habis. Salinan itu disebut **environment**. Siapa boleh melakukan apa diatur lewat role di dalam Veyra.
 
-## How it works
+![Overview](docs/images/overview.png)
 
-```
-GitHub webhook ─┐
-GitHub Action  ─┤                                 ┌─ worker ──► Kubernetes (deploy, build, clean up)
-Dashboard, API ─┼─► api ─► engine ─► PostgreSQL ──┤
-Schedule       ─┘                    (state+jobs) └─ scheduler (expiry, cron, reconciliation)
-```
+## Mulai dari mana
 
-Every trigger goes through one function, `Engine::deploy` in `crates/environment`. It changes the desired state and queues a job in one transaction. Workers make the cluster match, and the reconciler repairs what drifts. The database is the source of truth.
-
-| Path | Contents |
+| Kamu ingin | Baca |
 |---|---|
-| `apps/api`, `apps/worker`, `apps/scheduler` | The three processes |
-| `crates/environment` | Engine, lifecycle, job handlers, reconciler |
-| `crates/rbac`, `crates/auth` | Permissions; passwords, single sign-on and workflow identities |
-| `crates/kubernetes`, `crates/github` | The only code that talks to each |
-| `crates/core`, `crates/database`, `crates/job-queue` | Policy, blueprint definitions, naming, encryption; schema types; queue |
-| `frontend` | Dashboard. Colors, logo, icons and illustrations come from the asset kit in `src/assets/veyra` |
-| `apps/cli` | `veyra`, the command line |
-| `integrations` | GitHub Actions and workflows |
-| `deploy` | Helm chart, cluster access manifest, development setup |
+| Mencoba Veyra di komputer sendiri | [Mulai cepat](docs/getting-started.md) |
+| Membuat, membuka, dan memperpanjang environment | [Panduan pengguna](docs/usage.md) |
+| Menyusun service, database, dan migration | [Blueprint](docs/blueprints.md) |
+| Menghubungkan GitHub Actions, CLI, atau API | [CI, CLI, dan API](docs/ci.md) |
+| Memasang Veyra dan mengatur akun | [Instalasi dan pengaturan](docs/configuration.md) |
+| Menghubungkan cluster Kubernetes atau EKS | [Cluster](docs/clusters.md) |
+| Memantau, membackup, memperbarui, mengatasi masalah | [Operasional](docs/operations.md) |
+| Menilai keamanannya | [Keamanan](docs/security.md) |
+| Mengubah kodenya | [Arsitektur dan pengembangan](docs/architecture.md) |
 
-## Run it locally
+## Istilah
 
-Needs Rust, Node, Docker, and a cluster if you want to deploy something.
+| Istilah | Arti |
+|---|---|
+| **Organization** | Wadah teratas: orang, project, dan cluster |
+| **Project** | Sekumpulan aplikasi dengan aturan dan orang yang sama |
+| **Application** | Satu repository GitHub dan cara menjalankannya |
+| **Blueprint** | Resep satu environment: service, database, job, urutan, variabel |
+| **Environment** | Satu salinan yang berjalan, dengan alamat, data, dan batas waktu sendiri |
+| **Cluster** | Kubernetes tempat environment berjalan |
+| **Namespace** atau **tempat** | Satu slot di cluster. Satu slot memuat satu environment |
+| **Agent** | Program kecil di cluster yang menghubungi Veyra dan menjalankan perintahnya |
 
-```sh
-docker compose -f deploy/dev/compose.yaml up -d
-(cd frontend && npm ci && npm run build)
-cargo build
-set -a; . deploy/dev/env; set +a
-target/debug/eph-api & target/debug/eph-worker & target/debug/eph-scheduler &
-```
-
-Open http://localhost:8090 and create the first account with the link in the API's log. The API description is at `/api/v1/openapi.json`.
-
-To look around without setting anything up, `scripts/demo.sh` makes a filled organization with an emulated EKS cluster and running previews at http://localhost:18090. It takes a few minutes, needs the tools `scripts/e2e-floci.sh` needs, and has to run again after the computer restarts. `scripts/demo.sh restart` picks up code changes, and `scripts/demo.sh stop` removes it.
-
-## Test it
+## Coba sekarang
 
 ```sh
-scripts/e2e.sh                                  # everything, on a disposable PostgreSQL and k3d cluster
-scripts/e2e-floci.sh                            # the AWS path, on an emulated EKS, ECR and IAM; about 7 minutes
-node --test integrations/github-action/         # the GitHub Action
-(cd frontend && npm test)                       # how the blueprint forms change a blueprint
+scripts/demo.sh
 ```
 
-`scripts/e2e.sh` uses its own kubeconfig and never touches your current context. `scripts/e2e-floci.sh` also needs Terraform and the AWS CLI, ignores your AWS profile, and runs [Floci](https://floci.io/aws/) with a Docker daemon of its own in a privileged container. It proves IAM, image pulls and isolation, but not a real VPC, load balancer, DNS or certificate. Without a cluster, set `TEST_DATABASE_URL` to a PostgreSQL server and run `cargo test --workspace`.
-
-## More
-
-- [Installing and configuring](docs/configuration.md)
-- [Triggers, CI and policy](docs/usage.md)
-- [Security model and known limits](docs/security.md)
+Beberapa menit kemudian buka http://localhost:18090, masuk dengan `demo@example.com` dan `demo-password-local`. Isinya organisasi yang sudah terisi, dengan EKS tiruan dan dua environment yang berjalan. Tidak menyentuh AWS maupun `kubectl` kamu.
