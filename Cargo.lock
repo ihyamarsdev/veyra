@@ -4285,7 +4285,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "veyra"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-agent-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4334,7 +4334,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4371,7 +4371,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-auth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -4394,7 +4394,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-database"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-environment"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4461,7 +4461,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-github"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4478,7 +4478,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-kubernetes"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4494,7 +4494,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-queue"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-rbac"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sqlx",
  "uuid",
@@ -4515,7 +4515,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-registry"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-scheduler"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "tokio",
@@ -4538,7 +4538,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "tokio",

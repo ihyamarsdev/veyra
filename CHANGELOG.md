@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - A new token of an organization comes with everything Terraform needs, the ID of the organization included
 - The `veyra` command for macOS and Linux, on amd64 and arm64, with every release
 - `install.sh`, which installs the command, or the server and its dashboard with Docker Compose
+
+The image is for amd64: `ghcr.io/ihyamarsdev/veyra:0.3.0`. The agent stays at 0.3.2.
 
 ## 0.2.0
 

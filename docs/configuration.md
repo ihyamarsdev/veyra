@@ -41,7 +41,7 @@ Only this computer can reach it. The image is for amd64; Docker Desktop on a Mac
    ```sh
    helm install veyra deploy/helm/veyra --set ingress.host=veyra.example.com
    ```
-   It uses the published image, which is for amd64. To use your own, run `docker build -t REGISTRY/veyra:0.2.0 .`, push it, and add `--set image.repository=REGISTRY/veyra`.
+   It uses the published image, which is for amd64. To use your own, run `docker build -t REGISTRY/veyra:0.3.0 .`, push it, and add `--set image.repository=REGISTRY/veyra`.
 4. Take the link for the first account from the log, and open it:
    ```sh
    kubectl logs deploy/veyra-api | grep 'create the first account'
