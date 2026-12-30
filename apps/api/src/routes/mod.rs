@@ -13,6 +13,7 @@ pub mod projects;
 pub mod rbac;
 pub mod security;
 pub mod shared;
+pub mod tokens;
 
 use crate::{App, error::Result};
 use axum::extract::State;

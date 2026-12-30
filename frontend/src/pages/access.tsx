@@ -1,6 +1,6 @@
 import { KeyRound, Plus, ShieldOff, Trash2, UserPlus, Users, X } from 'lucide-react'
-import { useCatalog, useGet, type Assignment, type Environment, type Member, type Role, type Team } from '../api'
-import { Avatar, Button, Chip, Choice, Confirm, CopyButton, Empty, Form, Loaded, Page, Panel, Row, Rows, Sheet, Tabs, Text, cx, useFields, useShell } from '../ui'
+import { useCatalog, useGet, type Assignment, type Credential, type Environment, type Member, type Role, type Team } from '../api'
+import { Ago, Avatar, Button, Chip, Choice, Confirm, CopyButton, Empty, Form, Loaded, Page, Panel, Row, Rows, Sheet, Tabs, Text, cx, useFields, useShell, when } from '../ui'
 
 type Options = [string, string][]
 
@@ -91,6 +91,37 @@ function RoleForm({ role, roles, all }: { role?: Role; roles: Role[]; all: strin
   )
 }
 
+const read = ['organization.read', 'project.read', 'application.read', 'blueprint.read', 'cluster.read']
+const write = [...read, ...['project', 'application', 'blueprint'].flatMap((x) => [`${x}.create`, `${x}.update`])]
+const reach: Record<string, [string, string[]]> = { read: ['View', read], write: ['View, create and change', write], all: ['View, create, change and delete', [...write, 'project.delete', 'application.delete', 'blueprint.delete']] }
+
+function TokenForm() {
+  const { org } = useShell()
+  const [v, bind] = useFields({ name: '', may: 'all', expires_in: '90d' })
+  return (
+    <Form<{ token: string }> request={['POST', `/organizations/${org.id}/tokens`, { name: v.name, permissions: reach[v.may][1], expires_in: v.expires_in }]} submit="Create token" success="Token created"
+      result={(r) => <><p>Copy this token now. It will not be shown again.</p><div className="flex items-center gap-2 rounded-lg bg-raise p-3"><code className="min-w-0 flex-1 text-xs break-all">{r.token}</code><CopyButton text={r.token} label="Copy token" /></div></>}>
+      <Text label="Name" placeholder="Terraform" autoFocus {...bind('name')} />
+      <Choice label="May do" options={Object.entries(reach).map(([k, [label]]) => [k, label])} hint="For every project, application and blueprint. Never for people, roles or environments." {...bind('may')} />
+      <Text label="Valid for" hint="At most 365d." {...bind('expires_in')} />
+    </Form>
+  )
+}
+
+function Tokens() {
+  const { org } = useShell()
+  const tokens = useGet<Credential[]>(`/organizations/${org.id}/tokens`)
+  const may = (list: string[]) => Object.values(reach).find(([, p]) => p.length === list.length && p.every((x) => list.includes(x)))?.[0] ?? list.join(', ')
+  return (
+    <Panel flush title="Tokens" action={<Sheet title="Create token" trigger={<Button small icon={Plus}>Create token</Button>}><TokenForm /></Sheet>}>
+      <Loaded query={tokens} empty={<Empty icon={KeyRound} title="No tokens">For tools that manage projects and blueprints, such as Terraform. They keep working when the person who made them leaves.</Empty>}>{(rows) => <Rows>{rows.map((c) => (
+        <Row key={c.id} end={c.revoked_at ? <Chip>Revoked</Chip> : <Confirm small request={['DELETE', `/organization-tokens/${c.id}`]} success="Token revoked" title={`Revoke ${c.name}?`} text="Anything using it stops working at once." action="Revoke token">Revoke</Confirm>}>
+          <p className="font-medium">{c.name}</p><p className="mt-0.5 text-quiet">{may(c.permissions)}</p><p className="text-[13px] text-quiet">Ends {when(c.expires_at)}. {c.last_used_at ? <>Used <Ago t={c.last_used_at} /></> : 'Never used'}.</p>
+        </Row>))}</Rows>}</Loaded>
+    </Panel>
+  )
+}
+
 export function Access() {
   const { org } = useShell()
   const inOrg = `?organization_id=${org.id}`
@@ -135,6 +166,7 @@ export function Access() {
               <p className="mt-0.5 text-quiet">{owner ? 'Can do everything' : `${r.permissions.length} permissions${r.parent_role_id ? `, plus everything in ${roleName(r.parent_role_id)}` : ''}`}. Given {holders(r.id)} {holders(r.id) === 1 ? 'time' : 'times'}.</p>
             </Row>)
         })}</Rows>}</Loaded></Panel>],
+        ['Tokens', <Tokens />],
       ]} />
     </Page>
   )

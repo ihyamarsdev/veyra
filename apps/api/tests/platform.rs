@@ -941,6 +941,60 @@ async fn ci_identities() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn organization_tokens() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let tokens = format!("/organizations/{}/tokens", s.org);
+    let new = |permissions: Value| json!({"name": "terraform", "permissions": permissions, "expires_in": "24h"});
+    let client = |created: &Value| p.client("authorization", format!("Bearer {}", created["token"].as_str().unwrap()));
+
+    // Nothing that would let a leaked token spread, however much its maker may do.
+    for refused in ["rbac.roles.manage", "organization.members.manage", "organization.update", "environment.deploy", "cluster.manage"] {
+        assert_eq!(s.owner.status(Method::POST, &tokens, new(json!([refused]))).await, 422, "{refused}");
+    }
+    assert_eq!(s.owner.status(Method::POST, &tokens, new(json!([]))).await, 422);
+    let long = json!({"name": "terraform", "permissions": ["project.read"], "expires_in": "8761h"});
+    assert_eq!(s.owner.status(Method::POST, &tokens, long).await, 422);
+    let (dev, _) = s.member(&p, "dev@acme.test", "Developer", ("organization", &s.org)).await;
+    assert_eq!(dev.status(Method::POST, &tokens, new(json!(["project.read"]))).await, 403);
+    // Nor may its maker give what they lack.
+    let role = s.owner.post("/roles", json!({"organization_id": s.org, "name": "Keys", "permissions": ["rbac.roles.manage"]})).await;
+    let user = dev.get("/me").await;
+    s.owner.post("/role-assignments", json!({"organization_id": s.org, "role_id": id(&role), "user_id": id(&user), "scope_type": "organization", "scope_id": s.org})).await;
+    assert_eq!(dev.status(Method::POST, &tokens, new(json!(["project.create"]))).await, 403);
+
+    let created = s.owner.post(&tokens, new(json!(["project.create", "project.read", "application.create", "application.read", "application.update", "blueprint.create", "blueprint.read"]))).await;
+    let tool = client(&created);
+    let project = id(&tool.post("/projects", json!({"organization_id": s.org, "slug": "made", "name": "Made"})).await);
+    let app = id(&tool.post(&format!("/projects/{project}/applications"), json!({"slug": "api", "name": "Api", "repository": "acme/api",
+        "build": {"type": "image", "image": "ghcr.io/acme/api:v1"}, "deploy": {"port": 8080}})).await);
+    assert_eq!(tool.status(Method::PUT, &format!("/applications/{app}/variables/MODE"), json!({"value": "x"})).await, 204);
+    tool.post(&format!("/projects/{project}/blueprints"), json!({"slug": "default", "name": "Default", "application_id": app})).await;
+    assert_eq!(tool.status(Method::DELETE, &format!("/projects/{project}"), Value::Null).await, 403);
+    assert_eq!(tool.status(Method::POST, &format!("/applications/{app}/environments"), json!({"name": "x"})).await, 403);
+    assert_eq!(tool.status(Method::POST, &tokens, new(json!(["project.read"]))).await, 403);
+    assert_eq!(tool.status(Method::GET, "/me", Value::Null).await, 403);
+    let log = s.owner.get(&format!("/audit-logs?organization_id={}", s.org)).await;
+    assert!(log.as_array().unwrap().iter().any(|l| l["action"] == "project.create" && l["actor"] == "token:terraform"));
+
+    // Another organization can neither be reached with it nor touch it.
+    let outsider = p.login("outsider@other.test").await;
+    let theirs = id(&outsider.post("/organizations", json!({"slug": "other", "name": "Other"})).await);
+    assert_eq!(tool.status(Method::POST, "/projects", json!({"organization_id": theirs, "slug": "x", "name": "X"})).await, 404);
+    let path = format!("/organization-tokens/{}", id(&created));
+    assert_eq!(outsider.status(Method::DELETE, &path, Value::Null).await, 404);
+    assert_eq!(tool.status(Method::GET, &format!("/projects/{project}"), Value::Null).await, 200);
+
+    let listed = s.owner.get(&tokens).await;
+    assert!(listed[0]["last_used_at"].is_string() && listed[0].get("token").is_none() && listed[0].get("token_hash").is_none());
+    assert_eq!(s.owner.status(Method::DELETE, &path, Value::Null).await, 204);
+    assert_eq!(tool.status(Method::GET, &format!("/projects/{project}"), Value::Null).await, 401);
+    let expired = s.owner.post(&tokens, new(json!(["project.read"]))).await;
+    sqlx::query("update organization_tokens set expires_at = now()").execute(&p.db).await.unwrap();
+    assert_eq!(client(&expired).status(Method::GET, &format!("/projects/{project}"), Value::Null).await, 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn policy_ttl_and_schedule() {
     let p = Platform::start().await;
     let s = p.seed().await;

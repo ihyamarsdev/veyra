@@ -21,9 +21,13 @@ How to report a vulnerability is in [SECURITY.md](../SECURITY.md).
 - `pull_request_target` and pull requests from forks are refused.
 - A repository belongs to an organization once the GitHub App's installation is proven. Its ID is recorded, so that someone who registers the name again inherits nothing.
 
+**Tokens of an organization**
+- For tools such as Terraform. They can hold permissions for projects, applications and blueprints, and never for people, roles, tokens or environments.
+- Nobody can put a permission in one that they do not have. It lasts at most a year, and keeps working when the person who made it leaves, until it is revoked.
+
 **Secrets**
 - Encrypted with AES-256-GCM and bound to where they are stored. Never shown, logged or put in Activity.
-- Tokens of sessions, terminals and CI, and recovery codes, are only stored as hashes.
+- Tokens of sessions, terminals, CI and organizations, and recovery codes, are only stored as hashes.
 - `MASTER_KEY` [can be replaced](operations.md#replacing-master_key) without losing data.
 
 **Environments**

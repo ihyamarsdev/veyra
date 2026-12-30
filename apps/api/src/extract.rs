@@ -34,7 +34,7 @@ impl Caller {
                 let run = ci.claims.as_ref().map(|c| (c.run_id, c.run_attempt));
                 format!("{}:{}:{run:?}", self.name, ci.project_id)
             }
-            Kind::User(id) => id.to_string(),
+            Kind::User(id) | Kind::Token(id) => id.to_string(),
         }
     }
 }
@@ -121,9 +121,12 @@ impl FromRequestParts<App> for Caller {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ").map(str::to_owned));
         let principal = if let Some(token) = bearer {
-            match token.starts_with(veyra_auth::TOKEN_PREFIX) {
-                true => veyra_auth::token_principal(app.db(), &token).await?,
-                false => veyra_auth::ci_principal(app.db(), &token).await?,
+            if token.starts_with(veyra_auth::TOKEN_PREFIX) {
+                veyra_auth::token_principal(app.db(), &token).await?
+            } else if token.starts_with(veyra_auth::ORGANIZATION_TOKEN_PREFIX) {
+                veyra_auth::organization_principal(app.db(), &token).await?
+            } else {
+                veyra_auth::ci_principal(app.db(), &token).await?
             }
         } else {
             let session = cookie(&parts.headers, &app.cookie_name("session")).ok_or(Error::Unauthorized)?;

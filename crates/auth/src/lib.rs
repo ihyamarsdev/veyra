@@ -30,6 +30,8 @@ pub enum Kind {
     User(Uuid),
     /// A GitHub workflow run, or an external CI credential when `claims` is `None`.
     Ci(Box<CiIdentity>),
+    /// A tool such as Terraform, by the id of its token.
+    Token(Uuid),
 }
 
 #[derive(Clone, Debug)]
@@ -47,7 +49,7 @@ impl Principal {
     pub fn user_id(&self) -> Result<Uuid> {
         match self.kind {
             Kind::User(id) => Ok(id),
-            Kind::Ci(_) => Err(Error::forbidden("this operation needs a signed-in user")),
+            Kind::Ci(_) | Kind::Token(_) => Err(Error::forbidden("this operation needs a signed-in user")),
         }
     }
 
@@ -120,6 +122,23 @@ pub async fn token_principal(db: &PgPool, token: &str) -> Result<Principal> {
     let (id, email) = user.ok_or(Error::Unauthorized)?;
     let grants = veyra_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
     Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa: false })
+}
+
+pub const ORGANIZATION_TOKEN_PREFIX: &str = "veyo_";
+
+/// A token of an organization, which belongs to no person.
+pub async fn organization_principal(db: &PgPool, token: &str) -> Result<Principal> {
+    let row: Option<(Uuid, Uuid, String, Vec<String>)> = sqlx::query_as(
+        "update organization_tokens set last_used_at = now()
+         where token_hash = $1 and expires_at > now() and revoked_at is null returning id, organization_id, name, permissions",
+    )
+    .bind(sha256_hex(token))
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let (id, organization_id, name, permissions) = row.ok_or(Error::Unauthorized)?;
+    let grant = Grant { organization_id, scope_type: "organization".into(), scope_id: organization_id, permissions };
+    Ok(Principal { kind: Kind::Token(id), name: format!("token:{name}"), grants: Grants(vec![grant]), mfa: false })
 }
 
 #[derive(FromRow)]

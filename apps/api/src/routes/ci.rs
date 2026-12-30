@@ -88,7 +88,7 @@ async fn view(app: &App, e: Environment) -> Result<CiEnvironment> {
 fn pipeline(caller: &Caller) -> Option<&CiIdentity> {
     match &caller.kind {
         Kind::Ci(ci) => Some(ci),
-        Kind::User(_) => None,
+        Kind::User(_) | Kind::Token(_) => None,
     }
 }
 

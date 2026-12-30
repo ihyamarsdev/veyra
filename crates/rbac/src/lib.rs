@@ -65,6 +65,12 @@ pub const OWNER: &str = "Owner";
 pub const CI_ALLOWED: &[&str] =
     &[ENV_CREATE, ENV_READ, ENV_DEPLOY, ENV_START, ENV_STOP, ENV_DELETE, ENV_TTL, ENV_LOGS, ENV_EVENTS, CLUSTER_USE];
 
+/// What an organization's token may ever hold: enough to describe projects, not to manage people or other access.
+pub const TOKEN_ALLOWED: &[&str] = &[
+    ORG_READ, PROJECT_CREATE, PROJECT_READ, PROJECT_UPDATE, PROJECT_DELETE, APP_CREATE, APP_READ, APP_UPDATE, APP_DELETE,
+    BLUEPRINT_CREATE, BLUEPRINT_READ, BLUEPRINT_UPDATE, BLUEPRINT_DELETE, CLUSTER_READ,
+];
+
 fn default_roles() -> [(&'static str, Vec<&'static str>); 6] {
     let with = |prefixes: &[&str]| -> Vec<&'static str> {
         ALL.iter().copied().filter(|p| prefixes.iter().any(|x| p.starts_with(x))).collect()

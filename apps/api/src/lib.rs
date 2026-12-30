@@ -90,6 +90,7 @@ pub fn router(app: App) -> Router {
         .merge(routes::notifications::router())
         .merge(routes::projects::router())
         .merge(routes::shared::router())
+        .merge(routes::tokens::router())
         .merge(routes::clusters::router())
         .merge(routes::agents::router())
         .merge(routes::rbac::router())

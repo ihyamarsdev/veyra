@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tokens of an organization, under **Access → Tokens**, for tools that manage projects, applications and blueprints
+
 ## 0.1.0
 
 The first release, for trying out. It has been tested on k3d and an emulated AWS, not yet on a real EKS cluster, under heavy load or by an outside security audit.

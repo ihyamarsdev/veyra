@@ -140,10 +140,10 @@ curl -sS https://veyra.example.com/api/v1/ci/environments/deploy \
 | `/environments`, `/deployments` | Environments, logs, events, deployment steps |
 | `/projects`, `/applications`, `/blueprints` | What an organization holds |
 | `/clusters`, `/registries` | Clusters, agents, namespaces, ECR roles |
-| `/organizations`, `/teams`, `/roles`, `/role-assignments`, `/audit-logs` | People, permissions and records |
+| `/organizations`, `/teams`, `/roles`, `/role-assignments`, `/organization-tokens`, `/audit-logs` | People, permissions, tokens and records |
 | `/auth`, `/me` | Signing in, sessions, 2FA, terminals |
 
-**Authentication.** A Bearer token from a terminal (`veyp_`), a workflow's session or a CI token. Browsers use a cookie, and may only make changes from `PUBLIC_URL`.
+**Authentication.** A Bearer token from a terminal (`veyp_`), a workflow's session, a CI token, or an organization's token (`veyo_`), made under **Access → Tokens** for tools that manage projects, applications and blueprints. Browsers use a cookie, and may only make changes from `PUBLIC_URL`.
 
 **Errors** always look like `{"error": {"code": "…", "message": "…"}}`:
 
