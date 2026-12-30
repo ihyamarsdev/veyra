@@ -98,9 +98,10 @@ const reach: Record<string, [string, string[]]> = { read: ['View', read], write:
 function TokenForm() {
   const { org } = useShell()
   const [v, bind] = useFields({ name: '', may: 'all', expires_in: '90d' })
+  const setup = (token: string) => `export VEYRA_API_URL=${location.origin}\nexport VEYRA_ORGANIZATION_ID=${org.id}\nexport VEYRA_TOKEN=${token}`
   return (
     <Form<{ token: string }> request={['POST', `/organizations/${org.id}/tokens`, { name: v.name, permissions: reach[v.may][1], expires_in: v.expires_in }]} submit="Create token" success="Token created"
-      result={(r) => <><p>Copy this token now. It will not be shown again.</p><div className="flex items-center gap-2 rounded-lg bg-raise p-3"><code className="min-w-0 flex-1 text-xs break-all">{r.token}</code><CopyButton text={r.token} label="Copy token" /></div></>}>
+      result={(r) => <><p>Copy this now. The token will not be shown again.</p><div className="flex items-start gap-2 rounded-lg bg-raise p-3"><code className="min-w-0 flex-1 text-xs break-all whitespace-pre-wrap">{setup(r.token)}</code><CopyButton text={setup(r.token)} label="Copy" /></div><p className="text-[13px] text-quiet">Run it in a terminal before Terraform.</p></>}>
       <Text label="Name" placeholder="Terraform" autoFocus {...bind('name')} />
       <Choice label="May do" options={Object.entries(reach).map(([k, [label]]) => [k, label])} hint="For every project, application and blueprint. Never for people, roles or environments." {...bind('may')} />
       <Text label="Valid for" hint="At most 365d." {...bind('expires_in')} />

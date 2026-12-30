@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A new token of an organization comes with everything Terraform needs, the ID of the organization included
+
 ## 0.2.0
 
 - Tokens of an organization, under **Access → Tokens**, for tools that manage projects, applications and blueprints
