@@ -303,7 +303,7 @@ function Opened({ b }: { b: Blueprint }) {
       <div role="tabpanel" aria-label={tab} className="relative min-h-0 flex-1">
         {tab === 'Architecture' ? (picture.nodes.length ? <><Canvas id={b.id} {...picture} selected={open} onOpen={setOpen} />{open && <Inspector blueprint={b} editable={may('update')} id={open} close={() => setOpen(null)} />}</>
           : <Empty icon={Layers} title="This blueprint is empty" action={may('update') && <AddService blueprint={b} />}>Add services, and they appear here with their connections.</Empty>)
-          : <div className="h-full overflow-auto"><div className="mx-auto max-w-6xl px-4 py-6 sm:px-8">
+          : <div className="h-full overflow-auto"><div className="px-4 py-6 sm:px-8">
             {tab === 'Stages' && <Stages blueprint={b} editable={may('update')} onOpen={show} />}
             {tab === 'Settings' && <SettingsForm key={JSON.stringify([b.draft.domain, b.draft.lifecycle])} blueprint={b} editable={may('update')} />}
             {tab === 'Definition' && <Editor blueprint={b} editable={may('update')} />}

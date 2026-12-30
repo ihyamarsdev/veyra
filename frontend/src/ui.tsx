@@ -223,7 +223,7 @@ export const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-'
 /* Page furniture --------------------------------------------------------------- */
 
 export const Page = ({ title, back, text, actions, children }: { title: ReactNode; back?: [string, string]; text?: ReactNode; actions?: ReactNode; children: ReactNode }) => (
-  <div className="page mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
+  <div className="page px-4 py-6 sm:px-8 sm:py-8">
     {back && <Link to={back[0]} className="mb-2 inline-block text-quiet hover:text-ink">{back[1]}</Link>}
     <div className="mb-6 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
       <div className="min-w-0"><h1 className="flex flex-wrap items-center gap-3">{title}</h1>{text && <div className="mt-1 text-quiet">{text}</div>}</div>

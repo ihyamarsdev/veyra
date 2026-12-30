@@ -156,7 +156,7 @@ export function SettingsForm({ blueprint, editable }: { blueprint: Blueprint; ed
   const [v, bind] = useFields({ pull_request: b.draft.domain?.pull_request ?? '', branch: b.draft.domain?.branch ?? '', named: b.draft.domain?.named ?? '', ttl: b.draft.lifecycle?.default_ttl ?? '' })
   const { ttl, ...domain } = v
   return (
-    <fieldset disabled={!editable} className="panel max-w-2xl p-5">
+    <fieldset disabled={!editable} className="panel p-5">
       <Form request={saving(b, { ...b.draft, domain, lifecycle: { ...b.draft.lifecycle, default_ttl: ttl.trim() || undefined } })} submit="Save to draft" success="Draft saved">
         <p className="text-quiet">The first part of an environment's address. The cluster's preview domain follows it.</p>
         <Text label="For a pull request" {...bind('pull_request')} />
