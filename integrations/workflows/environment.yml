@@ -37,13 +37,13 @@ jobs:
       TTL: ${{ inputs.ttl }}
       BLUEPRINT: ${{ inputs.blueprint }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit_sha || inputs.branch }}
       - id: git
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - if: inputs.action == 'create' || inputs.action == 'deploy'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::ACCOUNT:role/github-ecr-push
           aws-region: ${{ env.AWS_REGION }}
