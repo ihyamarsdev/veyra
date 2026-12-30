@@ -2,7 +2,7 @@ import { ArrowRight, Check as Tick, Cloud, KeyRound, Package, Plug, Plus, Refres
 import { Dialog } from 'radix-ui'
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { can, useCatalog, useGet, type Check, type Cluster, type ClusterHealth, type ClusterProject, type Registry } from '../api'
+import { can, useCatalog, useGet, type Check, type Cluster, type ClusterHealth, type ClusterProject, type Quota, type Registry } from '../api'
 import { commands, doppler, kustomization, registryHost, terraform, values, type Install } from '../eks'
 import { Act, Ago, Button, Chip, Choice, Confirm, CopyButton, Empty, Form, Loaded, Page, Panel, Row, Rows, Segments, Sheet, Skeleton, Status, Tabs, Tags, Text, Toggle, Unavailable, buttonClass, cx, useFields, useShell, when } from '../ui'
 
@@ -210,34 +210,71 @@ function Assign({ cluster, taken }: { cluster: Cluster; taken: string[] }) {
 }
 
 type Slot = ClusterHealth['slots'][number]
-function AddNamespace({ cluster, prefix, slots }: { cluster: Cluster; prefix: string; slots: Slot[] }) {
+type Rules = NonNullable<NonNullable<ClusterHealth['provision']>['quota']>
+const keys = ['requests.cpu', 'limits.cpu', 'requests.memory', 'limits.memory'] as const
+/** Thousandths of a CPU and bytes, as people write them. */
+const cpus = (m: number) => String(m / 1000)
+const bytes = (b: number) => (b >= 2 ** 30 && Number.isInteger(b / 2 ** 27) ? `${b / 2 ** 30} GiB` : `${Math.round(b / 2 ** 20)} MiB`)
+/** The server writes 3000m for 3. */
+const plain = (v: string) => (/^\d+m$/.test(v) ? cpus(parseInt(v)) : v)
+const tidy = (q: Quota) => Object.fromEntries(keys.map((k) => [k, plain(String(q[k]))])) as Quota
+const current = (s: Slot, normal: Quota): Quota => {
+  const q = s.quota, memory = (b: number) => (Number.isInteger(b / 2 ** 30) ? `${b / 2 ** 30}Gi` : `${Math.round(b / 2 ** 20)}Mi`)
+  return q ? { 'requests.cpu': q.requests_cpu === null ? '' : cpus(q.requests_cpu), 'limits.cpu': q.limits_cpu === null ? '' : cpus(q.limits_cpu), 'requests.memory': q.requests_memory === null ? '' : memory(q.requests_memory), 'limits.memory': q.limits_memory === null ? '' : memory(q.limits_memory) } : tidy(normal)
+}
+
+function QuotaFields({ rules, value, onChange }: { rules: Rules; value: Quota; onChange: (q: Quota) => void }) {
+  const max = tidy(rules.max), field = (k: keyof Quota, label: string) => <Text label={label} hint={`At most ${max[k]}`} value={value[k]} onChange={(v) => onChange({ ...value, [k]: v.trim() })} />
+  const usual = keys.every((k) => value[k] === tidy(rules.normal)[k])
+  return (
+    <fieldset className="space-y-4"><legend className="mb-3 font-medium">What an environment in it may use</legend>
+      <div className="grid grid-cols-2 gap-4">{field('requests.cpu', 'CPU requested')}{field('limits.cpu', 'CPU limit')}{field('requests.memory', 'Memory requested')}{field('limits.memory', 'Memory limit')}</div>
+      <p className="text-[13px] text-quiet">For all its services together. Requested is kept free for it on the nodes; the limit is the most it can take. {!usual && <button type="button" className="link" onClick={() => onChange(tidy(rules.normal))}>Same as the others</button>}</p>
+    </fieldset>
+  )
+}
+/** Nothing is sent for the usual, so that such a namespace follows the installation if that changes. */
+const asked = (rules: Rules | null | undefined, q: Quota) => (!rules || keys.every((k) => q[k] === tidy(rules.normal)[k]) ? null : q)
+
+function ChangeQuota({ cluster, slot, rules }: { cluster: Cluster; slot: Slot; rules: Rules }) {
+  const [v, bind] = useFields({ quota: current(slot, rules.normal) })
+  return (
+    <Form request={['PUT', `/clusters/${cluster.id}/namespaces/${slot.namespace}`, { quota: asked(rules, v.quota) }]} submit="Change limits" success="The cluster is changing it">
+      <QuotaFields rules={rules} value={v.quota} onChange={bind('quota').onChange} />
+      {slot.environment_id && <p className="rounded-lg bg-warn-soft px-3.5 py-2.5 text-warn">{slot.environment_name} runs in it. With less than it uses now, it goes on, but nothing in it can start again until there is room.</p>}
+    </Form>
+  )
+}
+function AddNamespace({ cluster, prefix, slots, rules }: { cluster: Cluster; prefix: string; slots: Slot[]; rules?: Rules | null }) {
   // The next number after the highest in use, written as the others are.
   const last = Math.max(0, ...slots.map((s) => Number(s.namespace.slice(prefix.length)) || 0))
-  const [v, bind] = useFields({ rest: String(last + 1).padStart(2, '0') })
+  const [v, bind] = useFields({ rest: String(last + 1).padStart(2, '0'), quota: rules ? tidy(rules.normal) : ({} as Quota) })
   return (
-    <Form request={['POST', `/clusters/${cluster.id}/namespaces`, { name: prefix + v.rest.trim() }]} submit="Add namespace" success="The cluster is making it">
+    <Form request={['POST', `/clusters/${cluster.id}/namespaces`, { name: prefix + v.rest.trim(), quota: asked(rules, v.quota) }]} submit="Add namespace" success="The cluster is making it">
       <Text label="Name" autoFocus hint={<>Will be called <code className="font-mono text-xs">{prefix + v.rest.trim()}</code>.</>} {...bind('rest')} />
-      <p className="text-quiet">One more environment can then run at the same time. It gets the same limits and isolation as the others.</p>
+      <p className="text-quiet">One more environment can then run at the same time. It gets the same isolation as the others{!rules && ', and the same limits'}.</p>
+      {rules && <QuotaFields rules={rules} value={v.quota} onChange={bind('quota').onChange} />}
     </Form>
   )
 }
 
 function Namespaces({ health, may }: { health: ClusterHealth; may: (p: string) => boolean }) {
   const { cluster: c, slots, provision, online } = health
-  const manage = may('namespaces.manage') && !c.draining_at, busy = (s: Slot) => (s.adding || s.removing) && !s.problem
+  const manage = may('namespaces.manage') && !c.draining_at, busy = (s: Slot) => (s.adding || s.removing || s.changing) && !s.problem
   const own = slots.filter((s) => s.managed).length
   return (
-    <Panel flush title="Namespaces for previews" action={manage && provision && online && own < provision.max && <Sheet title="Add namespace" trigger={<Button small icon={Plus}>Add namespace</Button>}><AddNamespace cluster={c} prefix={provision.prefix} slots={slots} /></Sheet>}>
-      <Rows>{slots.map((s) => { const at = `/clusters/${c.id}/namespaces`, failed = (s.adding || s.removing) && !!s.problem; return (
+    <Panel flush title="Namespaces for previews" action={manage && provision && online && own < provision.max && <Sheet title="Add namespace" trigger={<Button small icon={Plus}>Add namespace</Button>}><AddNamespace cluster={c} prefix={provision.prefix} slots={slots} rules={provision.quota} /></Sheet>}>
+      <Rows>{slots.map((s) => { const at = `/clusters/${c.id}/namespaces`, failed = (s.adding || s.removing) && !!s.problem, unchanged = s.changing && !!s.problem; return (
         <Row key={s.namespace} end={<>
           {manage && failed && <Act small icon={RefreshCw} request={s.removing ? ['DELETE', `${at}/${s.namespace}`] : ['POST', at, { name: s.namespace }]} success="Trying again">Try again</Act>}
           {s.stranger && may('connect') && <Confirm small request={['POST', `/clusters/${c.id}/slots/${s.namespace}/clean`]} success="Cleaning the namespace" title={`Clean ${s.namespace}?`} text="The environment in it, which Veyra does not know, is deleted with its data. This cannot be undone." action="Delete and clean">Clean</Confirm>}
           {!s.managed && !s.stranger && s.quarantined_at && may('connect') && <Act small request={['POST', `/clusters/${c.id}/slots/${s.namespace}/clean`]} success="Cleaning the namespace">Clean again</Act>}
-          {busy(s) ? <Status value={s.removing ? 'deleting' : 'adding'} /> : <Chip>{failed ? s.removing ? 'Could not remove' : 'Could not add' : s.quarantined_at ? 'Set aside' : !s.usable ? 'Not usable' : s.environment_id ? 'In use' : 'Free'}</Chip>}
+          {manage && online && s.managed && !s.adding && !s.removing && !busy(s) && provision?.quota && <Sheet title={`Limits of ${s.namespace}`} trigger={<Button small>{unchanged ? 'Try other limits' : 'Limits'}</Button>}><ChangeQuota cluster={c} slot={s} rules={provision.quota} /></Sheet>}
+          {busy(s) ? <Status value={s.removing ? 'deleting' : s.adding ? 'adding' : 'updating'} /> : <Chip>{failed ? s.removing ? 'Could not remove' : 'Could not add' : s.quarantined_at ? 'Set aside' : !s.usable ? 'Not usable' : s.environment_id ? 'In use' : 'Free'}</Chip>}
           {manage && s.managed && !s.removing && !s.stranger && !s.environment_id && <Confirm small look="ghost" icon={Trash2} aria-label={`Remove ${s.namespace}`} request={['DELETE', `${at}/${s.namespace}`]} success={`Removing ${s.namespace}`} title={`Remove ${s.namespace}?`} text="The namespace is deleted from the cluster. One environment fewer can run at the same time." action="Remove namespace" />}
         </>}>
-          <p className="font-mono text-xs">{s.namespace}</p>{s.problem && !busy(s) ? <p className="wrap-anywhere text-bad">{s.problem}</p> : s.environment_id && <Link className="link" to={`/environments/${s.environment_id}`}>{s.environment_name}</Link>}</Row>) })}</Rows>
-      <p className="border-t border-line px-5 py-3 text-[13px] text-quiet">{provision ? `Each holds one environment. ${own ? 'Those without a bin come' : 'These come'} with the agent's installation and are changed there.` : 'Each holds one environment. To add more from here, turn on provisioner.enabled where the agent is installed.'}</p>
+          <p className="font-mono text-xs">{s.namespace}</p>{s.quota?.limits_cpu != null && s.quota.limits_memory != null && <p className="text-[13px] text-quiet">Up to {cpus(s.quota.limits_cpu)} CPU and {bytes(s.quota.limits_memory)}</p>}{s.problem && !busy(s) ? <p className="wrap-anywhere text-bad">{s.problem}</p> : s.environment_id && <Link className="link" to={`/environments/${s.environment_id}`}>{s.environment_name}</Link>}</Row>) })}</Rows>
+      <p className="border-t border-line px-5 py-3 text-[13px] text-quiet">{provision ? `Each holds one environment. ${own ? "The ones that came with the agent's installation are" : "These came with the agent's installation and are"} changed there.` : 'Each holds one environment. To add more from here, turn on provisioner.enabled where the agent is installed.'}</p>
     </Panel>
   )
 }

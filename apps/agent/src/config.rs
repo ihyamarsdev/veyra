@@ -5,6 +5,7 @@ use eph_core::{
     config::{optional, or, required, url},
     crypto::sha256_hex,
     policy::{Cpu, Memory},
+    spec::Resources,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -25,6 +26,8 @@ pub struct Config {
     pub pool: Vec<String>,
     /// Set if the chart also installed the provisioner.
     pub provision: Option<Provision>,
+    /// What a container gets that asks for nothing.
+    pub defaults: Option<Resources>,
     /// `registry/repository`, exactly.
     pub images: Vec<String>,
     pub max_replicas: u32,
@@ -49,6 +52,10 @@ fn list(name: &str) -> Vec<String> {
     or(name, "").split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
 }
 
+pub fn json_of<T: serde::de::DeserializeOwned>(name: &str) -> Result<Option<T>> {
+    optional(name).map(|t| serde_json::from_str(&t).with_context(|| name.to_owned())).transpose()
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let quantity = |name: &str, default: &str| or(name, default);
@@ -63,7 +70,8 @@ impl Config {
             gateway_namespace: required("GATEWAY_NAMESPACE")?,
             gateway_section: optional("GATEWAY_SECTION"),
             pool: list("POOL_NAMESPACES"),
-            provision: optional("PROVISION_PREFIX").map(|prefix| anyhow::Ok(Provision { prefix, max: required("PROVISION_MAX")?.parse()? })).transpose()?,
+            provision: optional("PROVISION_PREFIX").map(|prefix| anyhow::Ok(Provision { prefix, max: required("PROVISION_MAX")?.parse()?, quota: json_of("PROVISION_QUOTA")? })).transpose()?,
+            defaults: json_of("CONTAINER_DEFAULTS")?,
             images: list("ALLOWED_IMAGES"),
             max_replicas: or("MAX_REPLICAS", "2").parse()?,
             max_cpu: quantity("MAX_CPU", "1").try_into().map_err(anyhow::Error::msg)?,

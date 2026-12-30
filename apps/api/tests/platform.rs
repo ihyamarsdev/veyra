@@ -1565,6 +1565,56 @@ async fn the_master_key_is_replaced() {
     assert_eq!(places, columns);
 }
 
+/// A place is as large as its quota. An environment gets the smallest that holds it, waits for one that would,
+/// and hears at once if there is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn environments_get_a_namespace_that_holds_them() {
+    let p = Platform::start().await;
+    p.worker.abort();
+    let s = p.seed().await;
+    let cluster = behind_an_agent(&p, &s).await;
+    let sql = async |q: &str| { sqlx::query(sqlx::AssertSqlSafe(q.to_owned())).execute(&p.db).await.unwrap(); };
+    let gi = 1i64 << 30;
+    for (name, cpu, memory) in [("a-large", 8000, 16 * gi), ("b-small", 2000, 2 * gi), ("c-small", 2000, 2 * gi)] {
+        sql(&format!("insert into namespace_slots (cluster_id, namespace, uid, usable, requests_cpu, requests_memory, limits_cpu, limits_memory) values ('{cluster}', '{name}', 'u', true, {cpu}, {memory}, {cpu}, {memory})")).await;
+    }
+    sql(&format!(r#"update clusters set report = '{{"domain": "p.test", "defaults": {{"limits": {{"cpu": "500m", "memory": "512Mi"}}, "requests": {{"cpu": "100m", "memory": "128Mi"}}}}}}' where id = '{cluster}'"#)).await;
+    let web = |memory: &str| json!({"services": [{"name": "web", "type": "container", "image": {"repository": "web", "tag": "v1"}, "port": 80, "replicas": 2, "exposure": "public", "resources": {"limits": {"memory": memory}}}], "stages": [{"name": "All", "services": ["web"]}]});
+    let place = async |name: &str, memory: &str| -> (String, String, String) {
+        let b = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": name, "name": name, "application_id": s.app, "spec": web(memory)})).await);
+        s.owner.post(&format!("/blueprints/{b}/publish"), json!({"draft_revision": 1})).await;
+        let e = id(&s.owner.post(&format!("/blueprints/{b}/clone"), json!({"name": name})).await);
+        let job: eph_queue::Job = sqlx::query_as("select * from jobs where kind = 'deploy' and key = $1").bind(&e).fetch_one(&p.db).await.unwrap();
+        let _ = p.engine.clone().handle(job).await;
+        let e = s.owner.get(&format!("/environments/{e}")).await;
+        (e["namespace"].as_str().unwrap().into(), e["status"].as_str().unwrap().into(), e["status_message"].as_str().unwrap_or_default().into())
+    };
+    assert_eq!(place("little", "1Gi").await.0, "b-small", "the large one is left for who needs it");
+    assert_eq!(place("big", "4Gi").await.0, "a-large");
+    let (at, status, why) = place("big-too", "4Gi").await;
+    assert_eq!((at.as_str(), status.as_str()), ("", "waiting_capacity"), "{why}: c-small is free and too small");
+    let (_, status, why) = place("huge", "9Gi").await;
+    assert_eq!(status, "deploy_failed");
+    assert!(why.contains("18Gi of memory limit where 16Gi is allowed"), "{why}");
+    assert_eq!(place("another", "512Mi").await.0, "c-small");
+
+    // Who may change it, and how far.
+    let path = format!("/clusters/{cluster}/namespaces");
+    let quota = |cpu: &str| json!({"requests.cpu": "1", "requests.memory": "2Gi", "limits.cpu": cpu, "limits.memory": "4Gi"});
+    assert_eq!(s.owner.status(Method::PUT, &format!("{path}/v-1"), json!({"quota": quota("2")})).await, 409, "the agent makes none");
+    sql(&format!(r#"update clusters set report = report || '{{"provision": {{"prefix": "v-", "max": 3}}}}' where id = '{cluster}'"#)).await;
+    assert_eq!(s.owner.status(Method::POST, &path, json!({"name": "v-1", "quota": quota("2")})).await, 409, "an older agent would ignore it");
+    let rules = json!({"provision": {"prefix": "v-", "max": 3, "quota": {"normal": quota("3"), "max": quota("6")}}});
+    sql(&format!("update clusters set report = report || '{rules}' where id = '{cluster}'")).await;
+    assert_eq!(s.owner.status(Method::POST, &path, json!({"name": "v-1", "quota": quota("7")})).await, 422);
+    assert_eq!(s.owner.status(Method::POST, &path, json!({"name": "v-1", "quota": quota("6")})).await, 202);
+    assert_eq!(s.owner.status(Method::PUT, &format!("{path}/v-1"), json!({"quota": quota("7")})).await, 422);
+    assert_eq!(s.owner.status(Method::PUT, &format!("{path}/v-1"), json!({"quota": null})).await, 202);
+    assert_eq!(s.owner.status(Method::PUT, &format!("{path}/a-large"), json!({"quota": quota("4")})).await, 409, "the chart's");
+    let (dev, _) = s.member(&p, "dev@acme.test", "Developer", ("organization", &s.org)).await;
+    assert_eq!(dev.status(Method::PUT, &format!("{path}/v-1"), json!({"quota": quota("4")})).await, 403);
+}
+
 /// People hear of what they chose, once, wherever they asked for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn notifications() {
@@ -2441,6 +2491,29 @@ async fn on_an_agent_cluster() {
         let (ok, out) = kubectl(&format!("{provisioner} {try_it}"));
         assert!(!ok && out.contains(why), "{try_it}: {out}");
     }
+    // Its quota can be another one, up to what the chart allows, and back again; the installed ones keep theirs.
+    let quota = |cpu: &str, memory: &str| json!({"requests.cpu": "1", "requests.memory": "2Gi", "limits.cpu": cpu, "limits.memory": memory});
+    let hard = |n: &str| kubectl(&format!("-n {n} get resourcequota veyra -o jsonpath={{.spec.hard.limits\\.cpu}}/{{.spec.hard.limits\\.memory}}/{{.spec.hard.pods}}/{{.spec.hard.services\\.nodeports}}")).1;
+    let own = format!("{namespaces}/veyra-preview-04");
+    assert_eq!(owner.status(Method::PUT, &own, json!({"quota": quota("9", "4Gi")})).await, 422);
+    assert_eq!(owner.status(Method::PUT, &own, json!({"quota": quota("6", "12Gi")})).await, 202);
+    slot("veyra-preview-04", |s| s["changing"] == false && s["problem"].is_null() && s["quota"]["limits_cpu"] == 6000).await;
+    assert_eq!((hard("veyra-preview-04"), hard("veyra-preview-01")), ("6/12Gi/10/0".into(), "3/4Gi/10/0".into()));
+    let quota_file = std::env::temp_dir().join(format!("veyra-quota-{}.json", Uuid::new_v4()));
+    let apply = |hard: Value| {
+        std::fs::write(&quota_file, json!({"apiVersion": "v1", "kind": "ResourceQuota", "metadata": {"name": "veyra"}, "spec": {"hard": hard}}).to_string()).unwrap();
+        kubectl(&format!("{provisioner} -n veyra-preview-04 apply --server-side --force-conflicts --field-manager=veyra-provisioner --dry-run=server -f {}", quota_file.display()))
+    };
+    assert!(apply(quota("8", "16Gi")).0, "{}", apply(quota("8", "16Gi")).1);
+    let mut unlimited = quota("8", "16Gi");
+    unlimited.as_object_mut().unwrap().remove("limits.cpu");
+    for hard in [quota("9", "4Gi"), quota("3", "17Gi"), unlimited] {
+        let (ok, out) = apply(hard.clone());
+        assert!(!ok && out.contains("within provisioner.maxQuota"), "{hard}: {out}");
+    }
+    assert_eq!(owner.status(Method::PUT, &own, json!({"quota": null})).await, 202);
+    slot("veyra-preview-04", |s| s["changing"] == false && s["own_quota"] == false && s["quota"]["limits_cpu"] == 3000).await;
+    assert_eq!(hard("veyra-preview-04"), hard("veyra-preview-01"));
     let six = id(&create("six", "1h").await.1);
     let there = async || owner.get(&health).await["slots"].as_array().unwrap().iter().find(|s| s["environment_id"] == six.as_str()).map(|s| s["namespace"].as_str().unwrap().to_owned());
     owner.until(&six, "ready").await;

@@ -169,6 +169,7 @@ Mencocokkan semua library Rust dan frontend dengan daftar kerentanan di [osv.dev
 | `provision_failed`, menyebut image | Tag belum di-push, atau repository belum terdaftar | Periksa langkah push, dan **Clusters → Registries** |
 | `deploy_failed` di job migration | Perintahnya gagal | Baca log job-nya, perbaiki, lalu **Retry** |
 | `deploy_failed`, container tidak siap | Port atau path pemeriksaan salah, atau variabel kurang | Baca log service-nya |
+| "its services need more than any namespace of this cluster allows" | Jumlah limit semua service melebihi kuota | Turunkan `resources` di blueprint, atau naikkan [kuota](clusters.md#kuota-cpu-dan-memori) sebuah namespace |
 | Container ditolak karena root | Image tidak menyebut user berupa angka | Isi `run_as_user` |
 | Sudah `ready` tetapi alamat tidak terbuka | DNS, VPN, atau sertifikat | Coba dari jaringan yang benar, lalu jalankan **Verify** pada cluster |
 | Aplikasi tidak bisa memanggil layanan luar | Lalu lintas keluar diblokir | Tambah tujuannya di `network.egressCidrs` pada chart agent |

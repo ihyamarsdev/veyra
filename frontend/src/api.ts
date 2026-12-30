@@ -41,11 +41,13 @@ export type Cluster = {
 export type Check = { name: string; verdict: 'PASS' | 'WARN' | 'FAIL' | 'UNKNOWN'; message: string; remedy: string }
 /** An AWS role through which Veyra reads image metadata in ECR. */
 export type Registry = { id: string; role_arn: string; account_id: string; region: string; external_id: string; repositories: string[]; status: 'pending' | 'verified' | 'failed'; checks: Check[]; verified_at: string | null }
+/** What a namespace allows, as Kubernetes names it. */
+export type Quota = Record<'requests.cpu' | 'requests.memory' | 'limits.cpu' | 'limits.memory', string>
 export type ClusterHealth = {
   online: boolean; enrolled: boolean; renewing: boolean; token_expires_at: string | null; cluster: Cluster
   /** Set if namespaces can be added from here. */
-  provision: { prefix: string; max: number } | null
-  slots: { namespace: string; usable: boolean; problem: string | null; quarantined_at: string | null; stranger: boolean; environment_id: string | null; environment_name: string | null; managed: boolean; adding: boolean; removing: boolean }[]
+  provision: { prefix: string; max: number; quota?: { normal: Quota; max: Quota } | null } | null
+  slots: { namespace: string; usable: boolean; problem: string | null; quarantined_at: string | null; stranger: boolean; environment_id: string | null; environment_name: string | null; managed: boolean; adding: boolean; removing: boolean; quota: { requests_cpu: number | null; requests_memory: number | null; limits_cpu: number | null; limits_memory: number | null } | null; own_quota: boolean; changing: boolean }[]
 }
 export type ClusterProject = { project_id: string; project_name: string }
 export type Blueprint = {

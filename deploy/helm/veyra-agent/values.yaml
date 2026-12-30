@@ -44,6 +44,12 @@ provisioner:
   enabled: false
   prefix: veyra-preview-
   maxNamespaces: 10
+  # The most that people can give such a namespace in Veyra. Without a change it gets pool.quota.
+  maxQuota:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.cpu: "8"
+    limits.memory: 16Gi
 
 workloads:
   # registry/repository without a tag, for example

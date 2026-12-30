@@ -7,7 +7,7 @@ use eph_core::{
     Error,
     crypto::sha256_hex,
     git::{Change, GitEvent},
-    policy::Policy,
+    policy::{Cpu, Memory, Policy, Quota},
     spec::{Service, Spec},
 };
 use eph_database::{Build, Cluster, Deployment, Environment, fetch};
@@ -254,7 +254,12 @@ impl Engine {
         if renewing(&w.cluster) && self.leased(&mut tx, w.env.id).await.stage(FAILED)?.is_none() {
             return Err(Stop::NoCapacity("the cluster's agent changed; new environments wait until it is checked, for which two places must be free"));
         }
-        let slot = self.lease(&mut tx, w.cluster.id, w.env.id).await.stage(FAILED)?.ok_or(Stop::NoCapacity("every pool namespace is in use"))?;
+        let need = self.demand(w);
+        let own = self.leased(&mut tx, w.env.id).await.stage(FAILED)?;
+        if let Some(why) = self.too_big(&mut tx, w.cluster.id, &need, own.as_ref().map(|s| &*s.namespace)).await.stage(FAILED)? {
+            return Err(Stop::Failed(FAILED, why));
+        }
+        let slot = self.lease(&mut tx, w.cluster.id, w.env.id, &need).await.stage(FAILED)?.ok_or(Stop::NoCapacity("every pool namespace that is large enough is in use"))?;
         sqlx::query("update environments set namespace = $2 where id = $1")
             .bind(w.env.id)
             .bind(&slot.namespace)
@@ -419,6 +424,22 @@ impl Engine {
                 Ok(Some(self.github.installation_token(id, repository, permissions).await?))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// What must fit into the namespace at once.
+    fn demand(&self, w: &Work) -> Quota {
+        let policy = w.scope.policy(&w.env.policy);
+        match &w.env.spec {
+            Some(spec) => {
+                let defaults = w.cluster.report.as_ref().and_then(|r| serde_json::from_value(r["defaults"].clone()).ok()).unwrap_or_default();
+                spec.demand(&defaults)
+            }
+            None => {
+                let n = i64::from(w.scope.application.deploy.replicas);
+                let ((rc, rm), (lc, lm)) = (policy.requests, policy.limits);
+                Quota { requests_cpu: Some(Cpu(n * rc.0)), requests_memory: Some(Memory(n * rm.0)), limits_cpu: Some(Cpu(n * lc.0)), limits_memory: Some(Memory(n * lm.0)), pods: None }
+            }
         }
     }
 

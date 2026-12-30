@@ -1,9 +1,9 @@
 //! Everything the agent does to Kubernetes, all of it inside pool namespaces.
-use crate::{config::Config, plan::SERVICE_LABEL};
+use crate::{config::Config, plan::SERVICE_LABEL, provision::Wanted};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use eph_agent_protocol::{Slot, SlotReport, Workload, hostname, pinned_image};
-use eph_core::policy::{Cpu, Memory};
+use eph_core::policy::{Cpu, Memory, Quota};
 use eph_kubernetes::{APP, AppSpec, ENVIRONMENT_LABEL, MANAGER, Rollout, apply, deployment, opaque, rollout, service};
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},
@@ -15,7 +15,7 @@ use kube::{
     api::{ApiResource, DeleteParams, DynamicObject, ListParams, Patch, PatchParams},
 };
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ pub struct Cluster {
     pub client: Client,
     pub config: Config,
     /// Namespaces of the pool that were made on request.
-    pub made: std::sync::RwLock<BTreeSet<String>>,
+    pub made: std::sync::RwLock<Wanted>,
 }
 
 pub fn routes(client: &Client, namespace: &str) -> Api<DynamicObject> {
@@ -76,22 +76,23 @@ impl Cluster {
     }
 
     pub fn pool(&self) -> Vec<String> {
-        self.config.pool.iter().cloned().chain(self.made.read().expect("lock").iter().cloned()).collect()
+        self.config.pool.iter().cloned().chain(self.made.read().expect("lock").namespaces.iter().cloned()).collect()
     }
 
     pub async fn slots(&self) -> Vec<SlotReport> {
         let mut out = Vec::new();
         for name in &self.pool() {
-            let (uid, problem) = match self.inspect(name).await {
-                Ok(uid) => (uid, None),
-                Err(e) => (String::new(), Some(format!("{e:#}"))),
+            let (uid, quota, problem) = match self.inspect(name).await {
+                Ok((uid, quota)) => (uid, Some(quota), None),
+                Err(e) => (String::new(), None, Some(format!("{e:#}"))),
             };
-            out.push(SlotReport { namespace: name.clone(), uid, problem, made: !self.config.pool.contains(name) });
+            let asked = self.made.read().expect("lock").quotas.get(name).cloned();
+            out.push(SlotReport { namespace: name.clone(), uid, problem, made: !self.config.pool.contains(name), quota, asked });
         }
         out
     }
 
-    pub async fn inspect(&self, name: &str) -> Result<String> {
+    pub async fn inspect(&self, name: &str) -> Result<(String, Quota)> {
         let ns = Api::<Namespace>::all(self.client.clone()).get(name).await.context("reading the namespace")?;
         let label = |k: &str| ns.labels().get(k).map(String::as_str);
         if ns.metadata.deletion_timestamp.is_some() {
@@ -103,8 +104,17 @@ impl Cluster {
         if label("pod-security.kubernetes.io/enforce") != Some("restricted") {
             bail!("Pod Security is not set to restricted");
         }
-        self.api::<ResourceQuota>(name).get("veyra").await.context("reading the quota")?;
-        ns.metadata.uid.context("namespace without uid")
+        let hard = self.api::<ResourceQuota>(name).get("veyra").await.context("reading the quota")?.spec.and_then(|s| s.hard).unwrap_or_default();
+        // One that is not set, or not understood, limits nothing as far as anyone can tell.
+        let of = |key: &str| hard.get(key).map(|q| q.0.clone());
+        let quota = Quota {
+            requests_cpu: of("requests.cpu").and_then(|q| q.try_into().ok()),
+            requests_memory: of("requests.memory").and_then(|q| q.try_into().ok()),
+            limits_cpu: of("limits.cpu").and_then(|q| q.try_into().ok()),
+            limits_memory: of("limits.memory").and_then(|q| q.try_into().ok()),
+            pods: None,
+        };
+        Ok((ns.metadata.uid.context("namespace without uid")?, quota))
     }
 
     /// The namespace is in the pool and still the one that was leased.
@@ -112,7 +122,7 @@ impl Cluster {
         if !self.pool().contains(&slot.namespace) {
             return Err(format!("{} is not a pool namespace", slot.namespace));
         }
-        let uid = self.inspect(&slot.namespace).await.map_err(|e| format!("{}: {e:#}", slot.namespace))?;
+        let (uid, _) = self.inspect(&slot.namespace).await.map_err(|e| format!("{}: {e:#}", slot.namespace))?;
         if uid == slot.uid { Ok(()) } else { Err(format!("{} was recreated since it was leased", slot.namespace)) }
     }
 

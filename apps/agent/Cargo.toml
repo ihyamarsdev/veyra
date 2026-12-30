@@ -1,6 +1,6 @@
 [package]
 name = "eph-agent"
-version = "0.3.1" # with the chart
+version = "0.3.2" # with the chart
 edition.workspace = true
 publish.workspace = true
 

@@ -2,7 +2,7 @@
 //! Knows nothing of databases or clusters, so the API, workers and the agent can share it.
 use crate::{
     naming::is_slug,
-    policy::{Cpu, Memory, Ttl},
+    policy::{Cpu, Memory, Quota, Ttl},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -530,6 +530,26 @@ impl Spec {
         r.0
     }
 
+    /// What it takes to run all containers and the database at once. `defaults` counts where nothing is set. Jobs
+    /// are left out, as they mostly run while something else does not yet.
+    pub fn demand(&self, defaults: &Resources) -> Quota {
+        let (mut rc, mut rm, mut lc, mut lm) = (0, 0, 0, 0);
+        for s in &self.services {
+            let n = match s {
+                Service::Container(c) => i64::from(c.replicas),
+                Service::Database(_) => 1,
+                Service::Job(_) => continue,
+            };
+            let (requests, limits) = (&s.resources().requests, &s.resources().limits);
+            // Kubernetes takes a limit for the request too before it looks at the defaults.
+            rc += n * requests.cpu.or(limits.cpu).or(defaults.requests.cpu).map_or(0, |v| v.0);
+            rm += n * requests.memory.or(limits.memory).or(defaults.requests.memory).map_or(0, |v| v.0);
+            lc += n * limits.cpu.or(defaults.limits.cpu).map_or(0, |v| v.0);
+            lm += n * limits.memory.or(defaults.limits.memory).map_or(0, |v| v.0);
+        }
+        Quota { requests_cpu: Some(Cpu(rc)), requests_memory: Some(Memory(rm)), limits_cpu: Some(Cpu(lc)), limits_memory: Some(Memory(lm)), pods: None }
+    }
+
     pub fn public(&self) -> impl Iterator<Item = &Container> {
         self.services.iter().filter_map(|s| match s {
             Service::Container(c) if c.exposure == Exposure::Public => Some(c),
@@ -808,6 +828,20 @@ fn check_probe(name: &str, p: &Probe, at: &str, r: &mut Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demand_counts_what_runs_together() {
+        let spec: Spec = serde_json::from_value(serde_json::json!({"services": [
+            {"type": "database", "name": "db", "engine": "postgresql", "version": "17", "storage": {"size": "1Gi"}},
+            {"type": "job", "name": "migrate", "image": {"from": "web"}, "hooks": ["before_deploy"], "resources": {"limits": {"cpu": "9", "memory": "9Gi"}}},
+            {"type": "container", "name": "web", "image": {"repository": "web"}, "port": 80, "replicas": 2, "resources": {"limits": {"cpu": "1"}, "requests": {"memory": "1Gi"}}},
+        ]})).unwrap();
+        let defaults = serde_json::from_value(serde_json::json!({"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}})).unwrap();
+        let q = spec.demand(&defaults);
+        assert_eq!((q.requests_cpu, q.limits_cpu), (Some(Cpu(2100)), Some(Cpu(2500))));
+        assert_eq!((q.requests_memory, q.limits_memory), (Some(Memory((2048 + 128) << 20)), Some(Memory((1024 + 512) << 20))));
+    }
+
     use serde_json::{Value, json};
 
     /// The example of PRD 2.3, 29.3.

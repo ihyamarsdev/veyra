@@ -28,8 +28,8 @@ Gunakan jalur agent kecuali ada alasan lain.
 Membangun dan mengirim image agent:
 
 ```sh
-docker build --target agent -t ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.1 .
-docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.1
+docker build --target agent -t ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2 .
+docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2
 ```
 
 ### Langkahnya
@@ -67,7 +67,8 @@ Mengubah values atau versi chart meminta verifikasi baru. Veyra menjalankannya s
 | `preview.domain` | wajib | Harus sama dengan yang didaftarkan |
 | `gateway.name`, `gateway.namespace` | wajib | Gateway yang sudah ada |
 | `pool.namespaces` | tiga nama | Satu nama berarti satu environment |
-| `pool.quota` | 1 CPU, 2 GiB diminta | Batas tiap environment |
+| `pool.quota` | 1 CPU, 2 GiB diminta; 3 CPU, 4 GiB batas | Kuota tiap namespace bawaan |
+| `provisioner.maxQuota` | 4 CPU, 8 GiB diminta; 8 CPU, 16 GiB batas | Kuota tertinggi yang bisa diatur dari Veyra |
 | `workloads.allowedImages` | kosong | `registry/repository` yang boleh dijalankan, tanpa tag |
 | `workloads.nodeSelector` | kosong | Isi `kubernetes.io/arch` kalau node-nya campuran amd64 dan arm64 |
 | `workloads.maxReplicas`, `maxCpu`, `maxMemory` | 2, 1, 1Gi | Batas per container |
@@ -88,6 +89,26 @@ Satu namespace memuat satu environment. Ada dua cara menambah:
 
 - **Lewat GitOps:** tambah nama di `pool.namespaces`.
 - **Dari Veyra:** dengan `provisioner.enabled: true`, buka cluster → **Namespaces for previews → Add namespace**. Diperlukan izin `cluster.namespaces.manage`, yang dimiliki Owner, Admin, dan Platform Engineer.
+
+#### Kuota CPU dan memori
+
+Setiap namespace membatasi CPU dan memori yang dipakai semua service di dalamnya bersama-sama. Ukurannya tampil di bawah nama namespace.
+
+Untuk namespace yang ditambahkan dari Veyra, klik **Limits** untuk mengubahnya, juga selama ada environment di dalamnya. **Add namespace** menawarkan isian yang sama. Batas tertingginya ditentukan pengelola cluster di chart:
+
+```yaml
+provisioner:
+  maxQuota: {requests.cpu: "4", requests.memory: 8Gi, limits.cpu: "8", limits.memory: 16Gi}
+```
+
+- **Requested** adalah yang disisihkan di node. **Limit** adalah yang paling banyak boleh dipakai.
+- Namespace bawaan instalasi mengikuti `pool.quota` di chart, dan hanya diubah di sana.
+- Kalau kuota diturunkan di bawah pemakaian saat ini, yang sedang berjalan tetap berjalan, tetapi Pod baru tidak bisa mulai sampai ada ruang.
+- `workloads.maxCpu` dan `workloads.maxMemory` tetap membatasi tiap container.
+
+Veyra menghitung kebutuhan setiap environment dari `resources` semua container dan database-nya, lalu memilih **namespace kosong terkecil yang cukup**. Kalau yang cukup sedang terpakai, environment menunggu. Kalau tidak ada yang cukup, deployment langsung gagal dengan menyebut kekurangannya. Job tidak ikut dihitung, jadi sisakan ruang untuk migration yang berat.
+
+Memerlukan agent 0.3.2 atau lebih baru.
 
 Yang membuat namespace adalah program terpisah dari agent. Ia dibatasi admission policy pada awalan `provisioner.prefix`, jumlah `provisioner.maxNamespaces` (bawaan 10), dan namespace buatannya sendiri. Namespace dari chart hanya bisa diubah lewat chart.
 

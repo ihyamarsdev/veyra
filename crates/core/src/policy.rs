@@ -135,7 +135,7 @@ pub struct Amounts {
     pub memory: Option<Memory>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
     #[serde(rename = "requests.cpu")]
@@ -147,6 +147,28 @@ pub struct Quota {
     #[serde(rename = "limits.memory")]
     pub limits_memory: Option<Memory>,
     pub pods: Option<u32>,
+}
+
+impl Quota {
+    /// Whether it can be the quota of a namespace whose administrators allow up to `max`.
+    pub fn within(&self, max: &Quota) -> Result<(), String> {
+        fn fits<T: PartialOrd + fmt::Display>(what: &str, given: Option<T>, max: Option<T>) -> Result<T, String> {
+            let given = given.ok_or(format!("give the {what}"))?;
+            match max {
+                Some(max) if given > max => Err(format!("the {what} can be at most {max} on this cluster")),
+                _ => Ok(given),
+            }
+        }
+        let cpu = fits("requested CPU", self.requests_cpu, max.requests_cpu)? > fits("CPU limit", self.limits_cpu, max.limits_cpu)?;
+        let memory = fits("requested memory", self.requests_memory, max.requests_memory)? > fits("memory limit", self.limits_memory, max.limits_memory)?;
+        if cpu || memory {
+            return Err("what is requested cannot be more than the limit".into());
+        }
+        if self.pods.is_some() {
+            return Err("the number of pods is set where the agent is installed".into());
+        }
+        Ok(())
+    }
 }
 
 macro_rules! quantity {
@@ -399,6 +421,18 @@ pub fn check_child(parents: &[&Policy], child: &Policy) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_namespace_stays_within_what_the_cluster_allows() {
+        let quota = |rc: &str, rm: &str, lc: &str, lm: &str| -> Quota { serde_json::from_value(serde_json::json!({"requests.cpu": rc, "requests.memory": rm, "limits.cpu": lc, "limits.memory": lm})).unwrap() };
+        let max = quota("2", "4Gi", "6", "8Gi");
+        assert_eq!(quota("2000m", "4096Mi", "6", "8Gi").within(&max), Ok(()));
+        for (q, why) in [(quota("1", "2Gi", "7", "4Gi"), "CPU limit can be at most 6000m"), (quota("1", "2Gi", "3", "9Gi"), "memory limit can be at most 8Gi"), (quota("2", "2Gi", "1", "4Gi"), "more than the limit"),
+            (Quota { limits_cpu: None, ..max.clone() }, "give the CPU limit"), (Quota { pods: Some(1), ..max.clone() }, "number of pods")] {
+            assert!(q.within(&max).unwrap_err().contains(why), "{q:?}");
+        }
+    }
+
     use serde_json::json;
 
     fn p(v: serde_json::Value) -> Policy {

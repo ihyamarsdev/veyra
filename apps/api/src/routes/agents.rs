@@ -17,6 +17,7 @@ use eph_core::{
     Error,
     crypto::{random_token, sha256_hex},
     naming::{is_hostname, is_slug},
+    policy::Quota,
 };
 use eph_database::{Cluster, RegistryConnection, audit, fetch};
 use eph_environment::{is_online, renewing};
@@ -49,7 +50,7 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(operations))
         .routes(routes!(clean_slot))
         .routes(routes!(add_namespace))
-        .routes(routes!(remove_namespace))
+        .routes(routes!(remove_namespace, set_quota))
         .routes(routes!(disconnect))
 }
 
@@ -453,14 +454,19 @@ async fn heard(app: &App, cluster: Uuid, r: &Report) -> anyhow::Result<()> {
     let names: Vec<&str> = r.slots.iter().map(|s| s.namespace.as_str()).collect();
     for s in &r.slots {
         sqlx::query(
-            "insert into namespace_slots (cluster_id, namespace, uid, usable, problem) values ($1, $2, $3, $4::text is null, $4)
-             on conflict (cluster_id, namespace) do update set uid = excluded.uid, usable = excluded.usable,
+            "insert into namespace_slots (cluster_id, namespace, uid, usable, problem, requests_cpu, requests_memory, limits_cpu, limits_memory) values ($1, $2, $3, $4::text is null, $4, $5, $6, $7, $8)
+             on conflict (cluster_id, namespace) do update set uid = excluded.uid, usable = excluded.usable, requests_cpu = excluded.requests_cpu,
+                 requests_memory = excluded.requests_memory, limits_cpu = excluded.limits_cpu, limits_memory = excluded.limits_memory,
                  problem = case when namespace_slots.quarantined_at is null then excluded.problem else namespace_slots.problem end",
         )
         .bind(cluster)
         .bind(&s.namespace)
         .bind(&s.uid)
         .bind(&s.problem)
+        .bind(s.quota.as_ref().and_then(|q| q.requests_cpu).map(|v| v.0))
+        .bind(s.quota.as_ref().and_then(|q| q.requests_memory).map(|v| v.0))
+        .bind(s.quota.as_ref().and_then(|q| q.limits_cpu).map(|v| v.0))
+        .bind(s.quota.as_ref().and_then(|q| q.limits_memory).map(|v| v.0))
         .execute(&mut *tx)
         .await?;
     }
@@ -517,10 +523,11 @@ async fn recall(tx: &mut PgConnection, cluster: Uuid, r: &Report, held: &[Held])
         .await?;
     // Otherwise the next namespace someone adds would have the cluster remove these.
     sqlx::query(
-        "insert into cluster_namespaces (cluster_id, namespace, ready_at, created_by) select $1, n, now(), 'agent' from unnest($2::text[]) n on conflict do nothing",
+        "insert into cluster_namespaces (cluster_id, namespace, ready_at, created_by, quota) select $1, n, now(), 'agent', q from unnest($2::text[], $3::jsonb[]) x (n, q) on conflict do nothing",
     )
     .bind(cluster)
     .bind(r.slots.iter().filter(|s| s.made).map(|s| s.namespace.as_str()).collect::<Vec<_>>())
+    .bind(r.slots.iter().filter(|s| s.made).map(|s| s.asked.as_ref().map(Db)).collect::<Vec<_>>())
     .execute(&mut *tx)
     .await?;
     Ok(())
@@ -606,6 +613,12 @@ struct SlotView {
     /// Whether the cluster has yet to make it.
     adding: bool,
     removing: bool,
+    /// In thousandths of a CPU and in bytes. Absent if the agent does not say.
+    quota: Option<Value>,
+    /// Its quota was set here, and differs from the installed ones.
+    own_quota: bool,
+    /// Another quota was asked for, and the cluster does not have it yet.
+    changing: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -628,9 +641,10 @@ async fn health(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
     let cluster = agent_cluster(&app, id).await?;
     caller.require(rbac::CLUSTER_READ, &Target::organization(cluster.organization_id))?;
     let slots = sqlx::query_as(
-        "select p.namespace, coalesce(s.usable, false) as usable, case when n.removing_at is not null or n.ready_at is null and n.namespace is not null then n.problem else s.problem end as problem, s.quarantined_at, s.held_by is not null as stranger, l.environment_id, e.name as environment_name,
+        "select p.namespace, coalesce(s.usable, false) as usable, case when n.removing_at is not null or n.quota_changed_at is not null and n.problem is not null or n.ready_at is null and n.namespace is not null then n.problem else s.problem end as problem, s.quarantined_at, s.held_by is not null as stranger, l.environment_id, e.name as environment_name,
              l.created_at as leased_at, n.namespace is not null as managed, n.ready_at is null and n.namespace is not null and n.removing_at is null as adding,
-             n.removing_at is not null as removing
+             n.removing_at is not null as removing, n.quota is not null as own_quota, n.quota_changed_at is not null and n.ready_at is not null as changing,
+             case when s.limits_cpu is not null then jsonb_build_object('requests_cpu', s.requests_cpu, 'requests_memory', s.requests_memory, 'limits_cpu', s.limits_cpu, 'limits_memory', s.limits_memory) end as quota
          from (select namespace from namespace_slots where cluster_id = $1 union select namespace from cluster_namespaces where cluster_id = $1) p
          left join namespace_slots s on s.cluster_id = $1 and s.namespace = p.namespace
          left join cluster_namespaces n on n.cluster_id = $1 and n.namespace = p.namespace
@@ -776,6 +790,8 @@ async fn clean_slot(State(app): State<App>, caller: Caller, Path((id, namespace)
 #[derive(Deserialize, ToSchema)]
 struct NewNamespace {
     name: String,
+    /// The same as the installed ones without it.
+    quota: Option<Quota>,
 }
 
 async fn enqueue_pool(tx: &mut sqlx::PgConnection, cluster: Uuid, caller: &Caller) -> Result<()> {
@@ -795,6 +811,7 @@ async fn add_namespace(State(app): State<App>, caller: Caller, Path(id): Path<Uu
     if b.name.len() > 63 || !is_slug(&b.name) || b.name.strip_prefix(&rules.prefix).is_none_or(str::is_empty) {
         return Err(Error::invalid(format!("a name starts with {} and goes on with lowercase letters, digits and dashes", rules.prefix)).into());
     }
+    allowed_quota(&rules, b.quota.as_ref())?;
     let mut tx = app.db().begin().await?;
     // One at a time, or two could both be the last that fits.
     sqlx::query("select 1 from clusters where id = $1 for update").bind(id).execute(&mut *tx).await?;
@@ -808,15 +825,50 @@ async fn add_namespace(State(app): State<App>, caller: Caller, Path(id): Path<Uu
         return Err(Error::conflict(format!("this cluster allows {} namespaces besides the installed ones", rules.max)).into());
     }
     let fine = sqlx::query(
-        "insert into cluster_namespaces (cluster_id, namespace, created_by) values ($1, $2, $3)
+        "insert into cluster_namespaces (cluster_id, namespace, created_by, quota) values ($1, $2, $3, $4)
          on conflict (cluster_id, namespace) do update set problem = null where cluster_namespaces.removing_at is null",
     )
-    .bind(id).bind(&b.name).bind(&caller.name).execute(&mut *tx).await?;
+    .bind(id).bind(&b.name).bind(&caller.name).bind(b.quota.as_ref().map(Db)).execute(&mut *tx).await?;
     if fine.rows_affected() == 0 {
         return Err(Error::conflict("the namespace is being removed").into());
     }
     enqueue_pool(&mut tx, id, &caller).await?;
     audit(&mut tx, c.organization_id, &caller.name, "cluster.namespace.add", ("cluster", id), json!({"name": b.name, "cluster": c.name})).await?;
+    tx.commit().await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn allowed_quota(rules: &Provision, quota: Option<&Quota>) -> Result<()> {
+    let Some(q) = quota else { return Ok(()) };
+    let rules = rules.quota.as_ref().ok_or_else(|| Error::conflict("this needs a newer agent; update the veyra-agent chart"))?;
+    Ok(q.within(&rules.max).map_err(Error::invalid)?)
+}
+
+#[derive(Deserialize, ToSchema)]
+struct NewQuota {
+    /// The same as the installed ones without it.
+    quota: Option<Quota>,
+}
+
+/// Changes what a namespace that was made here allows, also while an environment runs in it. Less than that
+/// uses stops nothing that runs, and keeps new pods from starting.
+#[utoipa::path(put, path = "/clusters/{id}/namespaces/{namespace}", responses((status = 202)))]
+async fn set_quota(State(app): State<App>, caller: Caller, Path((id, namespace)): Path<(Uuid, String)>, Json(b): Json<NewQuota>) -> Result<StatusCode> {
+    let c = agent_cluster(&app, id).await?;
+    admin(&app, &caller, c.organization_id, rbac::CLUSTER_NAMESPACES)?;
+    if c.draining_at.is_some() || !is_online(&c) {
+        return Err(Error::conflict("the cluster's agent is not connected").into());
+    }
+    let rules: Option<Provision> = c.report.as_ref().and_then(|r| serde_json::from_value(r["provision"].clone()).ok());
+    allowed_quota(&rules.ok_or_else(|| Error::conflict("the agent was installed without provisioner.enabled"))?, b.quota.as_ref())?;
+    let mut tx = app.db().begin().await?;
+    let changed = sqlx::query("update cluster_namespaces set quota = $3, quota_changed_at = now(), problem = null where cluster_id = $1 and namespace = $2 and removing_at is null")
+        .bind(id).bind(&namespace).bind(b.quota.as_ref().map(Db)).execute(&mut *tx).await?;
+    if changed.rows_affected() == 0 {
+        return Err(Error::conflict("this namespace comes with the agent's installation, or is being removed").into());
+    }
+    enqueue_pool(&mut tx, id, &caller).await?;
+    audit(&mut tx, c.organization_id, &caller.name, "cluster.namespace.quota", ("cluster", id), json!({"name": namespace, "cluster": c.name, "quota": b.quota})).await?;
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)
 }

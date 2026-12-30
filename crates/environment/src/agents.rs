@@ -6,7 +6,7 @@ use crate::{Engine, status::event};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use eph_agent_protocol::{Action, Amounts, Check, OFFLINE_SECS, Outcome, Slot, Workload, passed};
-use eph_core::Error;
+use eph_core::{Error, policy::{Cpu, Memory, Quota}};
 use eph_database::{Cluster, Environment, RegistryConnection, fetch};
 use eph_queue::Job;
 use eph_registry::Connection;
@@ -52,7 +52,8 @@ pub(crate) fn connection(r: &RegistryConnection) -> Connection<'_> {
 
 impl Engine {
     /// The slot an environment holds, or a free one now held by it. `None` when the pool is full.
-    pub(crate) async fn lease(&self, db: &mut PgConnection, cluster: Uuid, environment: Uuid) -> Result<Option<Slot>> {
+    /// Of those that allow `need`, the smallest, so that the large ones are left for who needs them.
+    pub(crate) async fn lease(&self, db: &mut PgConnection, cluster: Uuid, environment: Uuid, need: &Quota) -> Result<Option<Slot>> {
         if let Some(slot) = self.leased(db, environment).await? {
             return Ok(Some(slot));
         }
@@ -63,14 +64,49 @@ impl Engine {
              where cluster_id = $1 and usable and quarantined_at is null
                and not exists (select 1 from namespace_leases l where l.cluster_id = s.cluster_id
                    and l.namespace = s.namespace and l.released_at is null)
-             order by namespace limit 1 for update of s skip locked
+               and coalesce(requests_cpu >= $3, true) and coalesce(requests_memory >= $4, true) and coalesce(limits_cpu >= $5, true) and coalesce(limits_memory >= $6, true)
+             order by limits_memory, limits_cpu, namespace limit 1 for update of s skip locked
              returning namespace, uid",
         )
         .bind(cluster)
         .bind(environment)
+        .bind(need.requests_cpu.map_or(0, |v| v.0))
+        .bind(need.requests_memory.map_or(0, |v| v.0))
+        .bind(need.limits_cpu.map_or(0, |v| v.0))
+        .bind(need.limits_memory.map_or(0, |v| v.0))
         .fetch_optional(db)
         .await?;
         Ok(slot.map(|(namespace, uid)| Slot { namespace, uid }))
+    }
+
+    /// Why no namespace of the cluster, or not the one the environment has, can ever hold it.
+    pub(crate) async fn too_big(&self, db: &mut PgConnection, cluster: Uuid, need: &Quota, namespace: Option<&str>) -> Result<Option<String>> {
+        let sizes: Vec<Vec<i64>> = sqlx::query_scalar(
+            "select array[coalesce(requests_cpu, $3), coalesce(requests_memory, $3), coalesce(limits_cpu, $3), coalesce(limits_memory, $3)]
+             from namespace_slots where cluster_id = $1 and ($2::text is null or namespace = $2)",
+        )
+        .bind(cluster)
+        .bind(namespace)
+        .bind(i64::MAX)
+        .fetch_all(db)
+        .await?;
+        let wants = [need.requests_cpu.map(|v| v.0), need.requests_memory.map(|v| v.0), need.limits_cpu.map(|v| v.0), need.limits_memory.map(|v| v.0)].map(Option::unwrap_or_default);
+        if sizes.is_empty() || sizes.iter().any(|s| s.iter().zip(wants).all(|(has, wants)| *has >= wants)) {
+            return Ok(None);
+        }
+        let most = |i: usize| sizes.iter().map(|s| s[i]).max().unwrap_or_default();
+        let cpu = |v: i64| Cpu(v).to_string();
+        let memory = |v: i64| Memory(v).to_string();
+        let lacks: Vec<String> = [("requested CPU", &cpu as &dyn Fn(i64) -> String), ("requested memory", &memory), ("CPU limit", &cpu), ("memory limit", &memory)]
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| wants[*i] > most(*i))
+            .map(|(i, (what, show))| format!("{} of {what} where {} is allowed", show(wants[i]), show(most(i))))
+            .collect();
+        let whose = if namespace.is_some() { "its namespace" } else { "any namespace of this cluster" };
+        // Each number fits somewhere, and never all in one place.
+        let lacks = if lacks.is_empty() { "CPU and memory together".into() } else { lacks.join(", ") };
+        Ok(Some(format!("its services need more than {whose} allows: {lacks}. Lower their limits, or have the namespace's quota raised under Clusters")))
     }
 
     pub(crate) async fn leased(&self, db: &mut PgConnection, environment: Uuid) -> Result<Option<Slot>> {
@@ -332,7 +368,7 @@ impl Engine {
         let mut db = self.db.acquire().await?;
         let mut slots = Vec::new();
         for run in runs {
-            slots.extend(self.lease(&mut db, id, run).await?);
+            slots.extend(self.lease(&mut db, id, run, &Quota::default()).await?);
         }
         use eph_agent_protocol::Verdict::*;
         let mut dirty = None;
@@ -435,11 +471,13 @@ impl Engine {
     /// Brings the namespaces asked for in Veyra to the cluster, and forgets the ones that are gone.
     pub(crate) async fn run_pool(&self, job: &Job) -> Result<()> {
         let cluster: Uuid = serde_json::from_value(job.payload["cluster"].clone())?;
-        let rows: Vec<(String, bool)> = sqlx::query_as("select namespace, removing_at is not null from cluster_namespaces where cluster_id = $1").bind(cluster).fetch_all(&self.db).await?;
+        let as_of: DateTime<Utc> = sqlx::query_scalar("select now()").fetch_one(&self.db).await?;
+        let rows: Vec<(String, bool, Option<Json<Quota>>)> = sqlx::query_as("select namespace, removing_at is not null, quota from cluster_namespaces where cluster_id = $1").bind(cluster).fetch_all(&self.db).await?;
         let (gone, wanted): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.1);
-        let names = |v: Vec<(String, bool)>| v.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        let quotas = wanted.iter().filter_map(|r| Some((r.0.clone(), r.2.as_ref()?.0.clone()))).collect();
+        let names = |v: Vec<(String, bool, Option<Json<Quota>>)>| v.into_iter().map(|r| r.0).collect::<Vec<_>>();
         let (gone, wanted) = (names(gone), names(wanted));
-        let op = self.submit(cluster, Uuid::new_v4(), &Action::Pool { namespaces: wanted.clone() }, json!({}), 120, job.correlation_id).await?;
+        let op = self.submit(cluster, Uuid::new_v4(), &Action::Pool { namespaces: wanted.clone(), quotas }, json!({}), 120, job.correlation_id).await?;
         let problem = match self.wait(op).await? {
             Some(Outcome::Done { .. }) => None,
             Some(Outcome::Rejected { reason } | Outcome::Failed { reason }) => Some(reason),
@@ -455,12 +493,14 @@ impl Engine {
         }
         // Those that were fine stay fine, whatever became of the others.
         sqlx::query(
-            "update cluster_namespaces set problem = $3, ready_at = case when $3::text is null then coalesce(ready_at, now()) else ready_at end
-             where cluster_id = $1 and namespace = any($2) and (ready_at is null or removing_at is not null)",
+            "update cluster_namespaces set problem = $3, ready_at = case when $3::text is null then coalesce(ready_at, now()) else ready_at end,
+                 quota_changed_at = case when $3::text is null then null else quota_changed_at end
+             where cluster_id = $1 and namespace = any($2) and (ready_at is null or removing_at is not null or quota_changed_at <= $4)",
         )
         .bind(cluster)
         .bind([wanted, gone].concat())
         .bind(problem)
+        .bind(as_of)
         .execute(&mut *tx)
         .await?;
         self.wake_waiting(&mut tx, cluster).await?;

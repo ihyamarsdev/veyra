@@ -4,7 +4,7 @@
 //! a manifest, a command for the cluster or a change of permissions, and the agent checks every
 //! field against its own configuration before acting.
 use chrono::{DateTime, Utc};
-use eph_core::spec::Spec;
+use eph_core::{policy::Quota, spec::{Resources, Spec}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -111,7 +111,12 @@ pub enum Action {
         service: Option<String>,
     },
     /// The namespaces to have besides those from the chart: missing ones are made, the others removed.
-    Pool { namespaces: Vec<String> },
+    Pool {
+        namespaces: Vec<String>,
+        /// Of those that differ from the installed ones. Agents that do not report `Provision::quota` ignore it.
+        #[serde(default)]
+        quotas: BTreeMap<String, Quota>,
+    },
     /// Runs the acceptance checks in two borrowed slots.
     Verify { slots: [Slot; 2] },
 }
@@ -265,6 +270,9 @@ pub struct Report {
     /// Absent from agents before 0.3.1.
     #[serde(default)]
     pub held: Option<Vec<Held>>,
+    /// What a container gets that asks for nothing.
+    #[serde(default)]
+    pub defaults: Option<Resources>,
 }
 
 /// An environment as the agent knows it.
@@ -282,6 +290,16 @@ pub struct Held {
 pub struct Provision {
     pub prefix: String,
     pub max: usize,
+    /// Absent from agents before 0.3.2, which cannot change it.
+    #[serde(default)]
+    pub quota: Option<QuotaRules>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuotaRules {
+    /// What a namespace gets if nothing else is asked for.
+    pub normal: Quota,
+    pub max: Quota,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -293,6 +311,12 @@ pub struct SlotReport {
     /// It was made on request, not installed.
     #[serde(default)]
     pub made: bool,
+    /// What it allows, as the cluster has it.
+    #[serde(default)]
+    pub quota: Option<Quota>,
+    /// What was asked for, if that differs from the installed ones.
+    #[serde(default)]
+    pub asked: Option<Quota>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

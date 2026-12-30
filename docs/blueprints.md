@@ -70,7 +70,7 @@ Berlaku untuk semua: nama 1 sampai 30 huruf kecil, angka, dan tanda hubung, diaw
 | `command`, `args` | dari image | Daftar kata, bukan satu kalimat |
 | `run_as_user` | dari image | Angka, tidak boleh 0. Wajib kalau image memakai nama user |
 | `health` | koneksi TCP | `startup`, `readiness`, `liveness`, dan `verify` |
-| `resources` | dari cluster | `requests` dan `limits` untuk `cpu` dan `memory` |
+| `resources` | dari cluster | `requests` dan `limits` untuk `cpu` dan `memory`. Jumlahnya menentukan [namespace mana yang cukup](clusters.md#kuota-cpu-dan-memori) |
 | `variables` | kosong | Lihat [Variabel](#variabel) |
 | `depends_on` | kosong | Service yang harus siap lebih dulu |
 | `required` | `true` | `false`: kegagalannya hanya peringatan |

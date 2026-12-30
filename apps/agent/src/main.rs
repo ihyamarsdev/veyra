@@ -19,7 +19,7 @@ use ledger::{Admission, Entry, Farewell, Ledger};
 use plan::Objects;
 use run::Run;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, HashMap}, sync::Arc, time::Duration};
 use tokio::{sync::{Mutex, mpsc}, task::AbortHandle, time::{Instant, interval, sleep, timeout}};
 use tokio_tungstenite::{connect_async, tungstenite::{Message, client::IntoClientRequest}};
 use tracing::{error, info, warn};
@@ -60,7 +60,7 @@ async fn main() -> Result<()> {
     info!(environments = ledger.environments.values().filter(|e| !e.gone).count(), "ledger loaded");
     let made = match &config.provision {
         Some(_) => provision::read(&client, &config.namespace, provision::WANTED).await.context("reading the pool")?.unwrap_or_default(),
-        None => BTreeSet::new(),
+        None => provision::Wanted::default(),
     };
     let version = client.apiserver_version().await?.git_version;
     let agent = Arc::new(Agent {
@@ -146,6 +146,7 @@ impl Agent {
             registries: c.images.clone(),
             slots: self.cluster.slots().await,
             provision: c.provision.clone(),
+            defaults: c.defaults.clone(),
             held: Some(self.ledger.lock().await.held()),
         }
     }
@@ -345,7 +346,7 @@ impl Agent {
                 Ok(checks) => Outcome::Done { data: json!({"checks": checks}) },
                 Err(reason) => Outcome::Failed { reason },
             },
-            Action::Pool { namespaces } => done(self.furnish(namespaces.into_iter().collect()).await),
+            Action::Pool { namespaces, quotas } => done(self.furnish(provision::Wanted { namespaces: namespaces.into_iter().collect(), quotas }).await),
             // Only the ledger changes, and it already has.
             Action::Extend { .. } => Outcome::Done { data: Value::Null },
             Action::Deploy { slot, workload, .. } => {
@@ -420,11 +421,16 @@ impl Agent {
     }
 
     /// Has the provisioner make and remove namespaces until there are exactly these besides the chart's.
-    async fn furnish(&self, wanted: BTreeSet<String>) -> Result<(), String> {
+    async fn furnish(&self, asked: provision::Wanted) -> Result<(), String> {
         let c = &self.cluster;
         let Some(rules) = &c.config.provision else { return Err("the agent was installed without provisioner.enabled".into()) };
+        let wanted = &asked.namespaces;
         if let Some(n) = wanted.iter().find(|n| !provision::allowed(n, &rules.prefix) || c.config.pool.contains(n)) {
             return Err(format!("{n} is not a name under {} that is still free", rules.prefix));
+        }
+        for (n, q) in &asked.quotas {
+            let rules = rules.quota.as_ref().ok_or("the agent was installed without provisioner.maxQuota")?;
+            q.within(&rules.max).map_err(|why| format!("{n}: {why}"))?;
         }
         if wanted.len() > rules.max {
             return Err(format!("this cluster allows {} namespaces besides the installed ones", rules.max));
@@ -444,13 +450,16 @@ impl Agent {
             ledger.environments.values_mut().filter(|e| inside(e)).for_each(|e| e.gone = true);
             ledger.save(&c.client, &c.config.namespace).await.map_err(text)?;
         }
-        *c.made.write().expect("lock") = wanted.clone();
-        provision::write(&c.client, &c.config.namespace, provision::WANTED, &wanted).await.map_err(text)?;
+        *c.made.write().expect("lock") = asked.clone();
+        provision::write(&c.client, &c.config.namespace, provision::WANTED, &asked).await.map_err(text)?;
         let started = Instant::now();
         loop {
             let state = state().await?;
             let mut left: Vec<String> = gone.iter().filter(|n| state.made.contains(*n)).map(|n| format!("{n} is still being deleted")).collect();
-            for n in &wanted {
+            for n in wanted {
+                if state.quotas.get(n) != asked.quotas.get(n) {
+                    left.push(format!("{n}: its quota is being changed"));
+                }
                 if let Err(e) = c.inspect(n).await {
                     left.push(format!("{n}: {e:#}"));
                 }
