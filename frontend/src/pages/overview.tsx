@@ -44,7 +44,7 @@ export function Overview() {
         <div className="panel mb-6 grid grid-cols-2 overflow-hidden lg:grid-cols-4">
           {tiles.map(([label, key, Icon, tone], i) => {
             const n = all.filter(filters[key]).length
-            return <Link key={key} to={`/environments?show=${key}`} className={cx('flex items-center gap-3 border-line px-5 py-4 transition-colors hover:bg-raise/60', i % 2 === 1 && 'border-l', i > 1 && 'border-t lg:border-t-0', i === 2 && 'lg:border-l')}><Icon size={20} className={n ? tone : 'text-quiet/50'} /><span className="text-xl font-semibold tabular-nums">{n}</span><span className="leading-tight text-quiet">{label}</span></Link>
+            return <Link key={key} to={`/environments?show=${key}`} className={cx('flex items-center gap-3 border-line px-5 py-4 transition-colors hover:bg-raise/60', i % 2 === 1 && 'border-l', i > 1 && 'border-t lg:border-t-0', i === 2 && 'lg:border-l')}><Icon size={20} className={n ? tone : 'text-quiet/50'} /><span key={n} className="pop text-xl font-semibold tabular-nums">{n}</span><span className="leading-tight text-quiet">{label}</span></Link>
           })}
         </div>
         <div className={cx('grid items-start gap-6', (activity.data || clusters.data) && 'xl:grid-cols-[1.9fr_1fr]')}>

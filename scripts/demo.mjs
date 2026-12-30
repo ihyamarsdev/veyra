@@ -64,7 +64,6 @@ async function fill() {
   writeFileSync(values, JSON.stringify({
     veyra: { url: env.E2E_VEYRA_URL, clusterId: cluster.id }, image: { repository: `${env.E2E_ECR}/veyra-agent`, digest: env.E2E_AGENT_DIGEST },
     preview: { domain, scheme: 'http' }, gateway: { name: 'shared', namespace: 'gateway-system' },
-    // Verifying a new agent borrows two, so there are some to spare.
     pool: { namespaces: [1, 2, 3, 4, 5].map((n) => `veyra-preview-0${n}`) },
     workloads: { allowedImages: repositories.map((r) => `${env.E2E_ECR}/${r}`) }, databases: { storageClasses: ['local-path'], maxStorage: '1Gi', runAsUser: 70 },
     network: { ingressPeers: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'traefik' } } }] },
@@ -96,17 +95,5 @@ async function fill() {
   for (const { id, name } of made) await until(name, async () => (await call('GET', `/environments/${id}`)).status === 'ready')
 }
 
-/** After an agent of another version was installed. */
-async function verify() {
-  await call('POST', '/auth/password', { email: 'demo@example.com', password: 'demo-password-local' })
-  const org = (await call('GET', '/organizations'))[0].id
-  const cluster = (await call('GET', `/clusters?organization_id=${org}`))[0].id
-  const health = () => call('GET', `/clusters/${cluster}/health`)
-  await until('agent', async () => (await health()).online)
-  await call('POST', `/clusters/${cluster}/verify`)
-  await until('cluster', async () => (await health()).cluster.status === 'deployed')
-}
-
 if (process.argv[2] === 'relay') relay()
-else if (process.argv[2] === 'verify') await verify()
 else await fill()

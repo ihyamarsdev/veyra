@@ -42,7 +42,7 @@ export function Blueprints() {
         : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{list.data.map((b) => {
           const project = projects.find((p) => p.id === b.project_id)
           return (
-            <Link key={b.id} to={`/blueprints/${b.id}`} className="panel flex flex-col gap-3 p-5 transition-colors hover:border-accent/50">
+            <Link key={b.id} to={`/blueprints/${b.id}`} className="panel lift flex flex-col gap-3 p-5 hover:border-accent/50">
               <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-[15px] font-semibold">{b.name}</p><p className="truncate text-quiet">{project?.name}, {apps.find((a) => a.id === b.application_id)?.name}</p></div>
                 {project?.default_blueprint_id === b.id && <Chip>Default</Chip>}</div>
               <div className="flex flex-wrap gap-1.5">{b.draft.services.slice(0, 5).map((s) => <Chip mono key={s.name}>{s.name}</Chip>)}{b.draft.services.length > 5 && <Chip>{b.draft.services.length - 5} more</Chip>}{!b.draft.services.length && <span className="text-quiet">Empty</span>}</div>
@@ -72,7 +72,7 @@ function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; e
       ['Limits', limits?.cpu || limits?.memory ? [limits.cpu, limits.memory].filter(Boolean).join(', ') : 'From the policy'], ['Waits for', dependsOn(s).join(', ') || 'Nothing']]
   const variables = gateway ? [] : variablesOf(s as Service)
   return (
-    <aside aria-label={`Details of ${name}`} onKeyDown={(e) => { if (e.key === 'Escape') close() }} className="absolute inset-y-0 right-0 z-20 w-full overflow-auto border-l border-line bg-panel shadow-2xl sm:w-96">
+    <aside aria-label={`Details of ${name}`} onKeyDown={(e) => { if (e.key === 'Escape') close() }} className="sheet absolute inset-y-0 right-0 z-20 w-full overflow-auto border-l border-line bg-panel shadow-2xl sm:w-96">
       <div className="flex items-center justify-between border-b border-line px-5 py-3.5"><h2 className="truncate">{gateway ? 'Preview gateway' : name}</h2><Button autoFocus look="ghost" small icon={X} aria-label="Close" onClick={close} /></div>
       {editable && !gateway && <ServiceActions key={name} blueprint={blueprint} name={name} onGone={close} />}
       <dl className="divide-y divide-line px-5 py-2">{facts.map(([k, v]) => <Fact key={k} label={k}>{v}</Fact>)}</dl>

@@ -23,7 +23,7 @@ impl Engine {
         for (part, result) in [
             ("expiry", self.expire().await),
             ("warnings", self.warn_of_expiry().await),
-            ("agents", self.mark_disconnected().await),
+            ("agents", self.watch_agents().await),
             ("schedule", self.run_schedules().await),
             ("reconcile", self.request_reconciliation().await),
             ("purge", self.purge().await),
@@ -77,7 +77,7 @@ impl Engine {
         Ok(tx.commit().await?)
     }
 
-    async fn mark_disconnected(&self) -> Result<()> {
+    async fn watch_agents(&self) -> Result<()> {
         sqlx::query(
             "update clusters set status = 'disconnected' where mode = 'agent' and deleted_at is null
                and status in ('connected', 'deployed') and last_heartbeat_at < now() - make_interval(secs => $1)",
@@ -85,6 +85,16 @@ impl Engine {
         .bind(eph_agent_protocol::OFFLINE_SECS as f64)
         .execute(&self.db)
         .await?;
+        // An agent that was upgraded gets its checks without anyone asking for them.
+        let changed: Vec<Uuid> = sqlx::query_scalar(
+            "select id from clusters where mode = 'agent' and deleted_at is null and status = 'connected' and verified_fingerprint is not null",
+        )
+        .fetch_all(&self.db)
+        .await?;
+        let mut db = self.db.acquire().await?;
+        for id in changed {
+            self.wake_waiting(&mut db, id).await?;
+        }
         Ok(())
     }
 

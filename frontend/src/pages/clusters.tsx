@@ -148,7 +148,7 @@ function DirectCard({ c, manage }: { c: Cluster; manage: boolean }) {
 }
 
 const AgentCard = ({ c }: { c: Cluster }) => (
-  <Link to={`/clusters/${c.id}`} className="panel block p-5 transition-colors hover:border-accent/60">
+  <Link to={`/clusters/${c.id}`} className="panel lift block p-5 hover:border-accent/60">
     <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2>{c.name}</h2><p className="flex items-center gap-1.5 text-xs text-quiet"><Cloud size={13} />AWS EKS, {c.region}</p></div><Status value={c.status} /></div>
     <dl className="mt-4 grid grid-cols-2 gap-3"><Fact name="Previews at">{c.preview_domain}</Fact><Fact name="Verified">{c.draining_at ? 'Disconnecting' : c.status === 'deployed' && c.verified_at ? <Ago t={c.verified_at} /> : 'Not yet'}</Fact><Fact name="Kubernetes">{c.kubernetes_version ?? 'Not known yet'}</Fact><Fact name="Agent">{c.agent_version ?? 'Not installed'}</Fact></dl>
   </Link>
@@ -216,7 +216,7 @@ export function ClusterPage() {
   const projects = useGet<ClusterProject[]>(`/clusters/${id}/assignments`)
   const registries = useGet<Registry[]>(`/registries?organization_id=${org.id}`)
   if (!health.data) return health.error ? <Page title="Cluster"><Unavailable error={health.error} what="cluster" /></Page> : <Skeleton />
-  const { cluster: c, online, enrolled, slots, token_expires_at: expires } = health.data
+  const { cluster: c, online, enrolled, slots, token_expires_at: expires, renewing } = health.data
   const may = (p: string) => can(me, `cluster.${p}`, { organization_id: c.organization_id })
   const registry = registries.data?.find((r) => r.id === c.registry_id)
   const deployed = c.status === 'deployed'
@@ -224,7 +224,7 @@ export function ClusterPage() {
     [true, 'Registered', c.registry_id && registry ? `Images come from ${registryHost(registry)}.` : 'Veyra knows this cluster.'],
     [enrolled, 'Agent installed', enrolled ? `Version ${c.agent_version ?? 'not reported yet'}.` : <><Link className="link" to="?tab=Installation">Install it</Link> with your GitOps tool or Helm. {expires ? <>The token works until {when(expires)}.</> : 'There is no token waiting; make a new one.'}</>],
     [online, 'Connected', online ? 'The agent called out to Veyra. Nothing connects in.' : c.last_heartbeat_at ? <>Last heard <Ago t={c.last_heartbeat_at} />. New deployments wait.</> : 'Happens by itself once the agent runs.'],
-    [deployed, 'Verified', deployed ? 'The cluster passed every required test.' : 'Runs two short previews to test image pulls, isolation, routing, TLS and cleanup.'],
+    [deployed, 'Verified', deployed ? 'The cluster passed every required test.' : renewing ? 'The agent changed, so it is tested again as soon as two places are free. Environments that have a place can still be deployed; new ones wait.' : 'Runs two short previews to test image pulls, isolation, routing, TLS and cleanup.'],
     [!!projects.data?.length, 'Project added', projects.data?.map((p) => p.project_name).join(', ') || 'Choose which projects may run here.'],
   ]
   const pair = may('pair') && <Sheet title="New token" trigger={<Button small icon={KeyRound}>New token</Button>}>

@@ -1,7 +1,7 @@
 //! Carries out plans: services in order, jobs once, and the way back to an empty namespace.
 use crate::{
     cluster::{Cluster, routes},
-    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, POSTGRES_PORT, SERVICE_LABEL, Task, Work, database, job_name, jobs, storage_class, tasks},
+    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, POSTGRES_PORT, SERVICE_LABEL, Task, Work, database, job_name, jobs, keepsake, storage_class, tasks},
 };
 use chrono::Utc;
 use eph_agent_protocol::{Plan, Step, StepStatus};
@@ -167,7 +167,8 @@ impl Run<'_> {
     }
 
     pub async fn values(&self) -> Result<(), String> {
-        let (values, labels) = (self.objects.values(), self.objects.labels(APP));
+        let (mut values, labels) = (self.objects.values(), self.objects.labels(APP));
+        values.variables.extend(keepsake(self.plan()).map(|p| (PLAN_KEY.to_owned(), p)));
         let mut secret = opaque(&values.secrets);
         secret["metadata"]["labels"] = labels.clone();
         let variables = json!({"metadata": {"labels": labels}, "data": values.variables});
@@ -378,14 +379,21 @@ impl Cluster {
         self.exclusive_jobs_end(ns, env).await
     }
 
+    /// The plan that was put away with the variables.
+    pub async fn kept_plan(&self, ns: &str) -> anyhow::Result<Option<Plan>> {
+        let text = self.api::<ConfigMap>(ns).get_opt(APP).await?.and_then(|m| m.data).and_then(|mut d| d.remove(PLAN_KEY));
+        Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
+    }
+
     /// Jobs for `before_delete`. A failing one is noted and holds nothing up, or nothing would ever be deleted.
-    pub async fn last_wishes(&self, run: &Run<'_>) -> Vec<String> {
+    /// A plan that was `kept` brings no values, and those in the namespace stay.
+    pub async fn last_wishes(&self, run: &Run<'_>, kept: bool) -> Vec<String> {
         let mut notes = Vec::new();
         let env = run.objects.environment;
         if let Err(e) = self.drop_jobs(run.namespace, env, |j| result(j).is_none() && !run.is_mine(j)).await {
             notes.push(e);
         }
-        if let Err(e) = run.values().await {
+        if !kept && let Err(e) = run.values().await {
             notes.push(e);
         }
         for j in jobs(&run.plan().spec, Hook::BeforeDelete) {

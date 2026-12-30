@@ -169,6 +169,9 @@ pub struct Cluster {
     pub report: Option<Value>,
     pub checks: Value,
     pub verified_at: Option<DateTime<Utc>>,
+    /// The agent and configuration that passed the last checks; none if they failed.
+    #[serde(skip)]
+    pub verified_fingerprint: Option<String>,
     pub status: String,
     pub status_message: Option<String>,
     pub kubernetes_version: Option<String>,

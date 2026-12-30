@@ -1,5 +1,5 @@
 //! Job handlers. Each one can be repeated from any point after a crash.
-use crate::{DeployRequest, Engine, Scope, Trigger, agents::workload, blocked, is_online, shared_context, status::event, transition, variable_context};
+use crate::{DeployRequest, Engine, Scope, Trigger, agents::workload, blocked, is_online, renewing, shared_context, status::event, transition, variable_context};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use eph_agent_protocol::{Action, Outcome, Plan, Slot, Source, Step, StepStatus};
@@ -44,7 +44,7 @@ enum Stop {
     /// A newer deployment or a delete took over.
     Superseded,
     /// No pool namespace is free; resumed when one is.
-    NoCapacity,
+    NoCapacity(&'static str),
     /// Retrying cannot help: `(status, message)`.
     Failed(&'static str, String),
     /// Infrastructure trouble while in the given stage; retried by the queue.
@@ -122,13 +122,13 @@ impl Engine {
                 info!("superseded");
                 return Ok(());
             }
-            Err(Stop::NoCapacity) => {
+            Err(Stop::NoCapacity(why)) => {
                 let mut tx = self.db.begin().await?;
                 sqlx::query("update deployments set status = 'pending' where id = $1 and status = 'running'")
                     .bind(work.deployment.id)
                     .execute(&mut *tx)
                     .await?;
-                transition(&mut tx, id, "waiting_capacity", "every pool namespace is in use", work.deployment.correlation_id).await?;
+                transition(&mut tx, id, "waiting_capacity", why, work.deployment.correlation_id).await?;
                 return Ok(tx.commit().await?);
             }
             Err(Stop::Retry(_, e)) if !job.is_last_attempt() => return Err(e),
@@ -249,7 +249,10 @@ impl Engine {
             return Err(Stop::Retry(FAILED, anyhow!(why)));
         }
         let mut tx = self.db.begin().await.stage(FAILED)?;
-        let slot = self.lease(&mut tx, w.cluster.id, w.env.id).await.stage(FAILED)?.ok_or(Stop::NoCapacity)?;
+        if renewing(&w.cluster) && self.leased(&mut tx, w.env.id).await.stage(FAILED)?.is_none() {
+            return Err(Stop::NoCapacity("the cluster's agent changed; new environments wait until it is checked, for which two places must be free"));
+        }
+        let slot = self.lease(&mut tx, w.cluster.id, w.env.id).await.stage(FAILED)?.ok_or(Stop::NoCapacity("every pool namespace is in use"))?;
         sqlx::query("update environments set namespace = $2 where id = $1")
             .bind(w.env.id)
             .bind(&slot.namespace)
@@ -598,7 +601,11 @@ impl Engine {
                 }
             };
             match self.wait(op).await? {
-                Some(Outcome::Done { .. }) => {}
+                Some(Outcome::Done { data }) => {
+                    for note in data["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
+                        self.note(env.id, "before_delete_failed", note, job.correlation_id).await?;
+                    }
+                }
                 Some(Outcome::Failed { reason } | Outcome::Rejected { reason }) => dirty = Some(reason),
                 Some(Outcome::Retry { reason }) => bail!(reason),
                 None => bail!("the cluster's agent did not answer in time"),

@@ -20,7 +20,7 @@ serve() {
 }
 build() { cargo build -q --bins & local rust=$!; (cd frontend && { [ -d node_modules ] || npm ci --silent; } && npm run --silent build >/dev/null); wait $rust; }
 
-# The server goes first, as in a real upgrade. A changed agent has to pass its verification again.
+# The server goes first, as in a real upgrade. Veyra checks a changed agent by itself.
 renew_agent() {
   local ecr=123456789012.dkr.ecr.ap-southeast-3.localhost:4566 id digest
   id=$(docker build -q --target agent -t veyra-floci/agent .)
@@ -30,7 +30,6 @@ renew_agent() {
   docker exec veyra-floci docker push -q $ecr/veyra-agent:e2e >/dev/null
   digest=$(AWS_ACCESS_KEY_ID=floci AWS_SECRET_ACCESS_KEY=floci aws ecr describe-images --repository-name veyra-agent --image-ids imageTag=e2e --query 'imageDetails[0].imageDigest' --output text)
   helm --kubeconfig "$E2E_KUBECONFIG" upgrade veyra-agent deploy/helm/veyra-agent -n veyra -f "$E2E_KUBECONFIG-values.json" --set "image.digest=$digest" --wait >/dev/null
-  node scripts/demo.mjs verify
   echo "$id" >"$state/agent"
 }
 

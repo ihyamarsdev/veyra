@@ -24,6 +24,18 @@ pub struct Entry {
     pub gone: bool,
     pub outcome: Option<Outcome>,
     pub updated_at: DateTime<Utc>,
+    /// Set once the environment is being ended.
+    #[serde(default)]
+    pub farewell: Option<Farewell>,
+}
+
+/// The jobs for `before_delete`, which run once however often, and by whomever, the end is started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Farewell {
+    /// The one its jobs carry, so that whoever takes over finds them.
+    pub generation: i64,
+    /// What went wrong, once they are over.
+    pub notes: Option<Vec<String>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -80,7 +92,14 @@ impl Ledger {
         if expires_at.is_none() && !cleanup && previous.is_none_or(|e| e.gone) {
             return Admission::Refused("the environment is not here".into());
         }
+        let farewell = cleanup.then(|| match previous {
+            // Nothing is left for them to work with.
+            Some(Entry { gone: true, farewell: None, generation, .. }) => Farewell { generation: *generation, notes: Some(Vec::new()) },
+            Some(Entry { farewell: Some(f), .. }) => f.clone(),
+            _ => Farewell { generation: op.generation, notes: None },
+        });
         let entry = Entry {
+            farewell,
             generation: op.generation,
             operation: op.operation_id,
             slot: slot.clone(),
@@ -137,5 +156,30 @@ mod tests {
         l.finish(a, end.operation_id, &done, true);
         assert!(refused(l.admit(&op(a, 3), &p1, later, false)), "a late deploy after cleanup");
         assert_eq!(l.admit(&op(b, 1), &p1, later, false), Admission::Accepted);
+    }
+
+    #[test]
+    fn the_last_jobs_belong_to_the_first_end() {
+        let (mut l, a) = (Ledger::default(), Uuid::new_v4());
+        let (p1, later) = (Slot { namespace: "p1".into(), uid: "u".into() }, Some(Utc::now()));
+        let farewell = |l: &Ledger| l.environments[&a].farewell.clone();
+        l.admit(&op(a, 1), &p1, later, false);
+        assert_eq!(farewell(&l), None);
+        // Begun while Veyra was away; its cleanup goes on with the same jobs.
+        l.environments.get_mut(&a).unwrap().farewell = Some(Farewell { generation: 1, notes: None });
+        l.admit(&op(a, 2), &p1, None, true);
+        assert_eq!(farewell(&l), Some(Farewell { generation: 1, notes: None }));
+        // Kept after all: the next end is another one.
+        l.admit(&op(a, 3), &p1, later, false);
+        assert_eq!(farewell(&l), None);
+        l.admit(&op(a, 4), &p1, None, true);
+        assert_eq!(farewell(&l), Some(Farewell { generation: 4, notes: None }));
+        // Ended by an agent that did not know of them.
+        let e = l.environments.get_mut(&a).unwrap();
+        (e.gone, e.farewell) = (true, None);
+        l.admit(&op(a, 5), &p1, None, true);
+        assert_eq!(farewell(&l).unwrap().notes, Some(Vec::new()));
+        let old = json!({"generation": 1, "operation": a, "slot": p1, "expires_at": Utc::now(), "gone": false, "outcome": null, "updated_at": Utc::now()});
+        assert!(serde_json::from_value::<Entry>(old).is_ok(), "a ledger from before");
     }
 }

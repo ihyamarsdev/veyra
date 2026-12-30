@@ -157,6 +157,19 @@ pub fn job_name(service: &str, generation: i64, hook: Option<Hook>) -> String {
     format!("{service}-{generation}-{when}")
 }
 
+/// Where a plan with jobs for `before_delete` is kept, next to the variables, which all have a dot in their name.
+pub const PLAN_KEY: &str = "plan";
+
+/// The plan for a day on which Veyra cannot send it. The values stay behind: the jobs refer to them by name.
+pub fn keepsake(p: &Plan) -> Option<String> {
+    jobs(&p.spec, Hook::BeforeDelete).next()?;
+    let mut p = p.clone();
+    for v in p.values.values_mut().flat_map(|v| v.variables.values_mut().chain(v.secrets.values_mut())) {
+        v.clear();
+    }
+    serde_json::to_string(&p).ok()
+}
+
 /// Turns services into objects.
 pub struct Objects<'a> {
     pub config: &'a Config,

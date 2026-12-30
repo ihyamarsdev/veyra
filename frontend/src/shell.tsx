@@ -153,7 +153,7 @@ function Ending({ me, org }: { me: Me; org: Org }) {
   const mine = (useGet<Environment[]>(`/environments?organization_id=${org.id}`, 60).data ?? [])
     .filter((e) => alive(e) && e.created_by === `user:${me.name}` && +new Date(e.expires_at) - Date.now() < 3_600_000 && at !== `/environments/${e.id}`)
   if (!mine.length) return null
-  return <p role="status" className="border-b border-line bg-warn-soft px-4 py-2.5 text-center">{mine.length === 1 ? <>Your environment <Link className="link" to={`/environments/${mine[0].id}`}>{mine[0].name}</Link> ends within the hour.</> : <>{mine.length} of your environments end within the hour. <Link className="link" to="/environments?show=soon">See them</Link></>}</p>
+  return <p role="status" className="appear border-b border-line bg-warn-soft px-4 py-2.5 text-center">{mine.length === 1 ? <>Your environment <Link className="link" to={`/environments/${mine[0].id}`}>{mine[0].name}</Link> ends within the hour.</> : <>{mine.length} of your environments end within the hour. <Link className="link" to="/environments?show=soon">See them</Link></>}</p>
 }
 
 export function Shell() {
@@ -193,7 +193,7 @@ export function Shell() {
       </header>
       <Rail me={me.data} org={org} />
       <Dialog.Root open={finding} onOpenChange={setFinding}><Dialog.Portal><Dialog.Overlay className="veil fixed inset-0 z-40 bg-black/45" />
-        <Dialog.Content aria-describedby={undefined} className="veil fixed top-[14vh] left-1/2 z-50 w-[min(34rem,94vw)] -translate-x-1/2 overflow-hidden rounded-2xl border border-outline bg-panel shadow-2xl"><Dialog.Title className="sr-only">Search</Dialog.Title><Finder me={me.data} org={org} done={() => setFinding(false)} /></Dialog.Content></Dialog.Portal></Dialog.Root>
+        <Dialog.Content aria-describedby={undefined} className="dialog fixed top-[14vh] left-1/2 z-50 w-[min(34rem,94vw)] -translate-x-1/2 overflow-hidden rounded-2xl border border-outline bg-panel shadow-2xl"><Dialog.Title className="sr-only">Search</Dialog.Title><Finder me={me.data} org={org} done={() => setFinding(false)} /></Dialog.Content></Dialog.Portal></Dialog.Root>
       <Ending me={me.data} org={org} />
       <main key={org.id}><Outlet context={{ me: me.data, org }} /></main>
     </div>

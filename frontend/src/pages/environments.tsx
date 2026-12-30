@@ -11,7 +11,7 @@ export function EnvironmentList({ rows, apps }: { rows: Environment[]; apps?: Ap
   return (
     <ul className="divide-y divide-line">
       {rows.map((e) => (
-        <li key={e.id} className="group relative grid grid-cols-[1fr_auto] items-center gap-x-6 gap-y-3 px-5 py-4 transition-colors hover:bg-raise/50 md:grid-cols-[minmax(0,1.5fr)_7.5rem_minmax(0,1fr)_2.25rem]">
+        <li key={e.id} className="appear group relative grid grid-cols-[1fr_auto] items-center gap-x-6 gap-y-3 px-5 py-4 transition-colors hover:bg-raise/50 md:grid-cols-[minmax(0,1.5fr)_7.5rem_minmax(0,1fr)_2.25rem]">
           <div className="min-w-0">
             {/* The link covers the row; the preview button sits above it. */}
             <Link to={`/environments/${e.id}`} className="font-semibold after:absolute after:inset-0">{e.name}</Link>

@@ -1329,6 +1329,53 @@ async fn a_lost_worker_is_taken_over() {
     assert_eq!((s.owner.get(&format!("/environments/{e}")).await["status"].clone(), operations().await), (json!("deleted"), 2));
 }
 
+/// With its places taken, a cluster whose agent was upgraded goes on for those who have one, and is checked
+/// as soon as there is room.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_renewed_on_a_full_cluster() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let cluster = behind_an_agent(&p, &s).await;
+    let create = async |name: &str| s.owner.send(Method::POST, &format!("/applications/{}/environments", s.app), json!({"name": name, "ttl": "5h"})).await;
+    let job = async |kind: &str, key: &str| -> eph_queue::Job {
+        sqlx::query_as("select * from jobs where kind = $1 and key = $2 order by created_at desc limit 1").bind(kind).bind(key).fetch_one(&p.db).await.unwrap()
+    };
+    let sql = async |sql: &str| { sqlx::query(sqlx::AssertSqlSafe(sql.to_owned())).execute(&p.db).await.unwrap(); };
+    let (a, b) = (id(&create("a").await.1), id(&create("b").await.1));
+    sql(&format!("insert into namespace_slots (cluster_id, namespace, uid, usable) select '{cluster}', n, 'u', true from unnest(array['p1', 'p2', 'p3']) n")).await;
+    sql(&format!("insert into namespace_leases (cluster_id, namespace, uid, environment_id) values ('{cluster}', 'p1', 'u', '{a}'), ('{cluster}', 'p2', 'u', '{b}')")).await;
+    sql(r#"update clusters set status = 'connected', verified_fingerprint = 'old', report = '{"domain": "p.test", "fingerprint": "new"}'"#).await;
+    let verify = format!("verify:{cluster}");
+    let asked = async || -> i64 { p.engine.tick().await.unwrap(); sqlx::query_scalar("select count(*) from jobs where key = $1 and status = 'queued'").bind(&verify).fetch_one(&p.db).await.unwrap() };
+    let state = async |e: &str| { let e = s.owner.get(&format!("/environments/{e}")).await; (e["status"].as_str().unwrap().to_owned(), e["status_message"].as_str().unwrap_or_default().to_owned()) };
+    let checked = async || -> (String, Option<String>) { sqlx::query_as("select status, verified_fingerprint from clusters where id = $1").bind(cluster).fetch_one(&p.db).await.unwrap() };
+
+    let (code, new) = create("c").await;
+    assert_eq!(code, 201, "{new}");
+    let c = id(&new);
+    let _ = p.engine.clone().handle(job("deploy", &c).await).await;
+    assert!(matches!(state(&c).await, (s, why) if s == "waiting_capacity" && why.contains("agent changed")), "{:?}", state(&c).await);
+    // One that has a place gets as far as this cluster lets anyone.
+    let _ = p.engine.clone().handle(job("deploy", &a).await).await;
+    assert!(state(&a).await.1.contains("registry"), "{:?}", state(&a).await);
+    assert_eq!(asked().await, 0, "one place is not enough");
+
+    // Asked for by hand all the same: nothing is lost by it, neither now nor on a cluster in good order.
+    let by_hand = async || p.engine.clone().handle(eph_queue::Job { kind: "verify_cluster".into(), key: verify.clone(), payload: json!({"cluster": cluster}), ..job("deploy", &a).await }).await.unwrap();
+    by_hand().await;
+    assert_eq!(checked().await, ("connected".into(), Some("old".into())));
+    sql("update clusters set status = 'deployed'").await;
+    by_hand().await;
+    assert_eq!(checked().await, ("deployed".into(), Some("old".into())));
+    sql("update clusters set status = 'connected'").await;
+
+    sql(&format!("update namespace_leases set released_at = now() where environment_id = '{b}'")).await;
+    assert_eq!((asked().await, asked().await), (1, 1), "once");
+    // Checks that fail are another matter.
+    sql("update clusters set verified_fingerprint = null").await;
+    assert_eq!(create("d").await.0, 409);
+}
+
 /// One hour before the end, once for each end.
 #[tokio::test(flavor = "multi_thread")]
 async fn warned_once() {
@@ -1748,7 +1795,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     let asked = std::time::Instant::now();
     hand.done("cancel", json!({"force": true})).await;
     assert!(asked.elapsed() < Duration::from_secs(45), "it waited");
-    assert_eq!((k("get jobs -l app=migrate -o jsonpath={.items[*].status.active}").1, sql("select count(*) from runs where what = 'forced'"), pods()), (String::new(), "0".into(), before_cancel));
+    assert_eq!((k("get jobs -l ephemeral.platform/service=migrate -o jsonpath={.items[*].status.active}").1, sql("select count(*) from runs where what = 'forced'"), pods()), (String::new(), "0".into(), before_cancel));
     assert!(visit().await.contains("nginx"));
 
     // Stopped, only the data is left. Starting runs its own job instead of the migration.
@@ -1805,7 +1852,7 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     let own = |ns: &str, query: &str| sql(ns, &["psql", "-U", "app", "-d", "app", "-tAc", query]);
     let url = json!({"key": "DATABASE_URL", "alias": "services.db.connection_url"});
     let note = r#"sleep ${PAUSE:-0}; psql "$DATABASE_URL" -qc "create table if not exists notes (who text); insert into notes values ('$NAME')""#;
-    let job = |name: &str, hook: &str| json!({"name": name, "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "hooks": [hook], "timeout": "1m",
+    let job = |name: &str, hook: &str| json!({"name": name, "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "hooks": [hook], "timeout": "5m",
         "exclusive": "db", "command": ["sh", "-ec", note], "variables": [url, {"key": "NAME", "alias": "environment.name"}]});
     let spec = json!({
         "services": [
@@ -2052,6 +2099,27 @@ async fn on_an_agent_cluster() {
     assert_eq!(moved["namespace"], namespace.as_str());
     assert!(kubectl(&format!("get namespace {namespace}")).0, "the pool's namespace stays");
 
+    // The agent is upgraded with every place taken. Who has one goes on, and the checks follow by themselves.
+    let five = {
+        let out = Command::new("helm").args(["--kubeconfig", &std::env::var("E2E_KUBECONFIG").unwrap(), "upgrade", "veyra-agent", chart, "-n", "veyra", "--set", "workloads.maxReplicas=3", "-f"]).arg(&file).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        state("connected", 90).await;
+        owner.post(&format!("/environments/{two}/deploy"), json!({})).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        owner.until(&two, "ready").await;
+        let five = id(&create("five", "1h").await.1);
+        owner.until(&five, "waiting_capacity").await;
+        for gone in [&two, &three] {
+            assert_eq!(owner.status(Method::DELETE, &format!("/environments/{gone}"), Value::Null).await, 202);
+        }
+        // Both ended at once, and neither saw the other's place free; the scheduler does.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        p.engine.tick().await.unwrap();
+        state("deployed", 180).await;
+        owner.until(&five, "ready").await;
+        five
+    };
+
     // What the agent's own account may do, and what the admission policy adds.
     let agent = "--as=system:serviceaccount:veyra:veyra-agent";
     for (what, allowed) in [("create deployments.apps -n veyra-preview-01", true), ("create deployments.apps -n staging", false), ("get secrets -n staging", false),
@@ -2089,15 +2157,33 @@ async fn on_an_agent_cluster() {
         sqlx::query_scalar::<_, Option<Uuid>>("select connection_id from agent_identities").fetch_one(&db).await.unwrap() != before }) })).await;
     state("deployed", 30).await;
 
-    // Veyra goes away. A preview whose time is up ends anyway; the others stay.
-    assert_eq!(owner.status(Method::DELETE, &format!("/environments/{two}"), Value::Null).await, 202);
-    owner.until(&two, "deleted").await;
-    let brief = id(&create("brief", "1m").await.1);
-    let brief_ns = owner.until(&brief, "ready").await["namespace"].as_str().unwrap().to_owned();
+    // Veyra goes away. Previews whose time is up end anyway, after their last jobs; the others stay.
+    assert_eq!(owner.status(Method::DELETE, &format!("/environments/{five}"), Value::Null).await, 202);
+    owner.until(&five, "deleted").await;
+    let full = owner.get(&format!("/projects/{project}/blueprints")).await.as_array().unwrap().iter().find(|b| b["slug"] == "full").map(id).unwrap();
+    let ending = async |name: &str, pause: &str| {
+        let body = json!({"name": name, "ttl": "2m", "images": {"web": {"tag": "v1"}}, "variables": [{"service": "bye", "key": "PAUSE", "value": pause}]});
+        let (code, e) = owner.send(Method::POST, &format!("/blueprints/{full}/clone"), body).await;
+        assert_eq!(code, 201, "{e}");
+        let e = owner.until(e["id"].as_str().unwrap(), "ready").await;
+        (id(&e), e["namespace"].as_str().unwrap().to_owned())
+    };
+    let ((brief, brief_ns), (long, long_ns)) = tokio::join!(ending("brief", "5"), ending("long", "170"));
+    let last_jobs = |ns: &str, what: &str| kubectl(&format!("-n {ns} get jobs -l ephemeral.platform/service=bye -o jsonpath={{.items[*].{what}}}")).1;
     p.server.stop.abort();
     sqlx::query("update agent_identities set connection_id = null").execute(&p.db).await.unwrap();
-    let ns = brief_ns.clone();
-    until("offline cleanup", 180, Box::new(move || { let ns = ns.clone(); Box::pin(async move { !kubectl(&format!("-n {ns} get deploy app")).0 }) })).await;
+    // Events outlive the job, which goes a moment after it is done.
+    let completed = |ns: &str, uid: &str| kubectl(&format!("-n {ns} get events --field-selector=reason=Completed,involvedObject.uid={uid} -o name")).1.lines().count();
+    let mut last = String::new();
+    for _ in 0..1500 {
+        last = Some(last_jobs(&brief_ns, "metadata.uid")).filter(|u| !u.is_empty()).unwrap_or(last);
+        if !kubectl(&format!("-n {brief_ns} get deploy web")).0 { break; }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!((last.is_empty(), completed(&brief_ns, &last)), (false, 1), "it was cleaned without its last job");
+    assert!(!kubectl(&format!("-n {brief_ns} get deploy web")).0, "timed out: offline cleanup");
+    let begun = last_jobs(&long_ns, "metadata.uid");
+    assert!(!begun.is_empty() && last_jobs(&long_ns, "status.succeeded").is_empty(), "the long one is still at it: {begun}");
     let running = kubectl("get deploy -A -l ephemeral.platform/environment -o name").1;
     assert_eq!(running.lines().count(), 2, "{running}");
     p.engine.tick().await.unwrap();
@@ -2108,15 +2194,28 @@ async fn on_an_agent_cluster() {
     (p.server.start)(TcpListener::bind(("127.0.0.1", p.server.port)).await.unwrap());
     assert_eq!(create("while-away", "1h").await.0, 409, "held back while disconnected");
     state("deployed", 90).await;
-    sqlx::query("update environments set updated_at = now() - interval '1 hour' where id = $1::uuid").bind(&brief).execute(&p.db).await.unwrap();
+    sqlx::query("update environments set updated_at = now() - interval '1 hour' where id::text = any($1)").bind([&brief, &long].map(String::as_str)).execute(&p.db).await.unwrap();
     sqlx::query("update clusters set last_checked_at = null").execute(&p.db).await.unwrap();
     p.engine.tick().await.unwrap();
+    // The job the agent had begun alone is followed to its end, not begun again.
+    let mut seen = std::collections::BTreeSet::new();
+    let started = std::time::Instant::now();
+    while owner.get(&format!("/environments/{long}")).await["status"] != "deleted" {
+        assert!(started.elapsed() < Duration::from_secs(300), "timed out: the long end");
+        seen.extend(last_jobs(&long_ns, "metadata.uid").split_whitespace().map(str::to_owned));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!((seen.into_iter().collect::<Vec<_>>(), completed(&long_ns, &begun)), (vec![begun], 1));
     owner.until(&brief, "deleted").await;
+    for e in [&brief, &long] {
+        let events = owner.get(&format!("/environments/{e}/events")).await;
+        assert!(!events.to_string().contains("before_delete_failed"), "{events}");
+    }
 
     // Disconnecting drains first, revokes the agent, and leaves the cluster alone.
     let path = format!("/clusters/{cluster}/disconnect");
     let drain = owner.post(&path, Value::Null).await;
-    assert_eq!((&drain["disconnected"], &drain["remaining"]), (&json!(false), &json!(2)));
+    assert_eq!((&drain["disconnected"], &drain["remaining"]), (&json!(false), &json!(1)));
     assert_eq!(create("late", "1h").await.0, 409);
     let (o, q) = (owner.clone(), path.clone());
     until("drain", 90, Box::new(move || { let (o, q) = (o.clone(), q.clone()); Box::pin(async move { o.post(&q, Value::Null).await["disconnected"] == true }) })).await;

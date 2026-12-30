@@ -48,6 +48,9 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
   const [camera, setCamera] = useState({ x: 0, y: 0, z: 1 })
   const [moved, setMoved] = useState<Places>(() => stored(key))
   const [narrow, setNarrow] = useState(false)
+  // Steps glide; what follows the hand or the wheel does not.
+  const [glide, setGlide] = useState(false)
+  const step = (act: () => void) => () => { setGlide(true); act() }
   const [list, setList] = useState(() => matchMedia('(max-width: 640px)').matches)
   const places = useMemo(() => {
     const base = arrange(nodes, narrow)
@@ -78,7 +81,7 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
     if (!b) return
     const watch = new ResizeObserver(() => { setNarrow(b.clientWidth < 680); refit.current() })
     // React's own wheel listener is passive and could not keep the page from scrolling.
-    const wheel = (e: WheelEvent) => { e.preventDefault(); const r = b.getBoundingClientRect(); zoom(Math.exp(-e.deltaY * 0.0015), { x: e.clientX - r.left, y: e.clientY - r.top }) }
+    const wheel = (e: WheelEvent) => { e.preventDefault(); setGlide(false); const r = b.getBoundingClientRect(); zoom(Math.exp(-e.deltaY * 0.0015), { x: e.clientX - r.left, y: e.clientY - r.top }) }
     watch.observe(b)
     b.addEventListener('wheel', wheel, { passive: false })
     return () => { watch.disconnect(); b.removeEventListener('wheel', wheel) }
@@ -86,6 +89,7 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
 
   const down = (e: PointerEvent) => {
     if (drag.current || e.button !== 0 || (e.target as Element).closest('[data-tools]')) return
+    setGlide(false)
     const node = (e.target as Element).closest<HTMLElement>('[data-node]')?.dataset.node
     drag.current = { pointer: e.pointerId, node, start: { x: e.clientX, y: e.clientY }, origin: node ? places[node] : camera, moved: false }
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -108,9 +112,9 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
   }
   const keys = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return
-    if (e.key.toLowerCase() === 'f') fit()
-    else if (e.key === '+' || e.key === '=') zoom(1.15)
-    else if (e.key === '-') zoom(1 / 1.15)
+    if (e.key.toLowerCase() === 'f') step(fit)()
+    else if (e.key === '+' || e.key === '=') step(() => zoom(1.15))()
+    else if (e.key === '-') step(() => zoom(1 / 1.15))()
   }
   const reset = () => { localStorage.removeItem(key); setMoved({}); requestAnimationFrame(() => refit.current()) }
 
@@ -129,9 +133,9 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
     </div>
   )
   return (
-    <div ref={box} className="canvas relative h-full cursor-grab overflow-hidden select-none active:cursor-grabbing" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={keys}
+    <div ref={box} className={cx('appear canvas relative h-full cursor-grab overflow-hidden select-none active:cursor-grabbing', glide && 'transition-[background-position,background-size] duration-300')} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={keys}
       style={{ backgroundPosition: `${camera.x}px ${camera.y}px`, backgroundSize: `${20 * camera.z}px ${20 * camera.z}px` }}>
-      <div className="absolute origin-top-left" style={{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
+      <div className={cx('absolute origin-top-left', glide && 'transition-transform duration-300')} style={{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})` }}>
         <svg aria-hidden className="pointer-events-none absolute overflow-visible" width={1} height={1}>
           {edges.map((e) => {
             if (!places[e.from] || !places[e.to]) return null
@@ -158,10 +162,10 @@ export function Canvas({ id, nodes, edges, selected, onOpen, children }: {
       </div>
       {children}{views}
       <div data-tools className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-panel p-0.5 shadow-lg shadow-black/10">
-        <Tool label="Zoom out" onClick={() => zoom(1 / 1.15)}><Minus size={15} /></Tool>
-        <Tool label="Actual size" onClick={() => zoom(1 / camera.z)}><span className="w-10 font-mono text-xs">{Math.round(camera.z * 100)}%</span></Tool>
-        <Tool label="Zoom in" onClick={() => zoom(1.15)}><Plus size={15} /></Tool>
-        <Tool label="Fit to view (F)" onClick={fit}><Scan size={15} /></Tool>
+        <Tool label="Zoom out" onClick={step(() => zoom(1 / 1.15))}><Minus size={15} /></Tool>
+        <Tool label="Actual size" onClick={step(() => zoom(1 / camera.z))}><span className="w-10 font-mono text-xs">{Math.round(camera.z * 100)}%</span></Tool>
+        <Tool label="Zoom in" onClick={step(() => zoom(1.15))}><Plus size={15} /></Tool>
+        <Tool label="Fit to view (F)" onClick={step(fit)}><Scan size={15} /></Tool>
         <Tool label="Reset positions" onClick={reset}><LayoutGrid size={15} /></Tool>
       </div>
       <div className="pointer-events-none absolute right-4 bottom-5 hidden gap-4 text-xs text-quiet sm:flex"><span className="flex items-center gap-2"><i className="w-5 border-t-2 border-edge" />Service connection</span><span className="flex items-center gap-2"><i className="w-5 border-t-2 border-dashed border-warn" />Lifecycle job</span></div>

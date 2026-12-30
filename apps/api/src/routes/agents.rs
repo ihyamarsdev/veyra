@@ -19,7 +19,7 @@ use eph_core::{
     naming::is_hostname,
 };
 use eph_database::{Cluster, RegistryConnection, audit, fetch};
-use eph_environment::is_online;
+use eph_environment::{is_online, renewing};
 use eph_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -553,6 +553,8 @@ struct Health {
     /// When the unused enrollment token stops working.
     token_expires_at: Option<DateTime<Utc>>,
     enrolled: bool,
+    /// The agent changed and is checked again once two places are free. Environments that have one go on.
+    renewing: bool,
 }
 
 /// Heartbeat, capabilities, the namespace pool and the last verification.
@@ -574,7 +576,7 @@ async fn health(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
         .fetch_optional(app.db())
         .await?;
     let enrolled = sqlx::query_scalar("select exists (select 1 from agent_identities where cluster_id = $1)").bind(id).fetch_one(app.db()).await?;
-    Ok(Json(Health { online: is_online(&cluster), cluster, slots, token_expires_at, enrolled }))
+    Ok(Json(Health { online: is_online(&cluster), renewing: renewing(&cluster), cluster, slots, token_expires_at, enrolled }))
 }
 
 /// Queues the acceptance checks. The cluster takes deployments once all required ones pass.

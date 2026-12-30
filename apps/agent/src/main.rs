@@ -8,13 +8,13 @@ mod run;
 mod verify;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use cluster::Cluster;
 use config::Config;
 use eph_agent_protocol::{Action, FromAgent, HEARTBEAT_SECS, OFFLINE_SECS, Operation, Outcome, Plan, Report, Slot, ToAgent, VERSION};
 use eph_core::{crypto::random_token, naming::is_slug, spec::{Hook, Service}, telemetry};
 use futures::{SinkExt, StreamExt, future::BoxFuture};
-use ledger::{Admission, Ledger};
+use ledger::{Admission, Entry, Farewell, Ledger};
 use plan::Objects;
 use run::Run;
 use serde_json::{Value, json};
@@ -392,16 +392,7 @@ impl Agent {
                 Err(reason) => Outcome::Rejected { reason },
             },
             Action::Cleanup { slot, plan } => {
-                let mut notes = Vec::new();
-                if let Some(plan) = plan.filter(|p| plan::jobs(&p.spec, Hook::BeforeDelete).next().is_some())
-                    && c.confirm(&slot).await.is_ok()
-                    && c.owned(&slot.namespace, env).await.is_ok()
-                {
-                    notes = c.last_wishes(&self.run(&slot, &plan, env, op.generation, "")).await;
-                    for n in &notes {
-                        warn!(environment = %env, "before delete: {n}");
-                    }
-                }
+                let notes = self.farewell(&slot, env, plan, false).await;
                 match self.clean(&slot, env).await {
                     Outcome::Done { .. } => Outcome::Done { data: json!({"notes": notes}) },
                     other => other,
@@ -422,6 +413,38 @@ impl Agent {
     /// Known to this agent and Veyra only, and the same after a restart.
     async fn key(&self) -> Result<String> {
         self.cluster.secret(IDENTITY).await?.and_then(|mut s| s.remove("credential")).context("the agent has no identity")
+    }
+
+    /// Runs the jobs for `before_delete`, unless this end already did, and says what went wrong.
+    async fn farewell(&self, slot: &Slot, env: Uuid, plan: Option<Plan>, kept: bool) -> Vec<String> {
+        let c = &self.cluster;
+        let Some(begun) = self.ledger.lock().await.environments.get(&env).and_then(|e| e.farewell.clone()) else { return Vec::new() };
+        if let Some(notes) = begun.notes {
+            return notes;
+        }
+        let mut notes = Vec::new();
+        if let Some(plan) = plan.filter(|p| plan::jobs(&p.spec, Hook::BeforeDelete).next().is_some())
+            && c.confirm(slot).await.is_ok()
+            && c.owned(&slot.namespace, env).await.is_ok()
+        {
+            notes = c.last_wishes(&self.run(slot, &plan, env, begun.generation, ""), kept).await;
+            for n in &notes {
+                warn!(environment = %env, "before delete: {n}");
+            }
+        }
+        self.record(env, |e| e.farewell = Some(Farewell { generation: begun.generation, notes: Some(notes.clone()) })).await;
+        notes
+    }
+
+    async fn record(&self, env: Uuid, change: impl FnOnce(&mut Entry)) {
+        let mut ledger = self.ledger.lock().await;
+        if let Some(e) = ledger.environments.get_mut(&env) {
+            change(e);
+            e.updated_at = Utc::now();
+        }
+        if let Err(e) = ledger.save(&self.cluster.client, &self.cluster.config.namespace).await {
+            error!("cannot write the ledger: {e:#}");
+        }
     }
 
     async fn clean(&self, slot: &Slot, env: Uuid) -> Outcome {
@@ -447,31 +470,44 @@ impl Agent {
             if contact.elapsed().as_secs() as i64 <= OFFLINE_SECS || !self.cluster.config.offline_cleanup {
                 continue;
             }
-            let now: DateTime<Utc> = Utc::now();
-            let due: Vec<(Uuid, Slot)> = {
+            let now = Utc::now();
+            // Held throughout, so an operation arriving now either comes first or takes over.
+            let mut running = self.running.lock().await;
+            let due: Vec<(Uuid, Slot, bool)> = {
                 let ledger = self.ledger.lock().await;
-                ledger.environments.iter().filter(|(_, e)| !e.gone && e.expires_at <= now).map(|(id, e)| (*id, e.slot.clone())).collect()
+                ledger.environments.iter().filter(|(_, e)| !e.gone && e.expires_at <= now).map(|(id, e)| (*id, e.slot.clone(), e.farewell.is_some())).collect()
             };
             if !due.is_empty() && !clock {
                 warn!(due = due.len(), "expired previews are kept: the clock was never confirmed");
                 continue;
             }
-            for (env, slot) in due {
-                info!(environment = %env, "its time is up and the control plane is away, cleaning");
-                match self.clean(&slot, env).await {
-                    Outcome::Done { .. } => {
-                        let mut ledger = self.ledger.lock().await;
-                        if let Some(e) = ledger.environments.get_mut(&env) {
-                            e.gone = true;
-                            e.updated_at = now;
-                        }
-                        if let Err(e) = ledger.save(&self.cluster.client, &self.cluster.config.namespace).await {
-                            error!("cannot write the ledger: {e:#}");
-                        }
+            for (env, slot, ending) in due {
+                match running.remove(&env) {
+                    Some(end) if ending && !end.1.is_finished() => {
+                        running.insert(env, end);
+                        continue;
                     }
-                    Outcome::Rejected { reason } | Outcome::Failed { reason } | Outcome::Retry { reason } => warn!(environment = %env, "kept: {reason}"),
+                    Some((_, late)) => late.abort(),
+                    None => {}
                 }
+                info!(environment = %env, "its time is up and the control plane is away, cleaning");
+                // Its last jobs may take a while, and hold up nobody else's.
+                let task = tokio::spawn(self.clone().end(env, slot));
+                running.insert(env, (Uuid::nil(), task.abort_handle()));
             }
+        }
+    }
+
+    async fn end(self: Arc<Self>, env: Uuid, slot: Slot) {
+        self.record(env, |e| { e.farewell.get_or_insert(Farewell { generation: e.generation, notes: None }); }).await;
+        let plan = self.cluster.kept_plan(&slot.namespace).await.unwrap_or_else(|e| {
+            warn!(environment = %env, "ending without its last jobs: {e:#}");
+            None
+        });
+        self.farewell(&slot, env, plan, true).await;
+        match self.clean(&slot, env).await {
+            Outcome::Done { .. } => self.record(env, |e| e.gone = true).await,
+            Outcome::Rejected { reason } | Outcome::Failed { reason } | Outcome::Retry { reason } => warn!(environment = %env, "kept: {reason}"),
         }
     }
 }

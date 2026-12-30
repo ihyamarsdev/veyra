@@ -71,7 +71,7 @@ For previews with a database, set `databases.storageClasses` in the chart to a c
 
 If the cluster has both amd64 and arm64 nodes, as Karpenter often allows, set `workloads.nodeSelector` to the architecture your images are built for. If pods cannot use the gateway's public address, set `verification.gatewayAddress` to its Service, such as `http.kgateway-system.svc.cluster.local:443`.
 
-Upgrade Veyra before the agent. The verification that follows borrows two free places of the pool, and new deployments wait for it, so keep two to spare. An agent of chart 0.1.0 keeps working for single applications. Changing the chart's values or version asks for a new verification.
+Upgrade Veyra before the agent. Veyra then verifies the cluster again by itself, as soon as two places of the pool are free. Until then environments that have a place can still be deployed, and new ones wait. An agent of chart 0.1.0 keeps working for single applications. Changing the chart's values or version asks for a new verification.
 
 The agent calls out to Veyra, so Veyra's address must be `https://` and reachable from the cluster. The agent image and chart have to be in your own registry first. If the nodes' security group only allows ports from 1025 up between nodes, applications must listen above 1024.
 
@@ -91,6 +91,8 @@ Containers must not run as root. If the image does not declare a numeric user, s
 **Cancel** gives up a deployment in progress. The environment shows Cancelled, and what ran before keeps running. A migration that has begun is left to finish, as half of one can ruin a database; you can choose to end that too.
 
 An hour before its time is up, an environment gets a note in its history and a notice with a button to extend it, and the person who made it sees one on every page. Environments meant to live two hours or less are not announced.
+
+If Veyra cannot be reached when an environment's time is up, the agent ends it alone after 90 seconds, jobs for `before_delete` included. Environments last deployed by an older agent end without those jobs.
 
 ## Command line
 

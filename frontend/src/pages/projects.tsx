@@ -32,7 +32,7 @@ export function Projects() {
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{projects.map((p) => {
           const own = apps.filter((a) => a.project_id === p.id), live = envs.data?.filter((e) => e.project_id === p.id && alive(e)).length ?? 0
           return (
-            <Link key={p.id} to={`/projects/${p.id}`} className="panel flex flex-col p-5 transition-colors hover:border-accent/60">
+            <Link key={p.id} to={`/projects/${p.id}`} className="panel lift flex flex-col p-5 hover:border-accent/60">
               <p className="text-[15px] font-semibold">{p.name}</p><p className="font-mono text-xs text-quiet">{p.slug}</p>
               <div className="mt-4 mb-5 flex flex-wrap gap-1.5">{own.slice(0, 4).map((a) => <Chip key={a.id}>{a.name}</Chip>)}{own.length > 4 && <Chip>{own.length - 4} more</Chip>}{!own.length && <span className="text-quiet">No applications yet</span>}</div>
               <p className="mt-auto text-quiet"><span className="font-semibold text-ink tabular-nums">{live}</span> {live === 1 ? 'environment' : 'environments'} running</p>

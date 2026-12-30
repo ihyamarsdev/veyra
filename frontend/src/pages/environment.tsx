@@ -21,9 +21,9 @@ function Progress({ env, latest }: { env: Environment; latest?: Deployment }) {
         const done = i < current || env.status === 'ready', now = i === current && !done
         return (
           <li key={s} className={cx('flex items-center', i > 0 && 'flex-1')}>
-            {i > 0 && <span className={cx('mx-3 h-0.5 min-w-4 flex-1 rounded', i <= current ? 'bg-ok' : 'bg-raise')} />}
-            <span className={cx('grid size-6 shrink-0 place-items-center rounded-full', done ? 'bg-ok-soft text-ok' : now && failed ? 'bg-bad-soft text-bad' : now ? 'bg-busy-soft text-busy' : 'bg-raise text-quiet')}>
-              {done ? <Check size={14} /> : now && failed ? <X size={14} /> : <span className={cx('size-1.5 rounded-full bg-current', now && 'animate-ping')} />}
+            {i > 0 && <span className="mx-3 h-0.5 min-w-4 flex-1 overflow-hidden rounded bg-raise"><span className={cx('block h-full origin-left rounded bg-ok transition-transform duration-500', i > current && 'scale-x-0')} /></span>}
+            <span className={cx('grid size-6 shrink-0 place-items-center rounded-full transition-colors duration-300', done ? 'bg-ok-soft text-ok' : now && failed ? 'bg-bad-soft text-bad' : now ? 'bg-busy-soft text-busy' : 'bg-raise text-quiet')}>
+              {done ? <Check size={14} className="pop" /> : now && failed ? <X size={14} className="pop" /> : <span className={cx('size-1.5 rounded-full bg-current', now && 'animate-ping')} />}
             </span>
             <span className={cx('ml-2 font-medium', !done && !now && 'text-quiet', !now && 'max-sm:hidden')}>{s}</span>
           </li>
@@ -97,10 +97,10 @@ function Events({ id }: { id: string }) {
   return (
     <div className="panel"><Loaded query={list} empty={<Empty icon={History} title="Nothing has happened yet" />}>{(rows) => (
       <ol className="p-5">{rows.map((v, i) => (
-        <li key={v.id} className="relative flex gap-4 pb-5 last:pb-0">
+        <li key={v.id} className="appear relative flex gap-4 pb-5 last:pb-0">
           {i < rows.length - 1 && <span className="absolute top-4 bottom-0 left-[4.5px] w-px bg-line" />}
           <span className={cx('mt-1.5 size-2.5 shrink-0 rounded-full', v.to_status && isFailed(v.to_status) ? 'bg-bad' : v.to_status === 'ready' ? 'bg-ok' : 'bg-quiet/50')} />
-          <div className="min-w-0 flex-1"><p className="font-medium">{v.to_status ? statusName(v.to_status) : { created: 'Created', restart: 'Restarted', ttl: 'Time changed', ignored: 'Older commit ignored', expiring: 'Ends soon', cloned: 'Created', cancel_failed: 'Could not cancel', job_done: 'Job finished', job_failed: 'Job failed', source_gone: 'Source removed' }[v.kind] ?? v.kind}</p>{v.message && <p className="break-words text-quiet">{v.message}</p>}</div>
+          <div className="min-w-0 flex-1"><p className="font-medium">{v.to_status ? statusName(v.to_status) : { created: 'Created', restart: 'Restarted', ttl: 'Time changed', ignored: 'Older commit ignored', expiring: 'Ends soon', cloned: 'Created', cancel_failed: 'Could not cancel', job_done: 'Job finished', job_failed: 'Job failed', source_gone: 'Source removed', before_delete_failed: 'A last job failed' }[v.kind] ?? v.kind}</p>{v.message && <p className="break-words text-quiet">{v.message}</p>}</div>
           <span className="text-quiet"><Ago t={v.created_at} /></span>
         </li>
       ))}</ol>
@@ -125,7 +125,7 @@ function Resources({ id }: { id: string }) {
   return (
     <Panel><Loaded query={usage}>{(u) => <div className="grid gap-x-10 gap-y-6 sm:grid-cols-2">{rows.map(([k, label]) => {
       const part = Math.min(100, (amount(u.used?.[k]) / (amount(u.hard?.[k]) || 1)) * 100)
-      return <div key={k}><div className="mb-1.5 flex justify-between"><span className="font-medium">{label}</span><span className="text-quiet tabular-nums">{u.used?.[k] ?? 0} of {u.hard?.[k] ?? 'none'}</span></div><div className="h-2 overflow-hidden rounded-full bg-raise"><div className={cx('h-full rounded-full', part > 85 ? 'bg-warn' : 'bg-accent')} style={{ width: `${part}%` }} /></div></div>
+      return <div key={k}><div className="mb-1.5 flex justify-between"><span className="font-medium">{label}</span><span className="text-quiet tabular-nums">{u.used?.[k] ?? 0} of {u.hard?.[k] ?? 'none'}</span></div><div className="h-2 overflow-hidden rounded-full bg-raise"><div className={cx('h-full rounded-full transition-[width] duration-500', part > 85 ? 'bg-warn' : 'bg-accent')} style={{ width: `${part}%` }} /></div></div>
     })}</div>}</Loaded></Panel>
   )
 }
@@ -175,14 +175,14 @@ export function EnvironmentPage() {
         {running && !deploying && may('deploy') && current && ['failed', 'cancelled'].includes(current.status) && <Act icon={RotateCcw} title={e.spec ? 'Goes on without the jobs that succeeded' : undefined} request={['POST', `/environments/${id}/retry`]} success="Trying again">Retry</Act>}
         {running && !deploying && may('deploy') && <Act icon={DeployIcon} request={['POST', `/environments/${id}/deploy`, {}]} success={e.status === 'created' ? 'Deploying' : 'Deploying again'}>{e.status === 'created' ? 'Deploy' : 'Redeploy'}</Act>}
         {!['deleting', 'deleted'].includes(e.status) && !deletedNow && may('delete') && <Confirm look="danger" icon={Trash2} aria-label="Delete" request={['DELETE', `/environments/${id}`]} success={`Deleting ${e.name}`} title={`Delete ${e.name}?`} text="Its address stops working and everything running in it is removed. This cannot be undone." action="Delete environment" onDone={() => setDeleted(true)} />}
-        {(e.status === 'ready' || kept) && e.preview_url && <a href={e.preview_url} target="_blank" rel="noreferrer" className={buttonClass('main')}><ExternalLink size={16} />Open preview</a>}
+        {(e.status === 'ready' || kept) && e.preview_url && <a href={e.preview_url} target="_blank" rel="noreferrer" className={cx('pop', buttonClass('main'))}><ExternalLink size={16} />Open preview</a>}
       </>}>
       <section className="panel mb-6 divide-y divide-line">
         {running && <div className="grid items-center gap-x-12 gap-y-5 p-5 md:grid-cols-[1.4fr_1fr]">
           {e.status === 'created' ? <p className="text-quiet">Not deployed yet. It takes a place in the cluster once you deploy it.</p> : e.status.startsWith('stop') ? <p className="text-quiet">{e.status === 'stopped' ? 'Stopped. Its data and address are kept, and its time still runs.' : 'Stopping. Its data is kept.'}</p> : e.status === 'cancelled' ? <p className="text-quiet">The last deployment was {e.status_message ?? 'cancelled'}. {worked ? `What ran before keeps running, from deployment ${worked.number}.` : 'Nothing has been deployed completely yet.'}</p> : <Progress env={e} latest={deployments.data?.[0]} />}
           <div className="flex items-start gap-4"><div className="flex-1"><Life env={e} ticks={32} /></div>{may('ttl.extend') && <Sheet title="Change time" text={`Ends ${when(e.expires_at)}`} trigger={<Button small icon={ClockIcon}>Extend</Button>}><Extend env={e} /></Sheet>}</div>
         </div>}
-        {ending && <div className="flex flex-wrap items-center justify-between gap-3 bg-warn-soft px-5 py-3" role="status"><p><span className="font-medium">Ends at {when(e.expires_at)}.</span> It is then deleted with its data.</p>{may('ttl.extend') && <Sheet title="Change time" text={`Ends ${when(e.expires_at)}`} trigger={<Button small icon={ClockIcon}>Keep it longer</Button>}><Extend env={e} /></Sheet>}</div>}
+        {ending && <div className="appear flex flex-wrap items-center justify-between gap-3 bg-warn-soft px-5 py-3" role="status"><p><span className="font-medium">Ends at {when(e.expires_at)}.</span> It is then deleted with its data.</p>{may('ttl.extend') && <Sheet title="Change time" text={`Ends ${when(e.expires_at)}`} trigger={<Button small icon={ClockIcon}>Keep it longer</Button>}><Extend env={e} /></Sheet>}</div>}
         {e.status_message && isFailed(e.status) && <div className="p-5"><p role="alert" className="rounded-lg bg-bad-soft px-3.5 py-2.5 break-words text-bad">{e.status_message}</p>{kept && <p className="mt-3 text-quiet">Deployment {kept.number} was the last to work, and may still answer at this address.</p>}</div>}
         <dl className="grid gap-x-8 gap-y-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
           <Fact label="Address">{e.preview_url ? <><span className="min-w-0">{e.preview_url.replace(/^https?:\/\//, '')}</span><CopyButton text={e.preview_url} label="Copy address" /></> : 'None, nothing in it is public'}</Fact>

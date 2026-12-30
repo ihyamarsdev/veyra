@@ -19,6 +19,13 @@ pub fn is_online(c: &Cluster) -> bool {
     c.last_heartbeat_at.is_some_and(|t| t > Utc::now() - Duration::seconds(OFFLINE_SECS))
 }
 
+/// Whether the agent changed on a cluster that had passed its checks. Until they pass again, environments
+/// that have a place go on there, and the others wait.
+pub fn renewing(c: &Cluster) -> bool {
+    c.mode == "agent" && c.status == "connected" && c.draining_at.is_none() && is_online(c) && c.verified_fingerprint.is_some()
+        && c.report.as_ref().is_some_and(|r| r["domain"] == c.preview_domain.as_str())
+}
+
 /// Why a cluster cannot take new deployments, if so.
 pub fn blocked(c: &Cluster) -> Option<&'static str> {
     if c.mode != "agent" {
@@ -27,6 +34,7 @@ pub fn blocked(c: &Cluster) -> Option<&'static str> {
     match c.status.as_str() {
         _ if c.draining_at.is_some() => Some("the cluster is being disconnected"),
         "deployed" if is_online(c) => None,
+        _ if renewing(c) => None,
         "deployed" | "disconnected" => Some("the cluster's agent is not connected"),
         _ => Some("the cluster has not passed verification yet"),
     }
@@ -94,7 +102,29 @@ impl Engine {
         self.wake_waiting(db, cluster).await
     }
 
+    /// The checks go first if the agent changed: whoever waits needs them, and they need two places.
     pub(crate) async fn wake_waiting(&self, db: &mut PgConnection, cluster: Uuid) -> Result<()> {
+        let Some(c) = fetch!(&mut *db, Cluster, "clusters", cluster).await? else { return Ok(()) };
+        if renewing(&c) {
+            let key = format!("verify:{cluster}");
+            let due: bool = sqlx::query_scalar(
+                "select count(*) >= 2 and not exists (select 1 from jobs where key = $2 and status in ('queued', 'running'))
+                 from namespace_slots s where cluster_id = $1 and usable and quarantined_at is null
+                   and not exists (select 1 from namespace_leases l where l.cluster_id = s.cluster_id
+                       and l.namespace = s.namespace and l.released_at is null)",
+            )
+            .bind(cluster)
+            .bind(&key)
+            .fetch_one(&mut *db)
+            .await?;
+            if due {
+                eph_queue::enqueue(db, "verify_cluster", &key, json!({"cluster": cluster}), Uuid::new_v4(), Default::default()).await?;
+            }
+            return Ok(());
+        }
+        if blocked(&c).is_some() {
+            return Ok(());
+        }
         let waiting: Vec<Uuid> = sqlx::query_scalar(
             "select id from environments where cluster_id = $1 and status = 'waiting_capacity' order by updated_at limit 20",
         )
@@ -302,6 +332,8 @@ impl Engine {
         use eph_agent_protocol::Verdict::*;
         let mut dirty = None;
         let mut checks = Vec::new();
+        // Too few places say nothing about the cluster, so what is known of it stays.
+        let short = slots.len() < 2;
         checks.push(match is_online(&c) {
             true => Check::new("Agent connection", Pass, "heartbeats arrive", ""),
             false => Check::new("Agent connection", Fail, "no recent heartbeat", "Check the agent's pod and its outbound path on port 443."),
@@ -311,7 +343,7 @@ impl Engine {
             _ => Check::new("Registry connection", Fail, "the ECR connection is not verified", "Verify it, then run the checks again."),
         });
         match <[Slot; 2]>::try_from(slots) {
-            Err(_) => checks.push(Check::new("Namespace pool", Fail, "two free namespaces are needed", "Add pool namespaces through GitOps, or delete an environment.")),
+            Err(_) => checks.push(Check::new("Namespace pool", Fail, "two free namespaces are needed", if c.verified_fingerprint.is_some() { "The checks run by themselves once two are free. Until then, environments that have a place can still be deployed." } else { "Add pool namespaces through GitOps, or delete an environment." })),
             Ok(slots) if is_online(&c) => {
                 let op = self.submit(id, runs[0], &Action::Verify { slots }, json!({}), 420, job.correlation_id).await?;
                 match self.wait(op).await? {
@@ -333,22 +365,24 @@ impl Engine {
             Ok(_) => {}
         }
         let mut tx = self.db.begin().await?;
-        for run in runs {
-            self.release(&mut tx, id, run, dirty.as_deref()).await?;
-        }
         let ok = passed(&checks);
         // Bound to the configuration that was tested; the agent reporting another one voids it.
         sqlx::query(
             "update clusters set checks = $2, verified_at = now(),
-                 verified_fingerprint = case when $3 then report ->> 'fingerprint' end,
-                 status = case when status in ('connected', 'deployed') then case when $3 then 'deployed' else 'connected' end else status end
+                 verified_fingerprint = case when $3 then report ->> 'fingerprint' when $4 then verified_fingerprint end,
+                 status = case when status in ('connected', 'deployed') and not $4 then case when $3 then 'deployed' else 'connected' end else status end
              where id = $1",
         )
         .bind(id)
         .bind(Json(checks))
         .bind(ok)
+        .bind(short)
         .execute(&mut *tx)
         .await?;
+        // Last, as it wakes whoever waited for the result.
+        for run in runs {
+            self.release(&mut tx, id, run, dirty.as_deref()).await?;
+        }
         Ok(tx.commit().await?)
     }
 

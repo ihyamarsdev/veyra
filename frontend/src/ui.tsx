@@ -36,7 +36,7 @@ const looks = {
 }
 type Look = keyof typeof looks
 export const buttonClass = (look: Look = 'plain', small = false) =>
-  cx('inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border font-medium transition-colors disabled:opacity-50', small ? 'h-8 px-2.5' : 'h-9 px-3.5', looks[look])
+  cx('inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border font-medium transition duration-150 active:not-disabled:scale-[.97] disabled:opacity-50', small ? 'h-8 px-2.5' : 'h-9 px-3.5', looks[look])
 
 type ButtonProps = { look?: Look; small?: boolean; icon?: Icon; busy?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>
 export function Button({ look, small, icon: Icon, busy, children, className, ...p }: ButtonProps) {
@@ -65,7 +65,7 @@ export function Confirm({ request, success, title, text, action, onDone, ...p }:
       <AlertDialog.Trigger asChild><Button {...p} /></AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="veil fixed inset-0 z-40 bg-black/45" />
-        <AlertDialog.Content className="veil fixed top-1/2 left-1/2 z-50 w-[min(26rem,92vw)] -translate-1/2 rounded-2xl border border-line bg-panel p-6 shadow-2xl">
+        <AlertDialog.Content className="dialog fixed top-1/2 left-1/2 z-50 w-[min(26rem,92vw)] -translate-1/2 rounded-2xl border border-line bg-panel p-6 shadow-2xl">
           <AlertDialog.Title className="text-base font-semibold">{title}</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-quiet">{text}</AlertDialog.Description>
           {act.error && <div className="mt-4"><Problem error={act.error} /></div>}
@@ -85,7 +85,7 @@ export function Confirm({ request, success, title, text, action, onDone, ...p }:
 export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false)
   const copy = () => navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500) }, () => toast.error('The browser did not allow copying'))
-  return <button type="button" aria-label={label} title={label} onClick={copy} className="rounded p-1 text-quiet hover:bg-raise hover:text-ink">{done ? <Check size={14} className="text-ok" /> : <Copy size={14} />}</button>
+  return <button type="button" aria-label={label} title={label} onClick={copy} className="rounded p-1 text-quiet hover:bg-raise hover:text-ink">{done ? <Check size={14} className="pop text-ok" /> : <Copy size={14} />}</button>
 }
 
 /* Sheets and forms ----------------------------------------------------------- */
@@ -222,7 +222,7 @@ export const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-'
 /* Page furniture --------------------------------------------------------------- */
 
 export const Page = ({ title, back, text, actions, children }: { title: ReactNode; back?: [string, string]; text?: ReactNode; actions?: ReactNode; children: ReactNode }) => (
-  <div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
+  <div className="page mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
     {back && <Link to={back[0]} className="mb-2 inline-block text-quiet hover:text-ink">{back[1]}</Link>}
     <div className="mb-6 flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
       <div className="min-w-0"><h1 className="flex flex-wrap items-center gap-3">{title}</h1>{text && <div className="mt-1 text-quiet">{text}</div>}</div>
@@ -248,9 +248,9 @@ export function Tabs({ tabs }: { tabs: ([string, ReactNode] | false | null | und
   return (
     <RTabs.Root value={current} onValueChange={(t) => setParams({ tab: t }, { replace: true })}>
       <RTabs.List className="mb-5 flex gap-1 overflow-x-auto border-b border-line">
-        {shown.map(([name]) => <RTabs.Trigger key={name} value={name} className="-mb-px shrink-0 border-b-2 border-transparent px-3 pb-2.5 font-medium text-quiet -outline-offset-2 hover:text-ink data-[state=active]:border-accent data-[state=active]:text-ink">{name}</RTabs.Trigger>)}
+        {shown.map(([name]) => <RTabs.Trigger key={name} value={name} className="-mb-px shrink-0 border-b-2 border-transparent px-3 pb-2.5 font-medium text-quiet transition-colors -outline-offset-2 hover:text-ink data-[state=active]:border-accent data-[state=active]:text-ink">{name}</RTabs.Trigger>)}
       </RTabs.List>
-      {shown.map(([name, content]) => <RTabs.Content key={name} value={name} className="outline-none">{content}</RTabs.Content>)}
+      {shown.map(([name, content]) => <RTabs.Content key={name} value={name} className="appear outline-none">{content}</RTabs.Content>)}
     </RTabs.Root>
   )
 }
@@ -260,7 +260,7 @@ export const Unavailable = ({ error, what }: { error: ApiError; what: string }) 
   ? <div className="panel"><Empty art="restricted" title={`You cannot open this ${what}`} action={<Link to="/" className="link">Go to the overview</Link>}>It does not exist, or nobody has given you access to it. An administrator of your organization can.</Empty></div>
   : <Problem error={error} />
 
-export const Problem = ({ error }: { error: ApiError | null }) => error && <p role="alert" className="rounded-lg bg-bad-soft px-3.5 py-2.5 text-bad">{error.message}</p>
+export const Problem = ({ error }: { error: ApiError | null }) => error && <p role="alert" className="appear rounded-lg bg-bad-soft px-3.5 py-2.5 text-bad">{error.message}</p>
 
 const art = { environments: noEnvironments, deployments: noDeployments, restricted }
 export const Empty = ({ icon: Icon, art: picture, title, children, action }: { icon?: Icon; art?: keyof typeof art; title: string; children?: ReactNode; action?: ReactNode }) => (
@@ -270,7 +270,7 @@ export const Empty = ({ icon: Icon, art: picture, title, children, action }: { i
   </div>
 )
 
-export const Skeleton = ({ rows = 3 }: { rows?: number }) => <div aria-label="Loading" className="space-y-3 p-5">{Array.from({ length: rows }, (_, i) => <div key={i} className="h-11 animate-pulse rounded-lg bg-raise" />)}</div>
+export const Skeleton = ({ rows = 3 }: { rows?: number }) => <div aria-label="Loading" className="late space-y-3 p-5">{Array.from({ length: rows }, (_, i) => <div key={i} className="h-11 animate-pulse rounded-lg bg-raise" />)}</div>
 
 export function Loaded<T>({ query, empty, children }: { query: UseQueryResult<T, ApiError>; empty?: ReactNode; children: (data: T) => ReactNode }) {
   if (query.data === undefined) return query.error ? <div className="p-5"><Problem error={query.error} /></div> : <Skeleton />
@@ -301,7 +301,8 @@ export const isFailed = (s: string) => s.includes('failed') || ['unreachable', '
 
 export function Status({ value }: { value: string }) {
   const tone = isFailed(value) ? 'veyra-failed' : ['ready', 'succeeded', 'connected', 'deployed'].includes(value) ? 'veyra-ready' : isBusy(value) ? 'veyra-deploying' : 'veyra-expired'
-  return <span className={cx('veyra-badge shrink-0 !py-0.5 font-medium tracking-normal', tone)}>{isBusy(value) && <span className="size-1.5 animate-pulse rounded-full bg-current" />}{statusName(value)}</span>
+  // Another state is another badge, so that a change shows.
+  return <span key={value} className={cx('pop veyra-badge shrink-0 !py-0.5 font-medium tracking-normal', tone)}>{isBusy(value) && <span className="size-1.5 animate-pulse rounded-full bg-current" />}{statusName(value)}</span>
 }
 
 export const when = (t: string) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -337,7 +338,7 @@ export function Life({ env, ticks = 24 }: { env: Environment; ticks?: number }) 
   const soon = endsSoon(env, now)
   return (
     <div title={`Ends ${when(env.expires_at)}`}>
-      <div aria-hidden className="flex gap-[3px]">{Array.from({ length: ticks }, (_, i) => <span key={i} className={cx('h-3 flex-1 rounded-[2px]', i >= lit ? 'bg-raise' : soon ? 'bg-warn' : 'bg-accent')} />)}</div>
+      <div aria-hidden className="fuse flex gap-[3px]">{Array.from({ length: ticks }, (_, i) => <span key={i} className={cx('h-3 flex-1 rounded-[2px] transition-colors duration-500', soon && i === lit - 1 && 'ember', i >= lit ? 'bg-raise' : soon ? 'bg-warn' : 'bg-accent')} />)}</div>
       <p className={cx('mt-1 text-xs', soon ? 'font-medium text-warn' : 'text-quiet')}>{left(remaining)}</p>
     </div>
   )

@@ -38,7 +38,7 @@ export type Check = { name: string; verdict: 'PASS' | 'WARN' | 'FAIL' | 'UNKNOWN
 /** An AWS role through which Veyra reads image metadata in ECR. */
 export type Registry = { id: string; role_arn: string; account_id: string; region: string; external_id: string; repositories: string[]; status: 'pending' | 'verified' | 'failed'; checks: Check[]; verified_at: string | null }
 export type ClusterHealth = {
-  online: boolean; enrolled: boolean; token_expires_at: string | null; cluster: Cluster
+  online: boolean; enrolled: boolean; renewing: boolean; token_expires_at: string | null; cluster: Cluster
   slots: { namespace: string; usable: boolean; problem: string | null; quarantined_at: string | null; environment_id: string | null; environment_name: string | null }[]
 }
 export type ClusterProject = { project_id: string; project_name: string }

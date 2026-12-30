@@ -7,7 +7,7 @@ mod schedule;
 mod status;
 mod worker;
 
-pub use agents::{blocked, is_online};
+pub use agents::{blocked, is_online, renewing};
 pub use blueprint::{CloneRequest, ImageChoice, Overrides, VariableChoice};
 pub use status::{ACTIVE, transition};
 pub use worker::Registry;
