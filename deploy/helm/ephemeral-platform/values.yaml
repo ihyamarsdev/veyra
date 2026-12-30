@@ -26,6 +26,11 @@ worker:
 scheduler:
   replicas: 1      # more are safe, only one works at a time
 
+metrics:
+  # Who may read port 9090, which asks for no login, as NetworkPolicy peers. Nobody without it. Example:
+  # [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+  allowFrom: []
+
 ingress:
   host: platform.example.com
   className: ""

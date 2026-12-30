@@ -51,7 +51,7 @@
 - **Akun password tidak membuktikan kepemilikan email.** Kalau organisasi yang tidak saling percaya berbagi satu instalasi, pakai SSO.
 - **Siapa pun yang tahu email seseorang** bisa menahan login password-nya dengan terus menebak. Sesi yang sudah terbuka, terminal, dan SSO tidak terpengaruh.
 - **Batas permintaan per alamat** dihitung per replika API. Batas per akun berlaku untuk semuanya.
-- **Port metrics** tidak memakai login. Batasi dengan NetworkPolicy.
+- **Port metrics** tidak memakai login. Chart menutupnya dengan NetworkPolicy, yang hanya berlaku kalau plugin jaringan cluster menegakkannya.
 - **Belum pernah diaudit pihak luar.**
 
 ## Daftar periksa sebelum dipakai tim
@@ -60,7 +60,8 @@
 - [ ] `MASTER_KEY` tersimpan di luar cluster, terpisah dari backup database
 - [ ] SSO menyala, atau semua Owner dan Admin memakai two-step sign-in
 - [ ] Ada lebih dari satu Owner
-- [ ] Port metrics tidak terbuka ke seluruh cluster
+- [ ] Port metrics tidak bisa dibuka dari Pod sembarang
+- [ ] `node scripts/check-dependencies.mjs` tidak menemukan kerentanan
 - [ ] Secret preview berbeda dari staging dan production
 - [ ] Cluster lulus **Verify**, dengan service staging tercantum di `verification.stagingEndpoints`
 - [ ] Notifikasi **Cluster** dan **Failed** terpasang

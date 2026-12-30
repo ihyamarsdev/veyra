@@ -29,7 +29,20 @@ Semuanya boleh lebih dari satu. Worker lain mengambil alih pekerjaan worker yang
 | `ephemeral_environments_expired_total` | Environment yang habis waktunya |
 | `ephemeral_phase_duration_seconds` | Lama tiap tahap: `provision`, `build`, `deploy`, `cleanup` |
 
-Alarm yang disarankan:
+### Memberi akses ke Prometheus
+
+Port metrics tidak memakai login, jadi chart menutupnya dengan NetworkPolicy. Sebutkan siapa yang boleh membacanya di values:
+
+```yaml
+metrics:
+  allowFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+```
+
+Ini memerlukan plugin jaringan yang menegakkan NetworkPolicy.
+
+### Alarm yang disarankan
+
 
 | Kondisi | Artinya |
 |---|---|
@@ -124,6 +137,16 @@ Penggantian ini tidak menarik kembali secret yang sudah terbaca orang lain. Kala
 3. Baru perbarui [agent](clusters.md#memperbarui-agent).
 
 Tidak ada migrasi mundur. Untuk kembali ke versi lama, pulihkan backup.
+
+## Memeriksa library
+
+```sh
+node scripts/check-dependencies.mjs
+```
+
+Mencocokkan semua library Rust dan frontend dengan daftar kerentanan di [osv.dev](https://osv.dev). Yang dikirim hanya nama dan versi library publik. Perintahnya gagal kalau ada yang rentan; `note` berarti library itu hanya tidak lagi dirawat.
+
+`.github/workflows/dependencies.yml` menjalankannya setiap Senin dan setiap kali daftar library berubah, setelah repository ini ada di GitHub. Image dasar container tidak ikut diperiksa.
 
 ## Yang dibersihkan sendiri
 

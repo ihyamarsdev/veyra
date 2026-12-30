@@ -1,0 +1,19 @@
+# Fails, and so mails, when a library in use gets a known vulnerability.
+name: Dependencies
+
+on:
+  schedule: [{cron: "0 1 * * 1"}]
+  push:
+    paths: [Cargo.lock, frontend/package-lock.json, scripts/check-dependencies.mjs, .github/workflows/dependencies.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/check-dependencies.mjs

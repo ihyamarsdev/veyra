@@ -58,6 +58,7 @@ Prinsipnya:
 | `cargo test --workspace` | API dan engine terhadap PostgreSQL sungguhan. Isi `TEST_DATABASE_URL` dengan server tempat database boleh dibuat | 1 menit setelah dikompilasi |
 | `cd frontend && npm test` | Pengubahan blueprint oleh form | detik |
 | `node --test integrations/github-action/` | GitHub Action | detik |
+| `node --test scripts/` | Pembaca daftar library | detik |
 | `scripts/e2e.sh` | Semuanya, di PostgreSQL dan k3d sekali pakai | sekitar 20 menit |
 | `scripts/e2e-floci.sh` | Jalur AWS, di EKS, ECR, dan IAM tiruan | sekitar 7 menit lebih |
 

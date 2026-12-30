@@ -99,3 +99,32 @@ spec:
             pathType: Prefix
             backend:
               service: {name: {{ .Release.Name }}, port: {name: http}}
+---
+# Needs a network plugin that enforces NetworkPolicy. Kubernetes' own health checks pass regardless.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: http}]
+    {{- with .Values.metrics.allowFrom }}
+    - ports: [{port: metrics}]
+      from: {{ toJson . }}
+    {{- end }}
+---
+# The others listen to nobody.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-closed
+  labels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+    matchExpressions: [{key: app.kubernetes.io/component, operator: In, values: [worker, scheduler]}]
+  policyTypes: [Ingress]

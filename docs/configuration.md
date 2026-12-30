@@ -75,7 +75,7 @@ Setelan rahasia masuk ke Secret, sisanya ke `config` pada values chart. `PUBLIC_
 | `DOPPLER_API_URL` | semua | Bawaan `https://api.doppler.com`. Ubah hanya untuk lewat proxy |
 | `WORKER_CONCURRENCY` | worker | Bawaan 8 |
 | `LISTEN_ADDR` | api | Bawaan `0.0.0.0:8080` |
-| `METRICS_ADDR` | api | Bawaan `0.0.0.0:9090`. Jangan dibuka ke luar |
+| `METRICS_ADDR` | api | Bawaan `0.0.0.0:9090`. Tertutup oleh chart, lihat [memberi akses ke Prometheus](operations.md#memberi-akses-ke-prometheus) |
 | `STATIC_DIR` | api | Folder dashboard. Sudah diatur di image |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | semua | Menyalakan trace lewat OTLP/HTTP |
 | `RUST_LOG` | semua | Bawaan `info` |

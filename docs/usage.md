@@ -68,6 +68,12 @@ Klik ikon log di sebelah service, di daftar maupun di diagram. Yang tampil adala
 
 **Show connections** menampilkan service dan hubungannya. Garis yang mengalir berarti kedua ujungnya sehat. Service yang mati tampak merah, dan garis yang bergantung padanya terputus. Diagram menunjukkan kondisi service, bukan lalu lintas data yang sebenarnya.
 
+## Beberapa environment sekaligus
+
+Di halaman **Environments**, centang yang kamu mau, lalu **Extend** atau **Delete**. **Select all** memilih semua yang sedang tampil, jadi saring dulu dengan pencarian, misalnya nama branch. Yang tersembunyi oleh saringan tidak pernah ikut.
+
+Extend menghitung dari sekarang untuk semuanya, termasuk yang sisa waktunya lebih panjang. Kalau ada yang ditolak, yang lain tetap dikerjakan dan alasannya tampil di sebelah namanya. Tombolnya hanya muncul kalau kamu berhak atas semua yang dicentang.
+
 ## Status
 
 | Status | Arti |
