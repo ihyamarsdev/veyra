@@ -2307,8 +2307,7 @@ async fn on_an_agent_cluster() {
 
     // Install the chart the way GitOps would, the token arriving separately.
     kubectl("create namespace veyra");
-    kubectl("-n veyra delete secret veyra-enrollment veyra-agent-identity --ignore-not-found");
-    kubectl("-n veyra delete configmap veyra-agent-ledger --ignore-not-found");
+    no_agent();
     assert!(kubectl(&format!("-n veyra create secret generic veyra-enrollment --from-literal=token={token}")).0);
     let digest = digest("E2E_AGENT_DIGEST", "veyra-agent:e2e").await;
     let values = json!({
@@ -2565,6 +2564,17 @@ async fn on_an_agent_cluster() {
     assert!(!left.contains("app"), "{left}");
 }
 
+/// Takes away what an earlier test left of the agent and in its namespaces. The agent goes first, as it writes its ledger again.
+fn no_agent() {
+    kubectl("-n veyra delete deploy veyra-agent --ignore-not-found --wait=true");
+    kubectl("-n veyra delete secret veyra-enrollment veyra-agent-identity --ignore-not-found");
+    kubectl("-n veyra delete configmap veyra-agent-ledger veyra-pool veyra-pool-state --ignore-not-found");
+    // Whatever an earlier run that failed has left.
+    for n in 1..=3 {
+        kubectl(&format!("-n veyra-preview-0{n} delete httproute,deploy,sts,job,svc,pvc,secret,configmap -l ephemeral.platform/environment --ignore-not-found --wait=true"));
+    }
+}
+
 /// The two tests that install the agent share a cluster, and so take turns.
 static AGENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -2601,13 +2611,7 @@ async fn on_a_restored_backup() {
     let made = owner.post("/clusters/register", new).await;
     let cluster = id(&made["cluster"]);
     kubectl("create namespace veyra");
-    kubectl("-n veyra delete deploy veyra-agent --ignore-not-found --wait=true");
-    kubectl("-n veyra delete secret veyra-enrollment veyra-agent-identity --ignore-not-found");
-    kubectl("-n veyra delete configmap veyra-agent-ledger veyra-pool veyra-pool-state --ignore-not-found");
-    // Whatever an earlier run that failed has left.
-    for n in 1..=3 {
-        kubectl(&format!("-n veyra-preview-0{n} delete httproute,deploy,sts,job,svc,pvc,secret,configmap -l ephemeral.platform/environment --ignore-not-found --wait=true"));
-    }
+    no_agent();
     assert!(kubectl(&format!("-n veyra create secret generic veyra-enrollment --from-literal=token={}", made["enrollment_token"].as_str().unwrap())).0);
     let values = json!({
         "veyra": {"url": std::env::var("E2E_VEYRA_URL").unwrap(), "clusterId": cluster},
