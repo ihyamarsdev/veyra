@@ -9,10 +9,10 @@ Blueprint adalah resep satu environment: container, database, job seperti migrat
 1. **Buat** blueprint di Blueprints. Yang pertama di sebuah project menjadi **Default**, dipakai saat workflow tidak menyebut blueprint.
 2. **Add service** untuk setiap container, database, atau job. Klik kartunya untuk mengubah. Setiap simpan masuk ke draft.
 3. **Atur urutan** di tab Stages.
-4. **Publish.** Setiap publish membuat versi baru yang tidak pernah berubah. Yang masih salah ditampilkan di atas gambar.
+4. **Publish.** Setiap publish membuat versi baru yang tidak pernah berubah. Yang masih salah ditampilkan di atas gambar, dan form publish menampilkan semua yang berubah sejak versi terakhir.
 5. **Create environment** dari versi itu.
 
-Mengubah blueprint tidak menyentuh environment yang sudah ada. Di tab **Versions**, **Use as draft** mengembalikan versi lama ke draft. Tab **Definition** berisi hal yang sama dalam JSON, termasuk setelan yang tidak ada di form.
+Mengubah blueprint tidak menyentuh environment yang sudah ada. Di tab **Versions**, **Compare** membandingkan satu versi dengan versi lain atau dengan draft, setelan demi setelan. Urutan penulisan service dan variabel tidak dihitung sebagai perubahan. **Use as draft** mengembalikan versi lama ke draft. Tab **Definition** berisi hal yang sama dalam JSON, termasuk setelan yang tidak ada di form.
 
 Blueprint hanya bisa dijalankan di cluster yang terhubung lewat [agent](clusters.md).
 

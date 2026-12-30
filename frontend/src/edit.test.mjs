@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { blank, browser, drop, fromFields, line, put, reorder, stageOf, toFields, users, words } from './edit.ts'
+import { compare } from './compare.ts'
 import { starter } from './spec.ts'
 
 const plain = (v) => JSON.parse(JSON.stringify(v))
@@ -62,4 +63,27 @@ test('a browser is named from what it calls itself', () => {
   assert.equal(browser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'), 'Safari on macOS')
   assert.equal(browser('Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36 EdgA/140.0'), 'Edge on Android')
   assert.equal(browser('curl/8'), 'Unknown browser')
+})
+
+test('versions are compared setting by setting', () => {
+  const now = starter('shop'), web = find(now, 'shop'), db = find(now, 'postgres')
+  assert.deepEqual(compare(starter('shop'), now), [])
+  Object.assign(web, { port: 9000, replicas: 2, health: { readiness: { type: 'http', path: '/up' } }, something_new: { deep: true } })
+  web.variables = [{ key: 'APP_URL', value: '' }, { key: 'KEY', generated: 32 }]
+  db.storage.size = '20Gi'
+  now.services = [...now.services.filter((s) => s.name !== 'migrate'), { type: 'container', name: 'mock', image: { repository: 'mock' }, port: 80 }].reverse()
+  now.stages = [now.stages[2], now.stages[0]]
+  now.lifecycle = { default_ttl: '8h' }
+  const found = compare(starter('shop'), now), of = (name) => Object.fromEntries(found.find((s) => s.name === name).changes.map((c) => [c.what, [c.from, c.to]]))
+  assert.deepEqual(found.map((s) => [s.name, s.kind]), [['mock', 'added'], ['shop', 'changed'], ['postgres', 'changed'], ['migrate', 'removed'], ['Stages', 'changed'], ['Address and time', 'changed']])
+  assert.deepEqual(of('shop'), {
+    port: ['8080', '9000'], replicas: [undefined, '2'], 'health readiness path': ['/health', '/up'], 'something new deep': [undefined, 'true'],
+    'variable DATABASE_URL': ['${{ services.postgres.connection_url }}', undefined], 'variable APP_URL': ['${{ environment.public_url }}', '(empty)'], 'variable KEY': [undefined, 'generated, 32 characters'],
+  })
+  assert.deepEqual(of('postgres'), { 'storage size': ['10Gi', '20Gi'] })
+  assert.deepEqual(of('Stages'), { Initialization: ['migrate', undefined], order: ['Infrastructure → Initialization → Application', 'Application → Infrastructure'] })
+  assert.deepEqual(of('Address and time'), { 'lifecycle default ttl': [undefined, '8h'] })
+  // Written in another order, it is still the same.
+  const same = starter('shop'); same.services.reverse(); find(same, 'shop').variables.reverse(); find(same, 'shop').depends_on.reverse()
+  assert.deepEqual(compare(starter('shop'), same), [])
 })

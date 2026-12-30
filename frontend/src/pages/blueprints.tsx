@@ -7,6 +7,7 @@ import { call, can, useAct, useBlueprints, useCatalog, useGet, type Application,
 import { Canvas } from '../canvas'
 import { put, reorder } from '../edit'
 import { CloneForm } from './clone'
+import { Changes, CompareVersions } from './compare'
 import { AddService, ServiceActions, SettingsForm, StageForm, saving } from './service'
 import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
 import { Act, Ago, Button, Chip, Choice, Confirm, Empty, Form, Loaded, Page, Problem, Row, Rows, Sheet, Skeleton, Text, Unavailable, cx, person, slugify, useFields, useShell } from '../ui'
@@ -243,14 +244,16 @@ function Editor({ blueprint, editable }: { blueprint: Blueprint; editable: boole
   )
 }
 
-function PublishForm({ blueprint }: { blueprint: Blueprint }) {
+function PublishForm({ blueprint, last }: { blueprint: Blueprint; last?: BlueprintVersion }) {
   const [v, bind] = useFields({ note: '' })
   // The draft that was on screen when this opened, not one saved since.
-  const [revision] = useState(blueprint.draft_revision)
+  const [{ draft_revision: revision, draft }] = useState(blueprint)
+  const [before] = useState(last)
   return (
     <Form<{ version: number }> request={['POST', `/blueprints/${blueprint.id}/publish`, { draft_revision: revision, note: v.note }]} submit={`Publish version ${blueprint.latest_version + 1}`} success="Published">
       <p className="text-quiet">New environments can use this version. Environments that already run keep the one they started with.</p>
       <Text label="What changed" optional placeholder="Raised the memory limit" {...bind('note')} />
+      {before && <div className="space-y-3"><h3 className="font-medium">Since version {before.version}</h3><Changes from={before.spec} to={draft} /></div>}
     </Form>
   )
 }
@@ -296,7 +299,7 @@ function Opened({ b }: { b: Blueprint }) {
           {may('delete') && <Confirm small look="ghost" icon={Trash2} aria-label="Delete" request={['DELETE', `/blueprints/${b.id}`]} success={`${b.name} deleted`} title={`Delete ${b.name}?`} text="No new environments can start from it. Those that already run are not affected." action="Delete blueprint" onDone={() => go('/blueprints')} />}
           {may('update') && <AddService blueprint={b} />}
           {b.latest_version > 0 && may('clone') && can(me, 'environment.create', target(b)) && <Sheet title="New environment" text={`Everything in ${b.name}, with data and passwords of its own.`} trigger={<Button small look={unpublished ? 'plain' : 'main'} icon={Plus}>Create environment</Button>}><CloneForm blueprint={b} /></Sheet>}
-          {may('update') && unpublished && <Sheet title={`Publish ${b.name}`} trigger={<Button small look="main" icon={Upload}>Publish</Button>}><PublishForm blueprint={b} /></Sheet>}
+          {may('update') && unpublished && <Sheet wide title={`Publish ${b.name}`} trigger={<Button small look="main" icon={Upload}>Publish</Button>}><PublishForm blueprint={b} last={versions.data?.[0]} /></Sheet>}
         </div>
       </div>
       {may('update') && <Mistakes b={b} onOpen={show} />}
@@ -307,7 +310,7 @@ function Opened({ b }: { b: Blueprint }) {
             {tab === 'Stages' && <Stages blueprint={b} editable={may('update')} onOpen={show} />}
             {tab === 'Settings' && <SettingsForm key={JSON.stringify([b.draft.domain, b.draft.lifecycle])} blueprint={b} editable={may('update')} />}
             {tab === 'Definition' && <Editor blueprint={b} editable={may('update')} />}
-            {tab === 'Versions' && <div className="panel"><Loaded query={versions} empty={<Empty icon={Upload} title="Not published yet">Publishing the draft creates version 1.</Empty>}>{(rows) => <Rows>{rows.map((v) => <Row key={v.version} end={<><span className="text-quiet"><Ago t={v.created_at} /> by {person(v.created_by)}</span>{may('update') && JSON.stringify(v.spec) !== JSON.stringify(b.draft) && <Confirm small request={saving(b, v.spec)} success={`The draft is version ${v.version} again`} title={`Go back to version ${v.version}?`} text="The draft is replaced. Changes in it that were never published are lost. Nothing changes for new environments until you publish." action="Replace draft">Use as draft</Confirm>}</>}><p className="font-medium">Version {v.version}</p><p className="text-quiet">{v.note || `${v.spec.services.length} services`}</p></Row>)}</Rows>}</Loaded></div>}
+            {tab === 'Versions' && <div className="panel"><Loaded query={versions} empty={<Empty icon={Upload} title="Not published yet">Publishing the draft creates version 1.</Empty>}>{(rows) => <Rows>{rows.map((v) => <Row key={v.version} end={<><span className="text-quiet"><Ago t={v.created_at} /> by {person(v.created_by)}</span>{(rows.length > 1 || unpublished) && <Sheet wide title={`Version ${v.version}`} trigger={<Button small>Compare</Button>}><CompareVersions blueprint={b} versions={rows} version={v.version} /></Sheet>}{may('update') && JSON.stringify(v.spec) !== JSON.stringify(b.draft) && <Confirm small request={saving(b, v.spec)} success={`The draft is version ${v.version} again`} title={`Go back to version ${v.version}?`} text="The draft is replaced. Changes in it that were never published are lost. Nothing changes for new environments until you publish." action="Replace draft">Use as draft</Confirm>}</>}><p className="font-medium">Version {v.version}</p><p className="text-quiet">{v.note || `${v.spec.services.length} services`}</p></Row>)}</Rows>}</Loaded></div>}
           </div></div>}
       </div>
     </div>
