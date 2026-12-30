@@ -1,0 +1,153 @@
+//! Makes and removes namespaces for previews when the agent asks for it (PRD 15.5). It runs apart from the
+//! agent, under a ServiceAccount of its own, and hears of nothing but a list of names: what goes into a
+//! namespace comes from the chart, and an admission policy holds it to its prefix and label.
+use crate::cluster::POOL_LABEL;
+use anyhow::{Context, Result, ensure};
+use eph_core::{config::required, naming::is_slug, telemetry};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace};
+use kube::{Api, Client, ResourceExt, api::{ApiResource, DeleteParams, DynamicObject, Patch, PatchParams}, core::GroupVersionKind};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
+use tracing::{info, warn};
+
+/// The agent writes the names it wants here.
+pub const WANTED: &str = "veyra-pool";
+/// And reads here how far they are.
+pub const STATE: &str = "veyra-pool-state";
+const LABEL: &str = "veyra.dev/provisioned";
+const PLACEHOLDER: &str = "VEYRA_NAMESPACE";
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    /// Everything it may have made, noted before it is begun, and the only names it ever deletes.
+    pub made: BTreeSet<String>,
+    pub problems: BTreeMap<String, String>,
+}
+
+pub fn allowed(name: &str, prefix: &str) -> bool {
+    name.len() <= 63 && is_slug(name) && name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty())
+}
+
+pub async fn read<T: serde::de::DeserializeOwned>(client: &Client, ns: &str, name: &str) -> Result<Option<T>> {
+    let map = Api::<ConfigMap>::namespaced(client.clone(), ns).get_opt(name).await?;
+    Ok(map.and_then(|m| m.data).and_then(|mut d| d.remove("value")).map(|t| serde_json::from_str(&t)).transpose()?)
+}
+
+pub async fn write(client: &Client, ns: &str, name: &str, value: &impl Serialize) -> Result<()> {
+    eph_kubernetes::apply(&Api::<ConfigMap>::namespaced(client.clone(), ns), name, json!({"data": {"value": serde_json::to_string(value)?}})).await
+}
+
+struct Provisioner {
+    client: Client,
+    namespace: String,
+    prefix: String,
+    max: usize,
+    template: Vec<Value>,
+}
+
+pub async fn run() -> Result<()> {
+    let _telemetry = telemetry::init("provisioner")?;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let p = Provisioner {
+        client: Client::try_default().await?,
+        namespace: required("AGENT_NAMESPACE")?,
+        prefix: required("PROVISION_PREFIX")?,
+        max: required("PROVISION_MAX")?.parse()?,
+        template: serde_json::from_str(&std::fs::read_to_string(required("TEMPLATE_FILE")?)?).context("the template")?,
+    };
+    // Made whole again once after each start, so that a newer chart reaches the ones that exist.
+    let mut whole = BTreeSet::new();
+    let shutdown = telemetry::shutdown_signal();
+    tokio::pin!(shutdown);
+    loop {
+        if let Err(e) = p.round(&mut whole).await {
+            warn!("{e:#}");
+        }
+        tokio::select! { _ = &mut shutdown => return Ok(()), _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
+    }
+}
+
+impl Provisioner {
+    async fn round(&self, whole: &mut BTreeSet<String>) -> Result<()> {
+        // Nobody has asked for anything yet, which is not the same as asking for none.
+        let Some(asked) = read::<BTreeSet<String>>(&self.client, &self.namespace, WANTED).await? else { return Ok(()) };
+        let before: State = read(&self.client, &self.namespace, STATE).await?.unwrap_or_default();
+        let mut state = State { made: before.made.clone(), problems: BTreeMap::new() };
+        let wanted: BTreeSet<String> = asked.into_iter().filter(|n| allowed(n, &self.prefix)).take(self.max).collect();
+        state.made.extend(wanted.iter().cloned());
+        if state.made != before.made {
+            write(&self.client, &self.namespace, STATE, &state).await?;
+        }
+        for name in &wanted {
+            if !whole.contains(name) {
+                match self.make(name).await {
+                    Ok(()) => { info!(namespace = name, "made"); whole.insert(name.clone()); }
+                    Err(e) => { warn!(namespace = name, "{e:#}"); state.problems.insert(name.clone(), format!("{e:#}")); }
+                }
+            }
+        }
+        for name in before.made.difference(&wanted) {
+            whole.remove(name);
+            match self.remove(name).await {
+                Ok(true) => { info!(namespace = name, "removed"); state.made.remove(name); }
+                Ok(false) => {}
+                Err(e) => { warn!(namespace = name, "{e:#}"); state.problems.insert(name.clone(), format!("{e:#}")); }
+            }
+        }
+        if state != before {
+            write(&self.client, &self.namespace, STATE, &state).await?;
+        }
+        Ok(())
+    }
+
+    async fn make(&self, name: &str) -> Result<()> {
+        if let Some(found) = Api::<Namespace>::all(self.client.clone()).get_opt(name).await? {
+            ensure!(ours(&found), "a namespace {name} exists already, and Veyra did not make it");
+            ensure!(found.metadata.deletion_timestamp.is_none(), "{name} is still being deleted");
+        }
+        // The agent's binding comes last, so it sees a namespace only once that is complete.
+        for object in &self.template {
+            let object: DynamicObject = serde_json::from_str(&object.to_string().replace(PLACEHOLDER, name))?;
+            let kind = object.types.clone().context("kind")?;
+            let resource = ApiResource::from_gvk(&GroupVersionKind::try_from(&kind)?);
+            let api: Api<DynamicObject> = match kind.kind.as_str() {
+                "Namespace" => Api::all_with(self.client.clone(), &resource),
+                _ => Api::namespaced_with(self.client.clone(), name, &resource),
+            };
+            api.patch(&object.name_any(), &PatchParams::apply("veyra-provisioner").force(), &Patch::Apply(&object)).await.with_context(|| format!("{} of {name}", kind.kind))?;
+        }
+        Ok(())
+    }
+
+    /// Whether it is gone.
+    async fn remove(&self, name: &str) -> Result<bool> {
+        let api = Api::<Namespace>::all(self.client.clone());
+        let Some(found) = api.get_opt(name).await? else { return Ok(true) };
+        // Somebody else's by now; it is only forgotten.
+        if !ours(&found) {
+            return Ok(true);
+        }
+        if found.metadata.deletion_timestamp.is_none() {
+            api.delete(name, &DeleteParams::background()).await?;
+        }
+        Ok(false)
+    }
+}
+
+fn ours(n: &Namespace) -> bool {
+    [LABEL, POOL_LABEL].iter().all(|l| n.labels().get(*l).is_some_and(|v| v == "true"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed;
+
+    #[test]
+    fn only_names_under_the_prefix() {
+        for (name, fine) in [("veyra-preview-06", true), ("veyra-preview-", false), ("staging", false), ("kube-system", false), ("veyra-preview-A", false), ("veyra-preview-a.b", false), ("x-veyra-preview-1", false)] {
+            assert_eq!(allowed(name, "veyra-preview-"), fine, "{name}");
+        }
+        assert!(!allowed(&format!("veyra-preview-{}", "a".repeat(60)), "veyra-preview-"));
+    }
+}

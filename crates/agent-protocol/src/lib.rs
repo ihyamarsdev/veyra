@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Still served, so that agents can be upgraded after the control plane.
 pub const OLDEST_VERSION: u32 = 1;
 pub const HEARTBEAT_SECS: u64 = 30;
@@ -108,6 +108,8 @@ pub enum Action {
         #[serde(default)]
         service: Option<String>,
     },
+    /// The namespaces to have besides those from the chart: missing ones are made, the others removed.
+    Pool { namespaces: Vec<String> },
     /// Runs the acceptance checks in two borrowed slots.
     Verify { slots: [Slot; 2] },
 }
@@ -127,17 +129,19 @@ impl Action {
             Self::Status { .. } => "status",
             Self::Logs { .. } => "logs",
             Self::Verify { .. } => "verify",
+            Self::Pool { .. } => "pool",
         }
     }
 
     /// Whether it changes the environment, and so must be recorded and ordered.
     pub fn is_change(&self) -> bool {
-        !matches!(self, Self::Status { .. } | Self::Logs { .. } | Self::Verify { .. })
+        !matches!(self, Self::Status { .. } | Self::Logs { .. } | Self::Verify { .. } | Self::Pool { .. })
     }
 
     /// The oldest protocol whose agents understand it.
     pub fn since(&self) -> u32 {
         match self {
+            Self::Pool { .. } => 3,
             Self::Apply { .. } | Self::Start { .. } | Self::Stop { .. } | Self::Cancel { .. } | Self::RunJob { .. } => 2,
             _ => 1,
         }
@@ -252,6 +256,15 @@ pub struct Report {
     pub gateway: String,
     pub registries: Vec<String>,
     pub slots: Vec<SlotReport>,
+    /// Whether namespaces can be made on request, and which.
+    #[serde(default)]
+    pub provision: Option<Provision>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Provision {
+    pub prefix: String,
+    pub max: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,0 +1,185 @@
+{{- if .Values.provisioner.enabled }}
+{{- /* Makes namespaces when someone asks for one in Veyra. Apart from the agent, which can only leave it a
+list of names. The policies below hold it to its prefix, its label and the agent's binding. */}}
+{{- $objects := list }}
+{{- range splitList "\n---" (include "agent.slot" (dict "root" . "name" "VEYRA_NAMESPACE" "peers" (fromJsonArray (include "agent.peers" .)) "provisioned" true)) }}
+{{- with fromYaml . }}{{ $objects = append $objects . }}{{ end }}
+{{- end }}
+{{- $template := toJson $objects }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: veyra-provisioner
+  labels: {{- include "agent.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: veyra-pool-template
+data:
+  objects.json: {{ $template | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: veyra-provisioner
+  labels: {app.kubernetes.io/name: veyra-provisioner}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: veyra-provisioner}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: veyra-provisioner}
+      annotations: {veyra.dev/template: {{ sha256sum $template | trunc 16 | quote }}}
+    spec:
+      serviceAccountName: veyra-provisioner
+      {{- with .Values.workloads.nodeSelector }}
+      nodeSelector: {{ toJson . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: provisioner
+          image: {{ include "agent.image" . }}
+          command: [eph-agent, provision]
+          env:
+            - name: AGENT_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - {name: PROVISION_PREFIX, value: {{ .Values.provisioner.prefix | quote }}}
+            - {name: PROVISION_MAX, value: {{ .Values.provisioner.maxNamespaces | quote }}}
+            - {name: TEMPLATE_FILE, value: /template/objects.json}
+          volumeMounts:
+            - {name: template, mountPath: /template, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: template
+          configMap: {name: veyra-pool-template}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: veyra-provisioner
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [veyra-pool]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [veyra-pool-state]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: veyra-provisioner
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: veyra-provisioner}
+subjects:
+  - {kind: ServiceAccount, name: veyra-provisioner, namespace: {{ .Release.Namespace }}}
+---
+# What the agent may do in a namespace made this way, and nowhere else: only bindings refer to it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: veyra-agent-preview
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+  {{- include "agent.slot.rules" . | nindent 2 }}
+---
+# The names are not known yet, so RBAC cannot tell them apart; the admission policies do.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: veyra-provisioner
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [""]
+    resources: [serviceaccounts, resourcequotas, limitranges]
+    verbs: [create, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, patch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create, patch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [veyra-agent-preview]
+    verbs: [bind]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: veyra-provisioner
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: veyra-provisioner}
+subjects:
+  - {kind: ServiceAccount, name: veyra-provisioner, namespace: {{ .Release.Namespace }}}
+{{- $user := printf "system:serviceaccount:%s:veyra-provisioner" .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: veyra-provisioner-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: ["*"], operations: [CREATE, UPDATE, DELETE], resources: [namespaces]}
+  matchConditions:
+    - name: provisioner
+      expression: request.userInfo.username == {{ $user | quote }}
+  validations:
+    - expression: {{ printf "request.name.startsWith('%s')" .Values.provisioner.prefix | quote }}
+      message: only namespaces under the prefix
+    - expression: "oldObject == null || (has(oldObject.metadata.labels) && 'veyra.dev/provisioned' in oldObject.metadata.labels)"
+      message: only namespaces it made
+    - expression: "object == null || (has(object.metadata.labels) && object.metadata.labels['veyra.dev/provisioned'] == 'true' && object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted')"
+      message: namespaces stay labelled and restricted
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: veyra-provisioner-namespaces
+spec: {policyName: veyra-provisioner-namespaces, validationActions: [Deny]}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: veyra-provisioner-contents
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [serviceaccounts, resourcequotas, limitranges]}
+      - {apiGroups: [networking.k8s.io], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [networkpolicies]}
+      - {apiGroups: [rbac.authorization.k8s.io], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [rolebindings]}
+  matchConditions:
+    - name: provisioner
+      expression: request.userInfo.username == {{ $user | quote }}
+  validations:
+    - expression: {{ printf "request.namespace.startsWith('%s') && has(namespaceObject.metadata.labels) && 'veyra.dev/provisioned' in namespaceObject.metadata.labels" .Values.provisioner.prefix | quote }}
+      message: only inside namespaces it made
+    - expression: {{ printf "request.resource.resource != 'rolebindings' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'veyra-agent-preview' && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == 'veyra-agent' && s.namespace == '%s'))" .Release.Namespace | quote }}
+      message: access is for the agent alone
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: veyra-provisioner-contents
+spec: {policyName: veyra-provisioner-contents, validationActions: [Deny]}
+{{- end }}

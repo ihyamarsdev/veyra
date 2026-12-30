@@ -4,6 +4,7 @@ mod cluster;
 mod config;
 mod ledger;
 mod plan;
+mod provision;
 mod run;
 mod verify;
 
@@ -18,7 +19,7 @@ use ledger::{Admission, Entry, Farewell, Ledger};
 use plan::Objects;
 use run::Run;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc, time::Duration};
 use tokio::{sync::{Mutex, mpsc}, task::AbortHandle, time::{Instant, interval, sleep, timeout}};
 use tokio_tungstenite::{connect_async, tungstenite::{Message, client::IntoClientRequest}};
 use tracing::{error, info, warn};
@@ -48,15 +49,22 @@ async fn main() -> Result<()> {
         verify::wait(std::env::args().skip(2)).await;
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("provision") {
+        return provision::run().await;
+    }
     let _telemetry = telemetry::init("agent")?;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = Config::from_env()?;
     let client = eph_kubernetes::kube::Client::try_default().await.context("no in-cluster credentials")?;
     let ledger = Ledger::load(&client, &config.namespace).await.context("reading the ledger")?;
     info!(environments = ledger.environments.values().filter(|e| !e.gone).count(), "ledger loaded");
+    let made = match &config.provision {
+        Some(_) => provision::read(&client, &config.namespace, provision::WANTED).await.context("reading the pool")?.unwrap_or_default(),
+        None => BTreeSet::new(),
+    };
     let version = client.apiserver_version().await?.git_version;
     let agent = Arc::new(Agent {
-        cluster: Cluster { client, config },
+        cluster: Cluster { made: std::sync::RwLock::new(made), client, config },
         version,
         ledger: Mutex::new(ledger),
         running: Mutex::default(),
@@ -137,6 +145,7 @@ impl Agent {
             gateway: format!("{}/{}", c.gateway_namespace, c.gateway),
             registries: c.images.clone(),
             slots: self.cluster.slots().await,
+            provision: c.provision.clone(),
         }
     }
 
@@ -245,7 +254,7 @@ impl Agent {
         }
         self.send(FromAgent::Ack { operation_id: id }).await;
         // Reads run beside a change; a newer change replaces an older one.
-        if op.action.is_change() || matches!(op.action, Action::Verify { .. }) {
+        if op.action.is_change() || matches!(op.action, Action::Verify { .. } | Action::Pool { .. }) {
             match running.remove(&op.environment_id) {
                 Some((same, handle)) if same == id && !handle.is_finished() => {
                     running.insert(op.environment_id, (same, handle));
@@ -274,8 +283,10 @@ impl Agent {
             Action::Deploy { slot, .. } | Action::Apply { slot, .. } | Action::Start { slot, .. } | Action::Stop { slot } | Action::Cancel { slot, .. }
             | Action::RunJob { slot, .. } | Action::Restart { slot, .. } | Action::Extend { slot, .. } | Action::Cleanup { slot, .. } | Action::Status { slot } | Action::Logs { slot, .. } => vec![slot],
             Action::Verify { slots } => slots.iter().collect(),
+            Action::Pool { .. } => Vec::new(),
         };
-        if let Some(s) = slots.iter().find(|s| !c.pool.contains(&s.namespace)) {
+        let pool = self.cluster.pool();
+        if let Some(s) = slots.iter().find(|s| !pool.contains(&s.namespace)) {
             return Err(format!("{} is not a pool namespace", s.namespace));
         }
         match &op.action {
@@ -333,6 +344,7 @@ impl Agent {
                 Ok(checks) => Outcome::Done { data: json!({"checks": checks}) },
                 Err(reason) => Outcome::Failed { reason },
             },
+            Action::Pool { namespaces } => done(self.furnish(namespaces.into_iter().collect()).await),
             // Only the ledger changes, and it already has.
             Action::Extend { .. } => Outcome::Done { data: Value::Null },
             Action::Deploy { slot, workload, .. } => {
@@ -403,6 +415,55 @@ impl Agent {
             }
             Action::Status { slot } => data(c.status(&slot.namespace, env).await),
             Action::Logs { slot, lines, service } => data(c.logs(&slot.namespace, service.as_deref(), lines).await),
+        }
+    }
+
+    /// Has the provisioner make and remove namespaces until there are exactly these besides the chart's.
+    async fn furnish(&self, wanted: BTreeSet<String>) -> Result<(), String> {
+        let c = &self.cluster;
+        let Some(rules) = &c.config.provision else { return Err("the agent was installed without provisioner.enabled".into()) };
+        if let Some(n) = wanted.iter().find(|n| !provision::allowed(n, &rules.prefix) || c.config.pool.contains(n)) {
+            return Err(format!("{n} is not a name under {} that is still free", rules.prefix));
+        }
+        if wanted.len() > rules.max {
+            return Err(format!("this cluster allows {} namespaces besides the installed ones", rules.max));
+        }
+        let text = |e: anyhow::Error| format!("{e:#}");
+        // The state counts as well: it knows what an interrupted removal left.
+        let state = async || provision::read::<provision::State>(&c.client, &c.config.namespace, provision::STATE).await.map(Option::unwrap_or_default).map_err(text);
+        let known = state().await?.made;
+        let gone: Vec<String> = c.pool().into_iter().filter(|n| !c.config.pool.contains(n)).chain(known).filter(|n| !wanted.contains(n)).collect();
+        {
+            let mut ledger = self.ledger.lock().await;
+            let inside = |e: &Entry| !e.gone && gone.contains(&e.slot.namespace);
+            if let Some((env, e)) = ledger.environments.iter().find(|(_, e)| inside(e) && e.farewell.is_none()) {
+                return Err(format!("{} still holds environment {env}", e.slot.namespace));
+            }
+            // Those left could not be cleaned; whatever remains of them goes with the namespace.
+            ledger.environments.values_mut().filter(|e| inside(e)).for_each(|e| e.gone = true);
+            ledger.save(&c.client, &c.config.namespace).await.map_err(text)?;
+        }
+        *c.made.write().expect("lock") = wanted.clone();
+        provision::write(&c.client, &c.config.namespace, provision::WANTED, &wanted).await.map_err(text)?;
+        let started = Instant::now();
+        loop {
+            let state = state().await?;
+            let mut left: Vec<String> = gone.iter().filter(|n| state.made.contains(*n)).map(|n| format!("{n} is still being deleted")).collect();
+            for n in &wanted {
+                if let Err(e) = c.inspect(n).await {
+                    left.push(format!("{n}: {e:#}"));
+                }
+            }
+            if left.is_empty() {
+                // So that Veyra knows them before it hears that they are there.
+                self.send(FromAgent::Heartbeat { report: self.report().await }).await;
+                return Ok(());
+            }
+            let problem = wanted.iter().chain(&gone).find_map(|n| state.problems.get(n));
+            if started.elapsed() > Duration::from_secs(if problem.is_some() { 15 } else { 90 }) {
+                return Err(problem.cloned().unwrap_or_else(|| left.join(", ")));
+            }
+            sleep(Duration::from_secs(1)).await;
         }
     }
 

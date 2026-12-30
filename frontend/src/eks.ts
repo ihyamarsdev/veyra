@@ -31,7 +31,7 @@ ${r.repositories.map((n) => `    ${q(`arn:${partition}:ecr:${r.region}:${r.accou
 `
 }
 
-export type Install = { gateway: string; gateway_namespace: string; digest: string; chart: string; staging: string[]; doppler_project: string; doppler_config: string }
+export type Install = { gateway: string; gateway_namespace: string; digest: string; chart: string; staging: string[]; doppler_project: string; doppler_config: string; namespaces: boolean }
 
 export const values = (c: Cluster, r: Registry, i: Install, url: string) => `veyra:
   url: ${q(url)}
@@ -55,13 +55,13 @@ databases:
   storageClasses: []
 verification:
   stagingEndpoints: ${list(i.staging)}
-`
+${i.namespaces ? '# Lets Veyra add and remove namespaces that start with veyra-preview-, and no others.\nprovisioner:\n  enabled: true\n' : ''}`
 
 export const kustomization = (i: Install) => `apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 helmCharts:
   - name: veyra-agent
-    version: 0.2.0
+    version: 0.3.0
     repo: ${q(i.chart || 'CHART_REPOSITORY')}
     releaseName: veyra-agent
     namespace: veyra

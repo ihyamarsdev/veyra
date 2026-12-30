@@ -1376,6 +1376,31 @@ async fn an_agent_is_renewed_on_a_full_cluster() {
     assert_eq!(create("d").await.0, 409);
 }
 
+/// Who may ask for namespaces, how many, and that none goes while someone lives there.
+#[tokio::test(flavor = "multi_thread")]
+async fn namespaces_on_request() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let cluster = behind_an_agent(&p, &s).await;
+    let path = format!("/clusters/{cluster}/namespaces");
+    let add = async |c: &Client, n: &str| c.status(Method::POST, &path, json!({"name": n})).await;
+    let remove = async |c: &Client, n: &str| c.status(Method::DELETE, &format!("{path}/{n}"), Value::Null).await;
+    assert_eq!(add(&s.owner, "pre-1").await, 409, "not installed for it");
+    sqlx::query(r#"update clusters set report = '{"provision": {"prefix": "pre-", "max": 2}}' where id = $1"#).bind(cluster).execute(&p.db).await.unwrap();
+    let engineer = s.member(&p, "engineer@acme.test", "Platform Engineer", ("organization", &s.org)).await.0;
+    let developer = s.member(&p, "developer@acme.test", "Developer", ("organization", &s.org)).await.0;
+    assert_eq!((add(&developer, "pre-1").await, add(&engineer, "pre-1").await, add(&engineer, "pre-1").await), (403, 202, 202));
+    assert_eq!((add(&engineer, "other").await, add(&engineer, "pre-2").await, add(&engineer, "pre-3").await), (422, 202, 409), "two are allowed");
+    let e = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "a", "ttl": "5h"})).await);
+    sqlx::query("with s as (insert into namespace_slots (cluster_id, namespace, uid, usable) select $1, n, 'u', true from unnest(array['pre-1', 'pre-2', 'installed']) n)
+        insert into namespace_leases (cluster_id, namespace, uid, environment_id) values ($1, 'pre-1', 'u', $2::uuid)").bind(cluster).bind(&e).execute(&p.db).await.unwrap();
+    assert_eq!((remove(&developer, "pre-2").await, remove(&engineer, "pre-1").await, remove(&engineer, "installed").await, remove(&engineer, "pre-2").await), (403, 409, 409, 202));
+    let slots = s.owner.get(&format!("/clusters/{cluster}/health")).await["slots"].clone();
+    let marks: Vec<_> = slots.as_array().unwrap().iter().map(|s| (s["namespace"].as_str().unwrap(), s["managed"] == true, s["removing"] == true, !s["quarantined_at"].is_null())).collect();
+    assert_eq!(marks, [("installed", false, false, false), ("pre-1", true, false, false), ("pre-2", true, true, true)]);
+    assert_eq!((add(&engineer, "pre-2").await, engineer.status(Method::POST, &format!("/clusters/{cluster}/slots/pre-2/clean"), Value::Null).await), (409, 409), "it is on its way out");
+}
+
 /// One hour before the end, once for each end.
 #[tokio::test(flavor = "multi_thread")]
 async fn warned_once() {
@@ -2029,6 +2054,7 @@ async fn on_an_agent_cluster() {
         "network": {"ingressPeers": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}]},
         "verification": {"stagingEndpoints": ["api.staging.svc.cluster.local:80"], "gatewayAddress": "traefik.kube-system.svc.cluster.local:80"},
         "extraEnv": {"ALLOW_HTTP": "true"},
+        "provisioner": {"enabled": true},
     });
     let file = std::env::temp_dir().join(format!("veyra-values-{}.json", Uuid::new_v4()));
     std::fs::write(&file, values.to_string()).unwrap();
@@ -2119,6 +2145,53 @@ async fn on_an_agent_cluster() {
         owner.until(&five, "ready").await;
         five
     };
+
+    // Another namespace on request, as good as the installed ones, and gone again without a trace.
+    let named = |n: &str| json!({"name": n});
+    let namespaces = format!("/clusters/{cluster}/namespaces");
+    for wrong in ["staging", "veyra-preview-", "veyra-preview-A"] {
+        assert_eq!(owner.status(Method::POST, &namespaces, named(wrong)).await, 422, "{wrong}");
+    }
+    assert_eq!(owner.status(Method::POST, &namespaces, named("veyra-preview-01")).await, 409, "the chart's");
+    assert_eq!(owner.status(Method::DELETE, &format!("{namespaces}/veyra-preview-01"), Value::Null).await, 409, "the chart's");
+    assert!(kubectl("create namespace veyra-preview-theirs").0);
+    for n in ["veyra-preview-04", "veyra-preview-theirs"] {
+        assert_eq!(owner.status(Method::POST, &namespaces, named(n)).await, 202);
+    }
+    let slot = |n: &'static str, check: fn(&Value) -> bool| { let (o, h) = (owner.clone(), health.clone());
+        until(n, 90, Box::new(move || { let (o, h) = (o.clone(), h.clone()); Box::pin(async move { check(o.get(&h).await["slots"].as_array().unwrap().iter().find(|s| s["namespace"] == n).unwrap_or(&Value::Null)) }) })) };
+    slot("veyra-preview-theirs", |s| s["problem"].as_str().is_some_and(|p| p.contains("did not make it"))).await;
+    assert_eq!(owner.status(Method::DELETE, &format!("{namespaces}/veyra-preview-theirs"), Value::Null).await, 202);
+    slot("veyra-preview-theirs", Value::is_null).await;
+    assert!(kubectl("get namespace veyra-preview-theirs").0, "somebody else's stays");
+    kubectl("delete namespace veyra-preview-theirs --wait=false");
+    slot("veyra-preview-04", |s| s["usable"] == true && s["problem"].is_null()).await;
+    let content = |n: &str| kubectl(&format!("-n {n} get networkpolicy,resourcequota,limitrange veyra -o jsonpath={{.items[*].spec}}")).1;
+    assert_eq!(content("veyra-preview-04"), content("veyra-preview-01"));
+    let provisioner = "--as=system:serviceaccount:veyra:veyra-provisioner";
+    for (try_it, why) in [("create namespace other --dry-run=server", "under the prefix"), ("delete namespace staging --dry-run=server", "under the prefix"), ("delete namespace veyra-preview-01 --dry-run=server", "it made"),
+        ("-n staging create serviceaccount preview --dry-run=server", "inside namespaces it made"), ("-n veyra-preview-04 create rolebinding x --clusterrole=veyra-agent-preview --user=x --dry-run=server", "the agent alone"),
+        ("-n veyra-preview-04 create rolebinding x --clusterrole=cluster-admin --serviceaccount=veyra:veyra-agent --dry-run=server", "attempting to grant"), ("-n staging get secrets", "cannot list")] {
+        let (ok, out) = kubectl(&format!("{provisioner} {try_it}"));
+        assert!(!ok && out.contains(why), "{try_it}: {out}");
+    }
+    let six = id(&create("six", "1h").await.1);
+    let there = async || owner.get(&health).await["slots"].as_array().unwrap().iter().find(|s| s["environment_id"] == six.as_str()).map(|s| s["namespace"].as_str().unwrap().to_owned());
+    owner.until(&six, "ready").await;
+    // Fill what is left of the others, so that the new one is surely used.
+    let mut extra = vec![six.clone()];
+    if there().await.as_deref() != Some("veyra-preview-04") {
+        extra.push(id(&create("seven", "1h").await.1));
+        owner.until(&extra[1], "ready").await;
+    }
+    assert_eq!(owner.status(Method::DELETE, &format!("{namespaces}/veyra-preview-04"), Value::Null).await, 409, "in use");
+    for e in &extra {
+        assert_eq!(owner.status(Method::DELETE, &format!("/environments/{e}"), Value::Null).await, 202);
+        owner.until(e, "deleted").await;
+    }
+    assert_eq!(owner.status(Method::DELETE, &format!("{namespaces}/veyra-preview-04"), Value::Null).await, 202);
+    slot("veyra-preview-04", Value::is_null).await;
+    assert!(!kubectl("get namespace veyra-preview-04").0);
 
     // What the agent's own account may do, and what the admission policy adds.
     let agent = "--as=system:serviceaccount:veyra:veyra-agent";

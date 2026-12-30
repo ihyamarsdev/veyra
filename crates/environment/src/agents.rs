@@ -427,6 +427,41 @@ impl Engine {
         self.wake_waiting(&mut db, cluster).await
     }
 
+    /// Brings the namespaces asked for in Veyra to the cluster, and forgets the ones that are gone.
+    pub(crate) async fn run_pool(&self, job: &Job) -> Result<()> {
+        let cluster: Uuid = serde_json::from_value(job.payload["cluster"].clone())?;
+        let rows: Vec<(String, bool)> = sqlx::query_as("select namespace, removing_at is not null from cluster_namespaces where cluster_id = $1").bind(cluster).fetch_all(&self.db).await?;
+        let (gone, wanted): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.1);
+        let names = |v: Vec<(String, bool)>| v.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        let (gone, wanted) = (names(gone), names(wanted));
+        let op = self.submit(cluster, Uuid::new_v4(), &Action::Pool { namespaces: wanted.clone() }, json!({}), 120, job.correlation_id).await?;
+        let problem = match self.wait(op).await? {
+            Some(Outcome::Done { .. }) => None,
+            Some(Outcome::Rejected { reason } | Outcome::Failed { reason }) => Some(reason),
+            Some(Outcome::Retry { reason }) if !job.is_last_attempt() => anyhow::bail!(reason),
+            None if !job.is_last_attempt() => anyhow::bail!("the cluster's agent did not answer"),
+            _ => Some("the cluster's agent did not answer".into()),
+        };
+        let mut tx = self.db.begin().await?;
+        if problem.is_none() {
+            for sql in ["delete from namespace_slots where cluster_id = $1 and namespace = any($2)", "delete from cluster_namespaces where cluster_id = $1 and namespace = any($2)"] {
+                sqlx::query(sql).bind(cluster).bind(&gone).execute(&mut *tx).await?;
+            }
+        }
+        // Those that were fine stay fine, whatever became of the others.
+        sqlx::query(
+            "update cluster_namespaces set problem = $3, ready_at = case when $3::text is null then coalesce(ready_at, now()) else ready_at end
+             where cluster_id = $1 and namespace = any($2) and (ready_at is null or removing_at is not null)",
+        )
+        .bind(cluster)
+        .bind([wanted, gone].concat())
+        .bind(problem)
+        .execute(&mut *tx)
+        .await?;
+        self.wake_waiting(&mut tx, cluster).await?;
+        Ok(tx.commit().await?)
+    }
+
     pub(crate) async fn note(&self, env: Uuid, kind: &str, message: &str, correlation: Uuid) -> Result<()> {
         Ok(event(&mut *self.db.acquire().await?, env, kind, message, correlation).await?)
     }

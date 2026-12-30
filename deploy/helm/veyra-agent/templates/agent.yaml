@@ -44,6 +44,10 @@ spec:
             - {name: GATEWAY_NAMESPACE, value: {{ required "gateway.namespace is required" .Values.gateway.namespace | quote }}}
             - {name: GATEWAY_SECTION, value: {{ .Values.gateway.sectionName | quote }}}
             - {name: POOL_NAMESPACES, value: {{ join "," .Values.pool.namespaces | quote }}}
+            {{- if .Values.provisioner.enabled }}
+            - {name: PROVISION_PREFIX, value: {{ .Values.provisioner.prefix | quote }}}
+            - {name: PROVISION_MAX, value: {{ .Values.provisioner.maxNamespaces | quote }}}
+            {{- end }}
             - {name: ALLOWED_IMAGES, value: {{ join "," .Values.workloads.allowedImages | quote }}}
             - {name: NODE_SELECTOR, value: {{ $nodes := list }}{{ range $k, $v := .Values.workloads.nodeSelector }}{{ $nodes = append $nodes (printf "%s=%s" $k $v) }}{{ end }}{{ join "," $nodes | quote }}}
             - {name: MAX_REPLICAS, value: {{ .Values.workloads.maxReplicas | quote }}}
@@ -74,7 +78,7 @@ spec:
             optional: true
             items: [{key: {{ .Values.enrollment.key }}, path: token}]
 ---
-# Its identity and ledger, and nothing else in this namespace.
+# Its identity, its ledger and what it asks of the provisioner, and nothing else in this namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -89,8 +93,14 @@ rules:
     verbs: [get, patch]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [veyra-agent-ledger]
+    resourceNames: [veyra-agent-ledger{{ if .Values.provisioner.enabled }}, veyra-pool{{ end }}]
     verbs: [get, patch]
+  {{- if .Values.provisioner.enabled }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [veyra-pool-state]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

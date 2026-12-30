@@ -1,5 +1,6 @@
 //! What the cluster's administrators allow, set through GitOps. The control plane cannot change it.
 use anyhow::{Context, Result, ensure};
+use eph_agent_protocol::Provision;
 use eph_core::{
     config::{optional, or, required, url},
     crypto::sha256_hex,
@@ -22,6 +23,8 @@ pub struct Config {
     pub gateway_namespace: String,
     pub gateway_section: Option<String>,
     pub pool: Vec<String>,
+    /// Set if the chart also installed the provisioner.
+    pub provision: Option<Provision>,
     /// `registry/repository`, exactly.
     pub images: Vec<String>,
     pub max_replicas: u32,
@@ -60,6 +63,7 @@ impl Config {
             gateway_namespace: required("GATEWAY_NAMESPACE")?,
             gateway_section: optional("GATEWAY_SECTION"),
             pool: list("POOL_NAMESPACES"),
+            provision: optional("PROVISION_PREFIX").map(|prefix| anyhow::Ok(Provision { prefix, max: required("PROVISION_MAX")?.parse()? })).transpose()?,
             images: list("ALLOWED_IMAGES"),
             max_replicas: or("MAX_REPLICAS", "2").parse()?,
             max_cpu: quantity("MAX_CPU", "1").try_into().map_err(anyhow::Error::msg)?,

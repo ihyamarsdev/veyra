@@ -15,18 +15,20 @@ use kube::{
     api::{ApiResource, DeleteParams, DynamicObject, ListParams, Patch, PatchParams},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
 /// Set by the chart on each pool namespace, and protected there.
-const POOL_LABEL: &str = "veyra.dev/preview-pool";
+pub const POOL_LABEL: &str = "veyra.dev/preview-pool";
 /// Also created by the chart; it has no permissions.
 pub const SERVICE_ACCOUNT: &str = "preview";
 
 pub struct Cluster {
     pub client: Client,
     pub config: Config,
+    /// Namespaces of the pool that were made on request.
+    pub made: std::sync::RwLock<BTreeSet<String>>,
 }
 
 pub fn routes(client: &Client, namespace: &str) -> Api<DynamicObject> {
@@ -73,9 +75,13 @@ impl Cluster {
         Api::namespaced(self.client.clone(), ns)
     }
 
+    pub fn pool(&self) -> Vec<String> {
+        self.config.pool.iter().cloned().chain(self.made.read().expect("lock").iter().cloned()).collect()
+    }
+
     pub async fn slots(&self) -> Vec<SlotReport> {
         let mut out = Vec::new();
-        for name in &self.config.pool {
+        for name in &self.pool() {
             let (uid, problem) = match self.inspect(name).await {
                 Ok(uid) => (uid, None),
                 Err(e) => (String::new(), Some(format!("{e:#}"))),
@@ -85,7 +91,7 @@ impl Cluster {
         out
     }
 
-    async fn inspect(&self, name: &str) -> Result<String> {
+    pub async fn inspect(&self, name: &str) -> Result<String> {
         let ns = Api::<Namespace>::all(self.client.clone()).get(name).await.context("reading the namespace")?;
         let label = |k: &str| ns.labels().get(k).map(String::as_str);
         if ns.metadata.deletion_timestamp.is_some() {
@@ -103,7 +109,7 @@ impl Cluster {
 
     /// The namespace is in the pool and still the one that was leased.
     pub async fn confirm(&self, slot: &Slot) -> Result<(), String> {
-        if !self.config.pool.contains(&slot.namespace) {
+        if !self.pool().contains(&slot.namespace) {
             return Err(format!("{} is not a pool namespace", slot.namespace));
         }
         let uid = self.inspect(&slot.namespace).await.map_err(|e| format!("{}: {e:#}", slot.namespace))?;

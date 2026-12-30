@@ -12,11 +12,11 @@ use axum::{
     routing::get,
 };
 use chrono::{DateTime, Utc};
-use eph_agent_protocol::{FromAgent, Operation, Outcome, Report, OLDEST_VERSION, ToAgent, VERSION};
+use eph_agent_protocol::{FromAgent, Operation, Outcome, Provision, Report, OLDEST_VERSION, ToAgent, VERSION};
 use eph_core::{
     Error,
     crypto::{random_token, sha256_hex},
-    naming::is_hostname,
+    naming::{is_hostname, is_slug},
 };
 use eph_database::{Cluster, RegistryConnection, audit, fetch};
 use eph_environment::{is_online, renewing};
@@ -48,6 +48,8 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(unassign))
         .routes(routes!(operations))
         .routes(routes!(clean_slot))
+        .routes(routes!(add_namespace))
+        .routes(routes!(remove_namespace))
         .routes(routes!(disconnect))
 }
 
@@ -543,10 +545,17 @@ struct SlotView {
     environment_id: Option<Uuid>,
     environment_name: Option<String>,
     leased_at: Option<DateTime<Utc>>,
+    /// Asked for in Veyra, and so removable here. The others come with the agent's installation.
+    managed: bool,
+    /// Whether the cluster has yet to make it.
+    adding: bool,
+    removing: bool,
 }
 
 #[derive(Serialize, ToSchema)]
 struct Health {
+    /// Which namespaces can be made on request, if any.
+    provision: Option<Value>,
     online: bool,
     cluster: Cluster,
     slots: Vec<SlotView>,
@@ -563,10 +572,14 @@ async fn health(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
     let cluster = agent_cluster(&app, id).await?;
     caller.require(rbac::CLUSTER_READ, &Target::organization(cluster.organization_id))?;
     let slots = sqlx::query_as(
-        "select s.namespace, s.usable, s.problem, s.quarantined_at, l.environment_id, e.name as environment_name, l.created_at as leased_at
-         from namespace_slots s
-         left join namespace_leases l on l.cluster_id = s.cluster_id and l.namespace = s.namespace and l.released_at is null
-         left join environments e on e.id = l.environment_id where s.cluster_id = $1 order by s.namespace",
+        "select p.namespace, coalesce(s.usable, false) as usable, case when n.removing_at is not null or n.ready_at is null and n.namespace is not null then n.problem else s.problem end as problem, s.quarantined_at, l.environment_id, e.name as environment_name,
+             l.created_at as leased_at, n.namespace is not null as managed, n.ready_at is null and n.namespace is not null and n.removing_at is null as adding,
+             n.removing_at is not null as removing
+         from (select namespace from namespace_slots where cluster_id = $1 union select namespace from cluster_namespaces where cluster_id = $1) p
+         left join namespace_slots s on s.cluster_id = $1 and s.namespace = p.namespace
+         left join cluster_namespaces n on n.cluster_id = $1 and n.namespace = p.namespace
+         left join namespace_leases l on l.cluster_id = $1 and l.namespace = p.namespace and l.released_at is null
+         left join environments e on e.id = l.environment_id order by p.namespace",
     )
     .bind(id)
     .fetch_all(app.db())
@@ -576,7 +589,8 @@ async fn health(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
         .fetch_optional(app.db())
         .await?;
     let enrolled = sqlx::query_scalar("select exists (select 1 from agent_identities where cluster_id = $1)").bind(id).fetch_one(app.db()).await?;
-    Ok(Json(Health { online: is_online(&cluster), renewing: renewing(&cluster), cluster, slots, token_expires_at, enrolled }))
+    let provision = cluster.report.as_ref().map(|r| r["provision"].clone()).filter(|p| !p.is_null());
+    Ok(Json(Health { provision, online: is_online(&cluster), renewing: renewing(&cluster), cluster, slots, token_expires_at, enrolled }))
 }
 
 /// Queues the acceptance checks. The cluster takes deployments once all required ones pass.
@@ -693,9 +707,86 @@ async fn clean_slot(State(app): State<App>, caller: Caller, Path((id, namespace)
     let c = agent_cluster(&app, id).await?;
     admin(&app, &caller, c.organization_id, rbac::CLUSTER_CONNECT)?;
     let mut tx = app.db().begin().await?;
+    if sqlx::query_scalar("select exists (select 1 from cluster_namespaces where cluster_id = $1 and namespace = $2 and removing_at is not null)").bind(id).bind(&namespace).fetch_one(&mut *tx).await? {
+        return Err(Error::conflict("the namespace is being removed").into());
+    }
     let payload = json!({"cluster": id, "namespace": namespace});
     eph_queue::enqueue(&mut tx, "clean_slot", &format!("slot:{id}:{namespace}"), payload, caller.request_id, eph_core::telemetry::inject()).await?;
     audit(&mut tx, c.organization_id, &caller.name, "cluster.clean_slot", ("cluster", id), json!({"name": c.name, "namespace": namespace})).await?;
+    tx.commit().await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize, ToSchema)]
+struct NewNamespace {
+    name: String,
+}
+
+async fn enqueue_pool(tx: &mut sqlx::PgConnection, cluster: Uuid, caller: &Caller) -> Result<()> {
+    Ok(eph_queue::enqueue(tx, "pool", &format!("pool:{cluster}"), json!({"cluster": cluster}), caller.request_id, eph_core::telemetry::inject()).await?)
+}
+
+/// Has the cluster make another namespace for previews. Asking again for one that failed tries again.
+#[utoipa::path(post, path = "/clusters/{id}/namespaces", responses((status = 202)))]
+async fn add_namespace(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Json(b): Json<NewNamespace>) -> Result<StatusCode> {
+    let c = agent_cluster(&app, id).await?;
+    admin(&app, &caller, c.organization_id, rbac::CLUSTER_NAMESPACES)?;
+    if c.draining_at.is_some() || !is_online(&c) {
+        return Err(Error::conflict("the cluster's agent is not connected").into());
+    }
+    let rules: Option<Provision> = c.report.as_ref().and_then(|r| serde_json::from_value(r["provision"].clone()).ok());
+    let rules = rules.ok_or_else(|| Error::conflict("the agent was installed without provisioner.enabled"))?;
+    if b.name.len() > 63 || !is_slug(&b.name) || b.name.strip_prefix(&rules.prefix).is_none_or(str::is_empty) {
+        return Err(Error::invalid(format!("a name starts with {} and goes on with lowercase letters, digits and dashes", rules.prefix)).into());
+    }
+    let mut tx = app.db().begin().await?;
+    // One at a time, or two could both be the last that fits.
+    sqlx::query("select 1 from clusters where id = $1 for update").bind(id).execute(&mut *tx).await?;
+    let taken: bool = sqlx::query_scalar("select exists (select 1 from namespace_slots s where cluster_id = $1 and namespace = $2 and not exists (select 1 from cluster_namespaces n where n.cluster_id = $1 and n.namespace = $2))")
+        .bind(id).bind(&b.name).fetch_one(&mut *tx).await?;
+    let others: i64 = sqlx::query_scalar("select count(*) from cluster_namespaces where cluster_id = $1 and namespace <> $2").bind(id).bind(&b.name).fetch_one(&mut *tx).await?;
+    if taken {
+        return Err(Error::conflict("the cluster has that namespace already").into());
+    }
+    if others >= rules.max as i64 {
+        return Err(Error::conflict(format!("this cluster allows {} namespaces besides the installed ones", rules.max)).into());
+    }
+    let fine = sqlx::query(
+        "insert into cluster_namespaces (cluster_id, namespace, created_by) values ($1, $2, $3)
+         on conflict (cluster_id, namespace) do update set problem = null where cluster_namespaces.removing_at is null",
+    )
+    .bind(id).bind(&b.name).bind(&caller.name).execute(&mut *tx).await?;
+    if fine.rows_affected() == 0 {
+        return Err(Error::conflict("the namespace is being removed").into());
+    }
+    enqueue_pool(&mut tx, id, &caller).await?;
+    audit(&mut tx, c.organization_id, &caller.name, "cluster.namespace.add", ("cluster", id), json!({"name": b.name, "cluster": c.name})).await?;
+    tx.commit().await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Deletes a namespace that was made here and that no environment uses.
+#[utoipa::path(delete, path = "/clusters/{id}/namespaces/{namespace}", responses((status = 202)))]
+async fn remove_namespace(State(app): State<App>, caller: Caller, Path((id, namespace)): Path<(Uuid, String)>) -> Result<StatusCode> {
+    let c = agent_cluster(&app, id).await?;
+    admin(&app, &caller, c.organization_id, rbac::CLUSTER_NAMESPACES)?;
+    let mut tx = app.db().begin().await?;
+    // Taking a slot locks it too, so nobody moves in between the look and the mark.
+    sqlx::query("select 1 from namespace_slots where cluster_id = $1 and namespace = $2 for update").bind(id).bind(&namespace).execute(&mut *tx).await?;
+    let used: bool = sqlx::query_scalar("select exists (select 1 from namespace_leases where cluster_id = $1 and namespace = $2 and released_at is null)")
+        .bind(id).bind(&namespace).fetch_one(&mut *tx).await?;
+    if used {
+        return Err(Error::conflict("an environment uses this namespace; delete that first").into());
+    }
+    let marked = sqlx::query("update cluster_namespaces set removing_at = coalesce(removing_at, now()), problem = null where cluster_id = $1 and namespace = $2")
+        .bind(id).bind(&namespace).execute(&mut *tx).await?;
+    if marked.rows_affected() == 0 {
+        return Err(Error::conflict("this namespace comes with the agent's installation; remove it there").into());
+    }
+    sqlx::query("update namespace_slots set quarantined_at = coalesce(quarantined_at, now()), problem = 'being removed' where cluster_id = $1 and namespace = $2")
+        .bind(id).bind(&namespace).execute(&mut *tx).await?;
+    enqueue_pool(&mut tx, id, &caller).await?;
+    audit(&mut tx, c.organization_id, &caller.name, "cluster.namespace.remove", ("cluster", id), json!({"name": namespace, "cluster": c.name})).await?;
     tx.commit().await?;
     Ok(StatusCode::ACCEPTED)
 }

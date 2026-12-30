@@ -89,6 +89,7 @@ impl Engine {
             "reconcile" => self.run_reconcile(&job).await,
             "verify_registry" => self.run_verify_registry(&job).await,
             "verify_cluster" => self.run_verify_cluster(&job).await,
+            "pool" => self.run_pool(&job).await,
             "clean_slot" => self.run_clean_slot(&job).await,
             other => bail!("unknown job kind {other}"),
         }

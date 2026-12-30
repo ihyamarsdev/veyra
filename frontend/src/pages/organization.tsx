@@ -13,7 +13,7 @@ export function Sentence({ log }: { log: AuditLog }) {
   const parts = log.action.split('.'), m = log.metadata as Record<string, string | undefined>
   const what = m.name ?? m.slug ?? m.key ?? m.email ?? m.repository ?? m.account ?? m.source?.replace(/^\w+:/, '') ?? m.role ?? (log.resource_type === 'environment' ? log.resource_id.slice(0, 8) : '')
   const shown = /^[0-9a-f-]{36}$/.test(what) ? '' : what
-  return <><span className="font-medium wrap-anywhere">{person(log.actor)}</span> {done[parts.at(-1)!] ?? parts.at(-1)} {parts[1] === 'ttl' ? 'the time of environment' : parts[1] === 'job' ? 'job' : parts[1] === 'member' ? 'a member of team' : nouns[parts[0]] ?? parts[0]} <span className="font-medium wrap-anywhere">{shown}</span></>
+  return <><span className="font-medium wrap-anywhere">{person(log.actor)}</span> {done[parts.at(-1)!] ?? parts.at(-1)} {parts[1] === 'ttl' ? 'the time of environment' : parts[1] === 'job' ? 'job' : parts[1] === 'namespace' ? 'namespace' : parts[1] === 'member' ? 'a member of team' : nouns[parts[0]] ?? parts[0]} <span className="font-medium wrap-anywhere">{shown}</span></>
 }
 
 export function Audit() {

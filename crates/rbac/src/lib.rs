@@ -51,6 +51,7 @@ permissions! {
     CLUSTER_PAIR = "cluster.pair",
     CLUSTER_CONNECT = "cluster.connect",
     CLUSTER_ASSIGN = "cluster.assign",
+    CLUSTER_NAMESPACES = "cluster.namespaces.manage",
     CLUSTER_DISCONNECT = "cluster.disconnect",
     REGISTRY_VERIFY = "registry.verify",
     ROLES_MANAGE = "rbac.roles.manage",

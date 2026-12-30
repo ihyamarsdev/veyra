@@ -29,7 +29,7 @@ renew_agent() {
   docker exec veyra-floci docker tag veyra-floci/agent $ecr/veyra-agent:e2e
   docker exec veyra-floci docker push -q $ecr/veyra-agent:e2e >/dev/null
   digest=$(AWS_ACCESS_KEY_ID=floci AWS_SECRET_ACCESS_KEY=floci aws ecr describe-images --repository-name veyra-agent --image-ids imageTag=e2e --query 'imageDetails[0].imageDigest' --output text)
-  helm --kubeconfig "$E2E_KUBECONFIG" upgrade veyra-agent deploy/helm/veyra-agent -n veyra -f "$E2E_KUBECONFIG-values.json" --set "image.digest=$digest" --wait >/dev/null
+  helm --kubeconfig "$E2E_KUBECONFIG" upgrade veyra-agent deploy/helm/veyra-agent -n veyra -f "$E2E_KUBECONFIG-values.json" --set provisioner.enabled=true --set "image.digest=$digest" --wait >/dev/null
   echo "$id" >"$state/agent"
 }
 

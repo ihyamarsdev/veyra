@@ -368,7 +368,7 @@ pub mod tests {
     fn config() -> Config {
         Config {
             url: String::new(), cluster_id: Uuid::nil(), namespace: "veyra".into(), token_file: String::new(), domain: "preview.test".into(),
-            scheme: "https".into(), gateway: "g".into(), gateway_namespace: "gs".into(), gateway_section: None, pool: vec!["p1".into()],
+            scheme: "https".into(), gateway: "g".into(), gateway_namespace: "gs".into(), gateway_section: None, pool: vec!["p1".into()], provision: None,
             images: vec!["r.test/web".into(), "r.test/postgres".into()], max_replicas: 2,
             max_cpu: "1".to_owned().try_into().unwrap(), max_memory: "1Gi".to_owned().try_into().unwrap(),
             node_selector: Default::default(), storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,

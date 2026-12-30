@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { can, useCatalog, useGet, type Check, type Cluster, type ClusterHealth, type ClusterProject, type Registry } from '../api'
 import { commands, doppler, kustomization, registryHost, terraform, values, type Install } from '../eks'
-import { Act, Ago, Button, Chip, Choice, Confirm, CopyButton, Empty, Form, Loaded, Page, Panel, Row, Rows, Segments, Sheet, Skeleton, Status, Tabs, Tags, Text, Unavailable, buttonClass, cx, useFields, useShell, when } from '../ui'
+import { Act, Ago, Button, Chip, Choice, Confirm, CopyButton, Empty, Form, Loaded, Page, Panel, Row, Rows, Segments, Sheet, Skeleton, Status, Tabs, Tags, Text, Toggle, Unavailable, buttonClass, cx, useFields, useShell, when } from '../ui'
 
 function File({ name, children }: { name: string; children: string }) {
   return (
@@ -174,7 +174,7 @@ export function Clusters() {
 /* One EKS cluster --------------------------------------------------------------------- */
 
 function Installation({ cluster, registry, pair }: { cluster: Cluster; registry: Registry; pair: ReactNode }) {
-  const [v, bind] = useFields<Install>({ gateway: '', gateway_namespace: '', digest: '', chart: '', staging: [], doppler_project: '', doppler_config: '' })
+  const [v, bind] = useFields<Install>({ gateway: '', gateway_namespace: '', digest: '', chart: '', staging: [], doppler_project: '', doppler_config: '', namespaces: true })
   const [way, setWay] = useState<'gitops' | 'helm'>('gitops')
   return (
     <div className="grid items-start gap-6 *:min-w-0 xl:grid-cols-[1fr_1.5fr]">
@@ -184,6 +184,7 @@ function Installation({ cluster, registry, pair }: { cluster: Cluster; registry:
         <Text label="Gateway namespace" optional hint="The Gateway must admit routes from namespaces labelled veyra.dev/preview-pool." {...bind('gateway_namespace')} />
         <Text label="Agent image digest" optional placeholder="sha256:…" hint={<>Push the agent to <code className="font-mono text-xs break-all">{registryHost(registry)}/veyra-agent</code> first.</>} {...bind('digest')} />
         <Tags label="Services previews must not reach" optional placeholder="api.staging.svc.cluster.local:80" hint="Tested during verification." {...bind('staging')} />
+        <Toggle label="Add namespaces from Veyra" hint="Installs a second, small program that may create namespaces, held to names that start with veyra-preview-." {...bind('namespaces')} />
         {way === 'gitops' && <><Text label="Chart repository" optional placeholder="oci://…" {...bind('chart')} /><Text label="Doppler project" optional {...bind('doppler_project')} /><Text label="Doppler config" optional hint="One used only for this agent." {...bind('doppler_config')} /></>}
       </div></Panel>
       <Panel title="Files" action={pair}><div className="space-y-4">
@@ -205,6 +206,38 @@ function Assign({ cluster, taken }: { cluster: Cluster; taken: string[] }) {
     <Form request={['POST', `/clusters/${cluster.id}/assignments`, v]} submit="Add project" success="Project added">
       <Choice label="Project" hint="New environments of this project will run here." options={projects.filter((p) => !taken.includes(p.id)).map((p) => [p.id, p.name])} {...bind('project_id')} />
     </Form>
+  )
+}
+
+type Slot = ClusterHealth['slots'][number]
+function AddNamespace({ cluster, prefix, slots }: { cluster: Cluster; prefix: string; slots: Slot[] }) {
+  // The next number after the highest in use, written as the others are.
+  const last = Math.max(0, ...slots.map((s) => Number(s.namespace.slice(prefix.length)) || 0))
+  const [v, bind] = useFields({ rest: String(last + 1).padStart(2, '0') })
+  return (
+    <Form request={['POST', `/clusters/${cluster.id}/namespaces`, { name: prefix + v.rest.trim() }]} submit="Add namespace" success="The cluster is making it">
+      <Text label="Name" autoFocus hint={<>Will be called <code className="font-mono text-xs">{prefix + v.rest.trim()}</code>.</>} {...bind('rest')} />
+      <p className="text-quiet">One more environment can then run at the same time. It gets the same limits and isolation as the others.</p>
+    </Form>
+  )
+}
+
+function Namespaces({ health, may }: { health: ClusterHealth; may: (p: string) => boolean }) {
+  const { cluster: c, slots, provision, online } = health
+  const manage = may('namespaces.manage') && !c.draining_at, busy = (s: Slot) => (s.adding || s.removing) && !s.problem
+  const own = slots.filter((s) => s.managed).length
+  return (
+    <Panel flush title="Namespaces for previews" action={manage && provision && online && own < provision.max && <Sheet title="Add namespace" trigger={<Button small icon={Plus}>Add namespace</Button>}><AddNamespace cluster={c} prefix={provision.prefix} slots={slots} /></Sheet>}>
+      <Rows>{slots.map((s) => { const at = `/clusters/${c.id}/namespaces`, failed = (s.adding || s.removing) && !!s.problem; return (
+        <Row key={s.namespace} end={<>
+          {manage && failed && <Act small icon={RefreshCw} request={s.removing ? ['DELETE', `${at}/${s.namespace}`] : ['POST', at, { name: s.namespace }]} success="Trying again">Try again</Act>}
+          {!s.managed && s.quarantined_at && may('connect') && <Act small request={['POST', `/clusters/${c.id}/slots/${s.namespace}/clean`]} success="Cleaning the namespace">Clean again</Act>}
+          {busy(s) ? <Status value={s.removing ? 'deleting' : 'adding'} /> : <Chip>{failed ? s.removing ? 'Could not remove' : 'Could not add' : s.quarantined_at ? 'Set aside' : !s.usable ? 'Not usable' : s.environment_id ? 'In use' : 'Free'}</Chip>}
+          {manage && s.managed && !s.removing && !s.environment_id && <Confirm small look="ghost" icon={Trash2} aria-label={`Remove ${s.namespace}`} request={['DELETE', `${at}/${s.namespace}`]} success={`Removing ${s.namespace}`} title={`Remove ${s.namespace}?`} text="The namespace is deleted from the cluster. One environment fewer can run at the same time." action="Remove namespace" />}
+        </>}>
+          <p className="font-mono text-xs">{s.namespace}</p>{s.problem && !busy(s) ? <p className="wrap-anywhere text-bad">{s.problem}</p> : s.environment_id && <Link className="link" to={`/environments/${s.environment_id}`}>{s.environment_name}</Link>}</Row>) })}</Rows>
+      <p className="border-t border-line px-5 py-3 text-[13px] text-quiet">{provision ? `Each holds one environment. ${own ? 'Those without a bin come' : 'These come'} with the agent's installation and are changed there.` : 'Each holds one environment. To add more from here, turn on provisioner.enabled where the agent is installed.'}</p>
+    </Panel>
   )
 }
 
@@ -243,9 +276,7 @@ export function ClusterPage() {
             <Panel flush title="Verification" action={c.verified_at && <span className="text-[13px] text-quiet"><Ago t={c.verified_at} /></span>}>{c.checks.length ? <Checks checks={c.checks} /> : <Empty icon={ShieldCheck} title="Not verified yet">{online ? 'Choose Verify to test the cluster.' : 'Possible once the agent is connected.'}</Empty>}</Panel>
             <Panel flush title="Projects" action={may('assign') && deployed && !c.draining_at && <Sheet title="Add project" trigger={<Button small icon={Plus}>Add project</Button>}><Assign cluster={c} taken={projects.data?.map((p) => p.project_id) ?? []} /></Sheet>}>
               <Loaded query={projects} empty={<Empty icon={Plug} title="No projects yet">{deployed ? 'Add one to let its environments run here.' : 'Possible once the cluster is verified.'}</Empty>}>{(rows) => <Rows>{rows.map((p) => <Row key={p.project_id} end={may('assign') && <Confirm small request={['DELETE', `/clusters/${c.id}/assignments/${p.project_id}`]} success={`${p.project_name} removed`} title={`Remove ${p.project_name}?`} text="It cannot create new environments here. Running ones stay until they end." action="Remove project">Remove</Confirm>}><Link className="font-medium hover:text-accent" to={`/projects/${p.project_id}`}>{p.project_name}</Link></Row>)}</Rows>}</Loaded></Panel>
-            {slots.length > 0 && <Panel flush title="Namespaces for previews"><Rows>{slots.map((s) => (
-              <Row key={s.namespace} end={<>{s.quarantined_at && may('connect') && <Act small request={['POST', `/clusters/${c.id}/slots/${s.namespace}/clean`]} success="Cleaning the namespace">Clean again</Act>}<Chip>{s.quarantined_at ? 'Set aside' : !s.usable ? 'Not usable' : s.environment_id ? 'In use' : 'Free'}</Chip></>}>
-                <p className="font-mono text-xs">{s.namespace}</p>{s.problem ? <p className="wrap-anywhere text-bad">{s.problem}</p> : s.environment_id && <Link className="link" to={`/environments/${s.environment_id}`}>{s.environment_name}</Link>}</Row>))}</Rows></Panel>}
+            {slots.length > 0 && <Namespaces health={health.data} may={may} />}
           </div></div>],
         ['Installation', registry ? <Installation cluster={c} registry={registry} pair={pair} /> : <Loaded query={registries}>{() => <div className="panel"><Empty icon={Package} title="The ECR role of this cluster is gone" /></div>}</Loaded>],
       ]} />

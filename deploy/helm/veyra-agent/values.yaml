@@ -37,6 +37,14 @@ pool:
     limits: {cpu: 500m, memory: 512Mi}
     requests: {cpu: 100m, memory: 128Mi}
 
+# Lets people with the permission cluster.namespaces.manage add namespaces to the pool in Veyra, and remove
+# those again. Runs apart from the agent, with the right to create namespaces; admission policies hold it
+# to the prefix and to what it made. The namespaces under `pool` stay the chart's.
+provisioner:
+  enabled: false
+  prefix: veyra-preview-
+  maxNamespaces: 10
+
 workloads:
   # registry/repository without a tag, for example
   # 123456789012.dkr.ecr.ap-southeast-3.amazonaws.com/storefront

@@ -73,6 +73,8 @@ If the cluster has both amd64 and arm64 nodes, as Karpenter often allows, set `w
 
 Upgrade Veyra before the agent. Veyra then verifies the cluster again by itself, as soon as two places of the pool are free. Until then environments that have a place can still be deployed, and new ones wait. An agent of chart 0.1.0 keeps working for single applications. Changing the chart's values or version asks for a new verification.
 
+**More places.** With `provisioner.enabled` in the chart, people with the permission `cluster.namespaces.manage` (Owner, Admin and Platform Engineer have it; Access gives it to others) add namespaces under Clusters → the cluster → Namespaces for previews, and remove the ones they added. A second program makes them, with the same quota and isolation as the installed ones. It may create namespaces, and admission policies hold it to `provisioner.prefix`, to `provisioner.maxNamespaces` and to what it made itself. Remove such namespaces before you disconnect a cluster; afterwards it is up to you to delete them.
+
 The agent calls out to Veyra, so Veyra's address must be `https://` and reachable from the cluster. The agent image and chart have to be in your own registry first. If the nodes' security group only allows ports from 1025 up between nodes, applications must listen above 1024.
 
 ## Build and deploy

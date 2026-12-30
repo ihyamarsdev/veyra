@@ -290,14 +290,14 @@ export const Chip = ({ children, mono }: { children: ReactNode; mono?: boolean }
 /* Status, time and life ---------------------------------------------------------- */
 
 const names: Record<string, string> = {
-  created: 'Not deployed', stopping: 'Stopping', stopped: 'Stopped', progressing: 'Starting', missing: 'Not running', skipped: 'Skipped', cancelled: 'Cancelled',
+  created: 'Not deployed', adding: 'Adding', stopping: 'Stopping', stopped: 'Stopped', progressing: 'Starting', missing: 'Not running', skipped: 'Skipped', cancelled: 'Cancelled',
   pending: 'Queued', provisioning: 'Preparing', building: 'Building', deploying: 'Deploying', updating: 'Updating', ready: 'Ready',
   provision_failed: 'Setup failed', build_failed: 'Build failed', deploy_failed: 'Deploy failed', health_check_failed: 'Not healthy',
   expired: 'Expired', deleting: 'Deleting', deleted: 'Deleted', running: 'Running', succeeded: 'Succeeded', failed: 'Failed', superseded: 'Replaced',
   waiting_capacity: 'Waiting for capacity', connected: 'Connected', deployed: 'Connected', registered: 'Not installed', disconnected: 'Offline', unreachable: 'Unreachable', unknown: 'Checking',
 }
 export const statusName = (s: string) => names[s] ?? s
-export const isBusy = (s: string) => ['pending', 'provisioning', 'building', 'deploying', 'updating', 'deleting', 'running', 'unknown', 'progressing', 'stopping'].includes(s)
+export const isBusy = (s: string) => ['adding', 'pending', 'provisioning', 'building', 'deploying', 'updating', 'deleting', 'running', 'unknown', 'progressing', 'stopping'].includes(s)
 export const isFailed = (s: string) => s.includes('failed') || ['unreachable', 'disconnected', 'missing'].includes(s)
 
 export function Status({ value }: { value: string }) {

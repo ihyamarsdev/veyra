@@ -67,7 +67,7 @@ async function fill() {
     pool: { namespaces: [1, 2, 3, 4, 5].map((n) => `veyra-preview-0${n}`) },
     workloads: { allowedImages: repositories.map((r) => `${env.E2E_ECR}/${r}`) }, databases: { storageClasses: ['local-path'], maxStorage: '1Gi', runAsUser: 70 },
     network: { ingressPeers: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'traefik' } } }] },
-    verification: { stagingEndpoints: ['api.staging.svc.cluster.local:80'], gatewayAddress: 'traefik.kube-system.svc.cluster.local:80' }, extraEnv: { ALLOW_HTTP: 'true' },
+    verification: { stagingEndpoints: ['api.staging.svc.cluster.local:80'], gatewayAddress: 'traefik.kube-system.svc.cluster.local:80' }, extraEnv: { ALLOW_HTTP: 'true' }, provisioner: { enabled: true },
   }))
   execFileSync('helm', ['--kubeconfig', env.E2E_KUBECONFIG, 'upgrade', '--install', 'veyra-agent', 'deploy/helm/veyra-agent', '-n', 'veyra', '-f', values])
   const health = () => call('GET', `/clusters/${cluster.id}/health`)
