@@ -57,7 +57,8 @@ Set the `GITHUB_*` variables, then use Settings, Connect a GitHub account. Witho
 |---|---|---|
 | `DATABASE_URL` | all | secret |
 | `MASTER_KEY` | all | secret. `openssl rand -base64 32`. Encrypts cluster tokens, variables and registry credentials. **Losing it loses them; it cannot be rotated yet.** |
-| `PUBLIC_URL` | api | Address people use. Changes from any other origin are refused. |
+| `PUBLIC_URL` | api, worker | Address people use. Changes from any other origin are refused. The worker puts it into links in notifications |
+| `PRIVATE_WEBHOOKS` | api, worker | `true` lets notifications go to internal addresses and plain HTTP. Off by default: whoever may change an organization's settings could otherwise reach services inside your network |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | api | Single sign-on. All or none |
 | `PASSWORD_LOGIN` | api | Default `true` without single sign-on, `false` with it |
 | `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | all | All or none |

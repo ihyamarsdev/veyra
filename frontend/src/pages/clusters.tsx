@@ -164,7 +164,7 @@ export function Clusters() {
   return (
     <Page title="Clusters" text="Where previews run." actions={add}>
       <Tabs tabs={[
-        ['Clusters', <Loaded query={list} empty={<div className="panel"><Empty icon={Server} title="No clusters yet" action={add}>Previews need a Kubernetes cluster to run on, such as EKS on AWS.</Empty></div>}>{(rows) => <div className="grid gap-4 lg:grid-cols-2">{rows.map((c) => c.mode === 'agent' ? <AgentCard key={c.id} c={c} /> : <DirectCard key={c.id} c={c} manage={manage} />)}</div>}</Loaded>],
+        ['Clusters', <Loaded query={list} empty={<div className="panel"><Empty icon={Server} title="No clusters yet">Previews need a Kubernetes cluster to run on, such as EKS on AWS.</Empty></div>}>{(rows) => <div className="grid gap-4 lg:grid-cols-2">{rows.map((c) => c.mode === 'agent' ? <AgentCard key={c.id} c={c} /> : <DirectCard key={c.id} c={c} manage={manage} />)}</div>}</Loaded>],
         ['Registries', <Registries />],
       ]} />
     </Page>

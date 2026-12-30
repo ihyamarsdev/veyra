@@ -6,6 +6,7 @@ pub mod clusters;
 pub mod devices;
 pub mod environments;
 pub mod integrations;
+pub mod notifications;
 pub mod organizations;
 pub mod password;
 pub mod projects;

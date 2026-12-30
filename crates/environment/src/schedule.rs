@@ -24,6 +24,7 @@ impl Engine {
             ("expiry", self.expire().await),
             ("warnings", self.warn_of_expiry().await),
             ("agents", self.watch_agents().await),
+            ("clusters", self.watch_clusters().await),
             ("schedule", self.run_schedules().await),
             ("reconcile", self.request_reconciliation().await),
             ("purge", self.purge().await),

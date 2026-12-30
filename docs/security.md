@@ -13,6 +13,7 @@
 - **Two-step sign-in** (TOTP) is up to each person. A code works once, recovery codes are stored as hashes, and a password link does not go around it. Turning it on or off takes the password.
 - **Records.** Sign-ins, refused sign-ins, ended sessions and requests refused for lack of a permission are in the audit log, the last at most once an hour for the same request. A refused sign-in for an address without an account is only in the server's log.
 - **An administrator's reach.** An administrator can make a password link only for someone who belongs to no other organization and has no permission the administrator lacks.
+- **Notifications** go only to HTTPS addresses on the public internet, checked again at the moment of sending, and follow no redirects. Their addresses are encrypted and not shown again, and webhooks are signed.
 - **The cluster account** cannot read secrets, exec into pods or change RBAC.
 
 ## Limits to know about

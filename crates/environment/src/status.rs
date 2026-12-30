@@ -96,7 +96,7 @@ async fn insert(
     .bind(change.map(|c| c.1))
     .bind(message)
     .bind(correlation)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
-    Ok(())
+    crate::announce::environment(db, id, kind, change.map(|c| c.1), message).await
 }

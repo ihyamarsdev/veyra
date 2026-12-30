@@ -187,6 +187,8 @@ impl Platform {
         let engine = Engine {
             orphan_grace: chrono::Duration::zero(),
             http: eph_environment::http_client(),
+            outside: eph_environment::Outside::new(true),
+            public_url: Some(url.clone()),
             doppler_url: idp.clone(),
             db: db.clone(),
             cipher: Cipher::new(&BASE64_STANDARD.encode([1u8; 32])).unwrap(),
@@ -223,7 +225,7 @@ impl Platform {
         let handler = move |job: eph_queue::Job| {
             let engine = worker.clone();
             // Infrastructure errors would be retried for minutes; a test wants to hear of them now.
-            async move { if cluster || job.kind == "webhook" || job.kind == "notify" { engine.handle(job).await.inspect_err(|e| eprintln!("job failed: {e:#}")) } else { Ok(()) } }
+            async move { if cluster || ["webhook", "notify", "announce"].contains(&&*job.kind) { engine.handle(job).await.inspect_err(|e| eprintln!("job failed: {e:#}")) } else { Ok(()) } }
         };
         let worker = tokio::spawn(eph_queue::run(db.clone(), 4, |_, _| {}, handler, std::future::pending())).abort_handle();
         Self { url, idp, db, engine, github: calls, server, worker }
@@ -1517,6 +1519,108 @@ async fn namespaces_on_request() {
     let marks: Vec<_> = slots.as_array().unwrap().iter().map(|s| (s["namespace"].as_str().unwrap(), s["managed"] == true, s["removing"] == true, !s["quarantined_at"].is_null())).collect();
     assert_eq!(marks, [("installed", false, false, false), ("pre-1", true, false, false), ("pre-2", true, true, true)]);
     assert_eq!((add(&engineer, "pre-2").await, engineer.status(Method::POST, &format!("/clusters/{cluster}/slots/pre-2/clean"), Value::Null).await), (409, 409), "it is on its way out");
+}
+
+/// People hear of what they chose, once, wherever they asked for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    // Answers what its path says, and keeps what it got.
+    type Got = Arc<Mutex<Vec<(u16, String, String)>>>;
+    let got = Got::default();
+    let keep = got.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let there = format!("http://{}", listener.local_addr().unwrap());
+    let answer = move |Path(code): Path<u16>, headers: axum::http::HeaderMap, body: String| async move {
+        let signature = headers.get("x-veyra-signature-256").map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
+        keep.lock().unwrap().push((code, signature, body));
+        axum::http::StatusCode::from_u16(code).unwrap()
+    };
+    tokio::spawn(async move { axum::serve(listener, Router::new().route("/{code}", post(answer))).await });
+    let taken = || std::mem::take(&mut *got.lock().unwrap());
+
+    let path = format!("/organizations/{}/notifications", s.org);
+    let make = |name: &str, kind: &str, code: u16, events: Value| json!({"name": name, "kind": kind, "url": format!("{there}/{code}"), "events": events});
+    let slack = s.owner.post(&path, make("Team", "slack", 200, json!(["ready", "failed", "expiring", "cluster"]))).await;
+    let hook = s.owner.post(&path, make("Hook", "webhook", 204, json!(["failed"]))).await;
+    let gone = id(&s.owner.post(&path, make("Gone", "slack", 404, json!(["failed"]))).await);
+    let secret = hook["signing_secret"].as_str().unwrap().to_owned();
+    assert_eq!(slack["signing_secret"], Value::Null);
+    for bad in [make("", "slack", 200, json!(["ready"])), make("x", "slack", 200, json!([])), make("x", "slack", 200, json!(["other"])), make("x", "mail", 200, json!(["ready"])),
+        json!({"name": "x", "kind": "slack", "url": "ftp://x", "events": ["ready"]})] {
+        assert_eq!(s.owner.status(Method::POST, &path, bad.clone()).await, 422, "{bad}");
+    }
+    // The address is as good as a password.
+    let kept: String = sqlx::query_scalar("select string_agg(url_encrypted || secret_encrypted, '') from notification_channels").fetch_one(&p.db).await.unwrap();
+    let listed = s.owner.get(&path).await.to_string();
+    assert!(!kept.contains("127.0.0.1") && !listed.contains("/200") && !listed.contains(&secret), "{listed}");
+    let (dev, _) = s.member(&p, "dev@acme.test", "Developer", ("organization", &s.org)).await;
+    assert_eq!((dev.status(Method::GET, &path, Value::Null).await, dev.status(Method::POST, &format!("/notifications/{gone}/test"), Value::Null).await), (403, 403));
+    let other = p.login("eve@other.test").await;
+    assert_eq!(other.status(Method::DELETE, &format!("/notifications/{gone}"), Value::Null).await, 404);
+
+    // A test says at once whether it arrived.
+    assert_eq!(s.owner.status(Method::POST, &format!("/notifications/{}/test", id(&slack)), Value::Null).await, 204);
+    let (status, refused) = s.owner.send(Method::POST, &format!("/notifications/{gone}/test"), Value::Null).await;
+    assert_eq!((status, refused["error"]["message"].as_str().unwrap()), (422, "not delivered: it answered 404"));
+    assert!(taken()[0].2.contains("This is a test"));
+
+    let env = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "qa", "branch": "main", "ttl": "5h"})).await);
+    let wait = async || {
+        for _ in 0..200 {
+            let busy: bool = sqlx::query_scalar("select exists (select 1 from jobs where kind = 'announce' and status in ('queued', 'running'))").fetch_one(&p.db).await.unwrap();
+            if !busy { return }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("not delivered");
+    };
+    let become_ = async |to: &str| {
+        let mut db = p.db.acquire().await.unwrap();
+        assert!(eph_environment::transition(&mut db, env.parse().unwrap(), to, "image <not> found", Uuid::new_v4()).await.unwrap(), "{to}");
+        wait().await;
+        taken()
+    };
+    assert_eq!(become_("provisioning").await.len(), 0);
+    let failed = become_("deploy_failed").await;
+    assert_eq!(failed.iter().map(|f| f.0).collect::<std::collections::BTreeSet<_>>(), [200, 204, 404].into());
+    assert_eq!(failed.len(), 3, "refused for good is not asked again");
+    let of = |code: u16| failed.iter().find(|f| f.0 == code).unwrap();
+    assert!(of(200).2.contains("image &lt;not&gt; found") && of(200).2.contains(&format!("/environments/{env}|qa")), "{}", of(200).2);
+    let body: Value = serde_json::from_str(&of(204).2).unwrap();
+    assert_eq!((&body["event"], &body["environment"]["name"], &body["environment"]["application"]), (&json!("environment.failed"), &json!("qa"), &json!("Web")));
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(of(204).2.as_bytes());
+    assert_eq!(of(204).1, format!("sha256={}", hex::encode(mac.finalize().into_bytes())));
+    let listed = s.owner.get(&path).await;
+    assert_eq!((&listed[0]["name"], &listed[0]["problem"], &listed[2]["problem"]), (&json!("Gone"), &json!("it answered 404"), &Value::Null));
+
+    become_("updating").await;
+    become_("deploying").await;
+    let ready = become_("ready").await;
+    assert!(ready.len() == 1 && ready[0].2.contains("is ready"), "{ready:?}");
+    sqlx::query("update environments set created_at = now() - interval '4 hours', expires_at = now() + interval '50 minutes'").execute(&p.db).await.unwrap();
+    p.engine.tick().await.unwrap();
+    wait().await;
+    assert!(matches!(&taken()[..], [one] if one.2.contains("within the hour")));
+
+    // A cluster that goes away and comes back, each told once. A short gap is not.
+    let cluster = async |sql: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!("update clusters set mode = 'agent', {sql}"))).execute(&p.db).await.unwrap();
+        p.engine.tick().await.unwrap();
+        p.engine.tick().await.unwrap();
+        wait().await;
+        taken().into_iter().map(|t| t.2).collect::<String>()
+    };
+    assert_eq!(cluster("status = 'deployed', last_heartbeat_at = now() - interval '2 minutes'").await, "");
+    assert_eq!(cluster("last_heartbeat_at = now() - interval '5 minutes'").await.matches("stopped answering").count(), 1);
+    assert_eq!(cluster("status = 'deployed', last_heartbeat_at = now()").await.matches("is back").count(), 1);
+
+    // Another choice counts from now on, and nothing reaches one that is gone.
+    let slack = format!("/notifications/{}", id(&slack));
+    assert_eq!(s.owner.status(Method::PUT, &slack, json!({"name": "Team", "events": ["ready"]})).await, 204);
+    assert_eq!(s.owner.status(Method::DELETE, &format!("/notifications/{gone}"), Value::Null).await, 204);
+    assert_eq!(become_("health_check_failed").await.iter().map(|f| f.0).collect::<Vec<_>>(), [204]);
 }
 
 /// One hour before the end, once for each end.

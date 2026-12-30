@@ -1,12 +1,14 @@
 //! The one environment engine behind every trigger. Requests change desired state in
 //! PostgreSQL and queue a job in the same transaction; workers make the cluster match.
 mod agents;
+mod announce;
 mod blueprint;
 mod reconcile;
 mod schedule;
 mod status;
 mod worker;
 
+pub use announce::{EVENTS, Outside, channel_context};
 pub use agents::{blocked, is_online, renewing};
 pub use blueprint::{CloneRequest, ImageChoice, Overrides, VariableChoice};
 pub use status::{ACTIVE, transition};
@@ -39,6 +41,10 @@ pub struct Engine {
     /// Age below which an unknown namespace is left alone, as its row may not be visible yet.
     pub orphan_grace: chrono::Duration,
     pub http: reqwest::Client,
+    /// For addresses that people type in.
+    pub outside: Outside,
+    /// Where people open Veyra, for links in notifications.
+    pub public_url: Option<String>,
     pub doppler_url: String,
 }
 
@@ -251,6 +257,8 @@ impl Engine {
             github: GitHub::new(config::GitHubConfig::from_env()?)?,
             orphan_grace: chrono::Duration::minutes(10),
             http: http_client(),
+            outside: Outside::new(config::or("PRIVATE_WEBHOOKS", "false") == "true"),
+            public_url: config::optional("PUBLIC_URL").map(|u| u.trim_end_matches('/').to_owned()),
             doppler_url: config::or("DOPPLER_API_URL", "https://api.doppler.com"),
             db,
         })

@@ -2,6 +2,7 @@ import { Activity, FolderGit2 } from 'lucide-react'
 import { useState } from 'react'
 import { can, useGet, type AuditLog, type Integration, type Org } from '../api'
 import { usePolicy } from '../policy'
+import { Notifications } from './notifications'
 import { Variables } from './variables'
 import { Ago, Avatar, Button, Confirm, Empty, Form, Loaded, Page, Panel, Row, Rows, Tabs, Text, buttonClass, person, useFields, useShell } from '../ui'
 
@@ -9,7 +10,7 @@ const done: Record<string, string> = { create: 'created', update: 'changed', del
 /** What people do with their own account reads better whole. */
 const whole: Record<string, string> = { 'session.start': 'signed in', 'session.end': 'signed out another browser', 'password.change': 'changed the password', 'access.refuse': 'was refused' }
 const refusals: Record<string, string> = { password: 'a wrong password', code: 'a wrong code', locked: 'too many attempts, locked for 15 minutes' }
-const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team', terminal: 'terminal', second_factor: 'two-step sign-in' }
+const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team', terminal: 'terminal', notification: 'notifications to', second_factor: 'two-step sign-in' }
 
 /** An audit entry as a sentence. */
 export function Sentence({ log }: { log: AuditLog }) {
@@ -51,6 +52,7 @@ export function Settings() {
       <Tabs tabs={[
         ['Rules', <General key={org.id} org={org} />],
         ['Variables', <Variables path={`/organizations/${org.id}/variables`} note="Given to every application of every project from its next deployment on, unless the project or application has one of the same name. Blueprints take the ones they name." />],
+        ['Notifications', <Notifications />],
         ['GitHub', <Panel flush title="Connected accounts" action={integrations.data?.length ? connect : undefined}><Loaded query={integrations} empty={<Empty icon={FolderGit2} title="GitHub is not connected" action={connect}>Connect it to create environments on push, build private repositories and comment on pull requests.</Empty>}>{(rows) => <Rows>{rows.map((i) => <Row key={i.id} end={<Confirm small request={['DELETE', `/integrations/${i.id}`]} success="Disconnected" title={`Disconnect ${i.account}?`} text="Pushes and pull requests there stop creating environments." action="Disconnect">Disconnect</Confirm>}><p className="font-medium">{i.account}</p><p className="text-quiet">Connected <Ago t={i.created_at} /></p></Row>)}</Rows>}</Loaded></Panel>],
         can(me, 'organization.delete', { organization_id: org.id }) && ['Delete', <Panel title="Delete organization"><div className="flex flex-wrap items-center justify-between gap-4"><p className="text-quiet">Removes every project, role and setting. Delete its environments first.</p><Confirm look="danger" request={['DELETE', `/organizations/${org.id}`]} success={`${org.name} deleted`} title={`Delete ${org.name}?`} text="This cannot be undone." action="Delete organization" onDone={() => location.assign('/')}>Delete organization</Confirm></div></Panel>],
       ]} />

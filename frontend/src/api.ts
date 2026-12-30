@@ -21,6 +21,8 @@ export type Step = { stage: string; service: string; status: 'pending' | 'runnin
 /** A job run on its own, outside a deployment. */
 export type JobRun = { job: string; status: 'running' | 'succeeded' | 'failed'; message: string; started_at: string; finished_at: string | null }
 export type Device = { id: string; name: string; expires_at: string; last_used_at: string | null }
+/** Where notifications go. `problem` says why the newest did not arrive. */
+export type Channel = { id: string; name: string; kind: 'slack' | 'webhook'; host: string; events: string[]; delivered_at: string | null; problem: string | null }
 /** A browser the person is signed in with. */
 export type Session = { id: string; address: string; user_agent: string; created_at: string; last_used_at: string; current: boolean }
 export type SecretConnection = { name: string; created_at: string }

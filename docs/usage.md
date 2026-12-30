@@ -96,6 +96,20 @@ An hour before its time is up, an environment gets a note in its history and a n
 
 If Veyra cannot be reached when an environment's time is up, the agent ends it alone after 90 seconds, jobs for `before_delete` included. Environments last deployed by an older agent end without those jobs.
 
+## Notifications
+
+Under Settings, Notifications, an organization can send messages to Slack or to a program of its own when an environment is ready, fails or has less than an hour left, and when a cluster stops answering for three minutes or is back. "Send test" says at once whether a message arrives. If one does not, the reason stands beside the entry; trouble on the other side is retried for a few minutes, a refusal is not.
+
+A webhook gets a POST with JSON:
+
+```json
+{"event": "environment.failed", "at": "2026-01-31T08:00:00Z", "message": "image not found",
+ "environment": {"id": "…", "name": "pr-12", "application": "Shop", "branch": "feature/pay", "commit": null,
+                 "pull_request": 12, "preview_url": "https://…", "expires_at": "…", "url": "https://<veyra>/environments/…"}}
+```
+
+Events are `environment.ready`, `environment.failed`, `environment.expiring`, `cluster.disconnected` and `cluster.connected`, the last two with `cluster` instead of `environment`, and `test`. `X-Veyra-Signature-256` is `sha256=` and the HMAC-SHA256 of the body with the signing secret, as on GitHub. `X-Veyra-Delivery` stays the same when a message is sent again.
+
 ## Command line
 
 `veyra` does from a terminal or a pipeline what the dashboard does. The server offers it for Linux at `/cli/veyra-linux-amd64`; elsewhere, build it with `cargo build --release -p veyra`.

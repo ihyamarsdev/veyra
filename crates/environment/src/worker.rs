@@ -85,6 +85,7 @@ impl Engine {
             "cancel" => self.run_cancel(&job).await,
             "run_job" => self.run_one_job(&job).await,
             "notify" => self.run_notify(&job).await,
+            "announce" => self.run_announce(&job).await,
             "webhook" => self.run_webhook(&job).await,
             "reconcile" => self.run_reconcile(&job).await,
             "verify_registry" => self.run_verify_registry(&job).await,
