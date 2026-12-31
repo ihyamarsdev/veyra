@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,16 +17,23 @@ jobs:
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      # Less to compile, link and cache. Panics still say where they happened.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
+      # Downloads and starts while the next steps run; the tests wait for it.
+      - name: Start PostgreSQL
+        run: |
+          nohup docker run -d --name pg --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=test \
+            -p 127.0.0.1:5432:5432 postgres:17-alpine -c max_connections=400 -c fsync=off >"$RUNNER_TEMP/pg.log" 2>&1 &
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - uses: Swatinem/rust-cache@v2
-      - name: PostgreSQL
-        run: |
-          docker run -d --name pg --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=test \
-            -p 127.0.0.1:5432:5432 postgres:17-alpine -c max_connections=400 -c fsync=off
-          timeout 60 sh -c 'until docker exec pg pg_isready -h 127.0.0.1 -U postgres -q; do sleep 1; done'
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Wait for PostgreSQL
+        run: |
+          timeout 60 sh -c 'until docker exec pg pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do sleep 1; done' ||
+            { cat "$RUNNER_TEMP/pg.log"; exit 1; }
       - run: cargo test --locked --workspace
         env:
           TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
@@ -50,70 +58,71 @@ jobs:
         run: |
           chart=deploy/helm/veyra
           digest=sha256:$(printf '%064d' 0)
-          for flag in image.digest= image.digest=latest config.CLUSTER_ADMIN_MFA=false config.MASTER_KEY=invalid; do
+          for flag in image.digest= image.digest=latest config.CLUSTER_ADMIN_MFA=false config.MASTER_KEY=invalid \
+            config.AUTO_MIGRATE=true config.DATABASE_URL=invalid scheduler.existingSecret=veyra-api; do
             if helm template veyra "$chart" --set "image.digest=$digest,$flag" >/dev/null; then
               echo "::error::Accepted $flag"; exit 1
             fi
           done
-          helm template veyra "$chart" --set "image.digest=$digest,config.GITHUB_APP_ID=1" > platform.yaml
+          values="image.digest=$digest,config.GITHUB_APP_ID=1,config.AUDIT_EXPORT_URL=https://siem.example.com"
+          helm template veyra "$chart" --set "$values" > inline.yaml
+          helm template veyra "$chart" --set "$values,keySecretProviderClass=vault" > mounted.yaml
           python3 - <<'PY'
           import yaml
-          with open("platform.yaml") as f:
-              containers = {c["name"]: c for d in yaml.safe_load_all(f) if d["kind"] == "Deployment"
-                            for c in d["spec"]["template"]["spec"]["containers"]}
-          common = {"DATABASE_URL", "MASTER_KEY", "MASTER_KEY_PREVIOUS"}
-          for name, extra in {
+          keys = {"MASTER_KEY", "MASTER_KEY_PREVIOUS"}
+          own = {
               "api": {"OIDC_CLIENT_SECRET", "GITHUB_APP_CLIENT_SECRET", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_PRIVATE_KEY"},
-              "worker": {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GITHUB_APP_PRIVATE_KEY"},
+              "worker": {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AUDIT_EXPORT_SECRET", "GITHUB_APP_PRIVATE_KEY"},
               "scheduler": set(),
-          }.items():
-              c = containers[name]
-              assert c["image"].endswith("@sha256:" + "0"*64)
-              assert all("secretRef" not in ref for ref in c["envFrom"])
-              refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in c["env"] if "valueFrom" in e}
-              assert refs.keys() == common | extra, name
-              for key, ref in refs.items():
-                  source = "veyra" if key in common else "veyra-github" if key == "GITHUB_APP_PRIVATE_KEY" else "veyra-"+name
-                  assert (ref["name"], ref["key"]) == (source, key)
+          }
+          for mounted in (False, True):
+              with open("mounted.yaml" if mounted else "inline.yaml") as f:
+                  pods = {d["metadata"]["name"].removeprefix("veyra-"): d["spec"]["template"]["spec"]
+                          for d in yaml.safe_load_all(f) if d["kind"] == "Deployment"}
+              for name, extra in own.items():
+                  pod, c = pods[name], pods[name]["containers"][0]
+                  connected = name != "scheduler"
+                  assert c["image"].endswith("@sha256:" + "0"*64)
+                  assert all("secretRef" not in ref for ref in c["envFrom"])
+                  refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in c["env"] if "valueFrom" in e}
+                  assert refs.keys() == {"DATABASE_URL"} | extra | (keys if connected and not mounted else set()), name
+                  for key, ref in refs.items():
+                      source = "veyra" if key in keys else "veyra-github" if key == "GITHUB_APP_PRIVATE_KEY" else "veyra-"+name
+                      assert (ref["name"], ref["key"]) == (source, key)
+                  plain = {e["name"] for e in c["env"] if "value" in e}
+                  assert ("MASTER_KEY_DIR" in plain) == bool(pod.get("volumes")) == (connected and mounted), name
+                  assert ("AUDIT_EXPORT_URL" in plain) == (name == "worker")
           PY
-      - run: |
-          helm template veyra-agent deploy/helm/veyra-agent -n veyra --kube-version 1.33.0 \
-            --set veyra.url=https://veyra.example.com,veyra.clusterId=00000000-0000-0000-0000-000000000000 \
-            --set image.repository=example.com/veyra-agent,image.digest=sha256:$(printf '0%.0s' $(seq 64)) \
-            --set preview.domain=preview.example.com,gateway.name=shared,gateway.namespace=gateway \
-            --set provisioner.enabled=true >/dev/null
+      - name: Check the agent and its strict profile
+        run: |
+          agent() {
+            helm template veyra-agent deploy/helm/veyra-agent -n veyra --kube-version 1.33.0 \
+              --set veyra.url=https://veyra.example.com,veyra.clusterId=00000000-0000-0000-0000-000000000000 \
+              --set image.repository=example.com/veyra-agent,image.digest=sha256:$(printf '0%.0s' $(seq 64)) \
+              --set preview.domain=preview.example.com,gateway.name=shared,gateway.namespace=gateway \
+              --set provisioner.enabled=true "$@"
+          }
+          agent | grep -q 'gateway.networking.k8s.io/gateway-name":"shared"'
+          strict=(--set 'verification.profile=strict,verification.stagingEndpoints={api.staging:443}')
+          agent "${strict[@]}" >/dev/null
+          for flag in 'verification.stagingEndpoints=null' veyra.url=http://veyra.example.com preview.scheme=http \
+            extraEnv.ALLOW_HTTP=true 'network.ingressPeers[0].ipBlock.cidr=10.0.0.0/8' verification.profile=strct; do
+            if agent "${strict[@]}" --set "$flag" >/dev/null; then echo "::error::Accepted $flag"; exit 1; fi
+          done
 
+  # The slowest two, so only the release does them. Run this workflow by hand to try them before, for example
+  # after changing the Dockerfile. A skipped job counts as passed where it is required.
   cli:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/cli.yml
 
   image:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with: {cosign-release: v3.1.5}
-      - run: docker build -t 127.0.0.1:5000/veyra:ci .
-      - name: Install and upgrade a signed local release
-        env:
-          COSIGN_PASSWORD: ""
-          VEYRA_VERSION: 0.0.0
-        run: |
-          docker run -d -p 127.0.0.1:5000:5000 registry:2
-          docker push 127.0.0.1:5000/veyra:ci
-          dir="$RUNNER_TEMP/releases/v$VEYRA_VERSION"
-          mkdir -p "$dir"
-          cp install.sh "$dir/"
-          echo "$VEYRA_VERSION" >"$dir/VERSION"
-          docker image inspect 127.0.0.1:5000/veyra:ci --format '{{index .RepoDigests 0}}' >"$dir/WEB_IMAGE"
-          sh scripts/sign-local.sh "$dir"
-          export VEYRA_RELEASES="file://$RUNNER_TEMP/releases" VEYRA_COSIGN_PUBLIC_KEY="$RUNNER_TEMP/cosign.pub"
-          test "127.0.0.1:5000/veyra@$(sh install.sh digest)" = "$(cat "$dir/WEB_IMAGE")"
-          VEYRA_PORT=8099 sh install.sh web >"$RUNNER_TEMP/first"
-          grep -q 'http://localhost:8099/#setup=' "$RUNNER_TEMP/first"
-          grep '^MASTER_KEY=' ~/.veyra/.env >"$RUNNER_TEMP/key"
-          sh install.sh web >/dev/null
-          grep -qxFf "$RUNNER_TEMP/key" ~/.veyra/.env
-          curl -fsS -o /dev/null http://localhost:8099/cli/veyra-linux-amd64
-          echo x >>"$dir/SHA256SUMS"
-          if sh install.sh web; then echo "::error::Accepted an invalid signature"; exit 1; fi
+      - run: docker build -t veyra:ci .
+      - run: scripts/test-install.sh veyra:ci

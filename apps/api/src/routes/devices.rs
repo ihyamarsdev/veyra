@@ -86,18 +86,19 @@ struct Collected {
 #[utoipa::path(post, path = "/auth/device/token", responses((status = 200, body = Collected)))]
 async fn collect(State(app): State<App>, Json(b): Json<Collect>) -> Result<Json<Collected>> {
     let mut tx = app.db().begin().await?;
-    let row: Option<(Option<Uuid>, String)> = sqlx::query_as("select user_id, name from device_logins where device_hash = $1 and expires_at > now() for update")
+    let row: Option<(Option<Uuid>, String, bool)> = sqlx::query_as("select user_id, name, mfa from device_logins where device_hash = $1 and expires_at > now() for update")
         .bind(sha256_hex(&b.device_code))
         .fetch_optional(&mut *tx)
         .await?;
-    let (user, name) = row.ok_or_else(|| Error::invalid("the code has expired, start again"))?;
+    let (user, name, mfa) = row.ok_or_else(|| Error::invalid("the code has expired, start again"))?;
     let Some(user) = user else { return Ok(Json(Collected { access_token: None })) };
     let token = random_token(TOKEN_PREFIX);
-    sqlx::query("insert into user_tokens (user_id, token_hash, name, expires_at) values ($1, $2, $3, now() + make_interval(days => $4))")
+    sqlx::query("insert into user_tokens (user_id, token_hash, name, expires_at, mfa) values ($1, $2, $3, now() + make_interval(days => $4), $5)")
         .bind(user)
         .bind(sha256_hex(&token))
         .bind(name)
         .bind(TOKEN_DAYS)
+        .bind(mfa)
         .execute(&mut *tx)
         .await?;
     sqlx::query("delete from device_logins where device_hash = $1").bind(sha256_hex(&b.device_code)).execute(&mut *tx).await?;
@@ -123,9 +124,10 @@ async fn look(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>
 async fn approve(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, caller: Caller, Path(code): Path<String>) -> Result<StatusCode> {
     let (user, _) = in_browser(&app, &caller, &headers)?;
     slow_down(&app, peer, &headers)?;
-    let name: Option<String> = sqlx::query_scalar("update device_logins set user_id = $2 where user_code = $1 and expires_at > now() and user_id is null returning name")
+    let name: Option<String> = sqlx::query_scalar("update device_logins set user_id = $2, mfa = $3 where user_code = $1 and expires_at > now() and user_id is null returning name")
         .bind(code)
         .bind(user)
+        .bind(caller.mfa)
         .fetch_optional(app.db())
         .await?;
     let name = name.ok_or(Error::NotFound("code"))?;

@@ -51,7 +51,7 @@ The CLI and installer are also on the [releases page](https://github.com/ihyamar
 
 ### Checking a release locally
 
-CI exercises the CLI installer with a real local signing key and no Sigstore network calls. To reproduce it, install cosign v3.1.5, put the release assets (including `install.sh`, `VERSION`, and `WEB_IMAGE`) in a versioned directory, then run:
+Every release first tries the CLI installer with a real local signing key and no Sigstore network calls. To reproduce it, install cosign v3.1.5, put the release assets (including `install.sh`, `VERSION`, and `WEB_IMAGE`) in a versioned directory, then run:
 
 ```sh
 RUNNER_TEMP=$(mktemp -d)
@@ -62,6 +62,23 @@ VEYRA_RELEASES="file://$PWD/releases" VEYRA_VERSION=0.0.0 \
 ```
 
 This local key is only accepted for `file://` release sources. Remote installs always require the pinned GitHub Actions identity and Sigstore issuer; there is no unsigned or checksum-only fallback. The web image in `WEB_IMAGE` must be the exact registry digest, not a version tag. Releases also sign `AGENT_IMAGE` for operators; neither CLI nor web install depends on it. `scripts/sign-local.sh` keeps its test-only private key in `RUNNER_TEMP`.
+
+### Image supply chain
+
+The release workflow builds both images from the tagged commit, and Grype scans them **before** they are pushed. A high or critical finding that has a fix stops the release. Each published digest then gets a GitHub build-provenance attestation, a Cosign signature and an SPDX JSON SBOM. The SBOMs are release assets listed in the signed `SHA256SUMS`.
+
+An image that is already published is never replaced. It is used again only if its attestation proves that this workflow built it: from the same commit for the platform, from any release for the agent, which has a version of its own. **Agent images up to 0.3.2 have no attestation**, so the next release needs a new agent version.
+
+Verify image provenance (after authenticating to GHCR) with:
+
+```sh
+gh attestation verify oci://ghcr.io/OWNER/veyra@sha256:DIGEST -R OWNER/veyra
+gh attestation verify oci://ghcr.io/OWNER/veyra-agent@sha256:DIGEST -R OWNER/veyra
+```
+
+Use the exact digest in the release's `WEB_IMAGE` or `AGENT_IMAGE`, not a tag.
+
+### Signing in
 
 ```sh
 export VEYRA_API_URL=https://veyra.example.com VEYRA_PROJECT=shop

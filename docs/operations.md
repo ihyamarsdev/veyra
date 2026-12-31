@@ -52,6 +52,12 @@ This needs a network plugin that enforces NetworkPolicy.
 
 Logs are JSON on stdout. `correlation_id` is the same for one request, from the API to the worker, and appears as the `X-Request-Id` header in the API's answers. **Activity** in the dashboard records who changed what, including signing in and refused permissions.
 
+### Sending Activity elsewhere
+
+Set `AUDIT_EXPORT_URL` and `AUDIT_EXPORT_SECRET` on the worker to opt in. Set both or neither. The URL must use HTTPS and resolve only to public internet addresses; redirects are not followed. The worker sends each audit event as a signed JSON POST. `x-veyra-signature-256` is `sha256=` plus the HMAC-SHA256 of the exact request body, and `x-veyra-delivery` is a stable event ID for receiver-side deduplication. The body contains the event time, organization, actor, action, resource type and ID, plus an `alert` boolean; it excludes audit metadata, which can contain sensitive details. Security-sensitive events set `alert` to `true`, including cluster enrollment, rotation and revocation.
+
+Failed deliveries are retained and retried with increasing delays; errors appear in worker logs and `audit_export_events.last_error`. Successful deliveries are kept for seven days for troubleshooting, then removed. With export disabled, new events are not queued. A receiver should use `x-veyra-delivery` as an idempotency key because a network failure after acceptance can cause a retry.
+
 ## Backup
 
 Two things, kept **apart**:
@@ -69,10 +75,11 @@ The order matters: the API must hear from the agents before the scheduler ends e
    ```sh
    kubectl scale deploy/veyra-api deploy/veyra-worker deploy/veyra-scheduler --replicas=0
    ```
-2. Restore into an empty database, and set the `MASTER_KEY` that was in use when the backup was made.
+2. Restore into an empty database with the owner's login, and set the `MASTER_KEY` that was in use when the backup was made. On a new server, first create the three [logins](#database-logins).
    ```sh
-   psql "$DATABASE_URL" < veyra.sql
+   psql -v ON_ERROR_STOP=1 "$OWNER_DATABASE_URL" < veyra.sql
    ```
+   Then run the [migration](#migrating), which also gives the logins their permissions.
 3. Start **only the API**:
    ```sh
    kubectl scale deploy/veyra-api --replicas=2
@@ -123,16 +130,64 @@ Do this if the key may have leaked, or from time to time.
 6. If it ends with `Everything uses the new key`, run it once more. Every `renewed` number must be 0.
 7. Remove `MASTER_KEY_PREVIOUS` from the Secret, and restart all three.
 
+The scheduler has no key. With `keySecretProviderClass`, the keys are files named `MASTER_KEY` and `MASTER_KEY_PREVIOUS` from your Secrets Store CSI provider, and change there instead of in the Secret. Processes read them when they start.
+
 During step 4, old Pods cannot yet read secrets that new ones write. Work that runs into this is tried again by itself, but choose a quiet moment.
 
 If a line says `unreadable`, that value fits neither key and was left as it is. **Do not throw away the old key.** Check whether it was the right one.
 
 Replacing the key does not take back secrets that someone already read. If the key **and** the database leaked, replace those secrets at their source too. Old backups still need the old key.
 
+## Database logins
+
+Each process has a PostgreSQL login that reaches no further than its job. None owns the tables, and none can change or delete Activity.
+
+| Login | Cannot |
+|---|---|
+| `veyra_api` | Change the schema, or read what is waiting to be exported |
+| `veyra_worker` | Read people, sessions or tokens |
+| `veyra_scheduler` | Read people, sessions, tokens or stored secrets |
+
+Create them once, each with its own password:
+
+```sql
+CREATE ROLE veyra_api LOGIN PASSWORD '…';
+CREATE ROLE veyra_worker LOGIN PASSWORD '…';
+CREATE ROLE veyra_scheduler LOGIN PASSWORD '…';
+```
+
+### Migrating
+
+In the chart, processes do not change the schema. Run this with the **owner's** login before installing, before every upgrade and after a restore. `$digest` is the image you are about to install.
+
+```sh
+kubectl create secret generic veyra-migration --from-literal=DATABASE_URL='postgres://OWNER:PASSWORD@HOST:5432/DATABASE'
+kubectl apply -f - <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: {name: veyra-migrate}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: ghcr.io/ihyamarsdev/veyra@$digest
+          command: [veyra-api, migrate, --grant]
+          env: [{name: DATABASE_URL, valueFrom: {secretKeyRef: {name: veyra-migration, key: DATABASE_URL}}}]
+EOF
+kubectl wait --for=condition=Complete job/veyra-migrate --timeout=5m
+kubectl delete job/veyra-migrate secret/veyra-migration
+```
+
+It can be repeated. If it was forgotten, new Pods stop with `run veyra-api migrate --grant` in their log while the old ones keep running. The Docker installer does all this by itself.
+
 ## Upgrading
 
 1. Back up the database.
-2. Prepare the [component Secrets and verified image digest](configuration.md#installing). For direct mode, apply the new [cluster access manifest](clusters.md#direct-clusters) first. Ensure an administrator can sign in with MFA. Run `helm upgrade` with the new `image.digest`; migrations run automatically.
+2. Prepare the [component Secrets and verified image digest](configuration.md#installing). For direct mode, apply the new [cluster access manifest](clusters.md#direct-clusters) first. Ensure an administrator can sign in with MFA. [Migrate the database](#migrating), then run `helm upgrade` with the new `image.digest`.
 3. Then upgrade the [agents](clusters.md#upgrading-the-agent).
 
 There are no migrations backwards. To return to an older version, restore the backup.
@@ -145,7 +200,9 @@ node scripts/check-dependencies.mjs
 
 Looks up every Rust and frontend library in the vulnerability list of [osv.dev](https://osv.dev). It only sends the names and versions of public libraries. It fails if one is vulnerable; `note` means that a library is merely no longer maintained.
 
-`.github/workflows/dependencies.yml` runs it every Monday and whenever the libraries change. It does not check the containers' base images.
+`.github/workflows/dependencies.yml` runs it every Monday and whenever the libraries change. The containers' base images are [scanned at every release](ci.md#image-supply-chain).
+
+`.github/workflows/security.yml` tests isolation, admission, the agent and restoring a backup on a throwaway cluster every Monday, as `scripts/e2e.sh` does on your computer.
 
 ## What cleans itself up
 

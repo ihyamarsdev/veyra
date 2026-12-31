@@ -392,6 +392,7 @@ pub mod tests {
             max_cpu: "1".to_owned().try_into().unwrap(), max_memory: "1Gi".to_owned().try_into().unwrap(),
             node_selector: Default::default(), storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,
             offline_cleanup: true, canary_image: "r.test/agent".into(), staging: vec![], gateway_address: None,
+            strict: false, network_revision: String::new(),
         }
     }
 

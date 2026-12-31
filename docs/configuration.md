@@ -26,17 +26,23 @@ Only this computer can reach it. The image is for amd64; Docker Desktop on a Mac
 
 ## Installing
 
-1. Create a PostgreSQL database.
-2. Create a Secret with the confidential settings. Keep `MASTER_KEY` outside the cluster too:
+1. Create a PostgreSQL database, and the three [logins](operations.md#database-logins) of Veyra's processes.
+2. Create a Secret for each process, and one with the key. Keep `MASTER_KEY` outside the cluster too:
    ```sh
-   kubectl create secret generic veyra \
-     --from-literal=DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DATABASE' \
-     --from-literal=MASTER_KEY="$(openssl rand -base64 32)"
+   for process in api worker scheduler; do
+     read -rsp "Password of veyra_$process: " password; echo
+     kubectl create secret generic "veyra-$process" \
+       --from-literal=DATABASE_URL="postgres://veyra_$process:$password@HOST:5432/DATABASE"
+   done
+   kubectl create secret generic veyra --from-literal=MASTER_KEY="$(openssl rand -base64 32)"
    ```
-3. From the trusted checkout of the release, get the signed image digest with Cosign 3 and install the chart:
+3. From the trusted checkout of the release, get the signed image digest with Cosign 3:
    ```sh
-   digest=$(VEYRA_VERSION="$(awk '/^appVersion:/ {gsub(/"/,"",$2); print $2}' deploy/helm/veyra/Chart.yaml)" sh install.sh digest) &&
-     helm install veyra deploy/helm/veyra --set ingress.host=veyra.example.com --set-string image.digest="$digest"
+   digest=$(VEYRA_VERSION="$(awk '/^appVersion:/ {gsub(/"/,"",$2); print $2}' deploy/helm/veyra/Chart.yaml)" sh install.sh digest)
+   ```
+   [Migrate the database](operations.md#migrating) with it, then install the chart:
+   ```sh
+   helm install veyra deploy/helm/veyra --set ingress.host=veyra.example.com --set-string image.digest="$digest"
    ```
    The published image is for amd64. For your own build, supply `image.repository` and its registry `image.digest` (`sha256:` and 64 lowercase hex digits). Tags alone are not accepted.
 4. Take the link for the first account from the log, and open it:
@@ -46,27 +52,28 @@ Only this computer can reach it. The image is for amd64; Docker Desktop on a Mac
    The link carries a setup code, so that nobody who finds the address first can take over. `veyra-api setup-code` in the API's container prints the code again.
 5. Create an organization. You become its Owner. Enable two-step sign-in under **Security**, then sign in again before managing clusters. With SSO, require MFA at your identity provider and check that the session reports it.
 
-Every process runs the database migrations by itself when it starts.
-
 ## Settings
 
-Put non-confidential settings in `config` in the chart's values. The chart sets `PUBLIC_URL`, `TRUST_PROXY` and `CLUSTER_ADMIN_MFA`. Only the following Secret keys are passed to each component:
+Put non-confidential settings in `config` in the chart's values. The chart sets `PUBLIC_URL`, `TRUST_PROXY`, `CLUSTER_ADMIN_MFA` and `AUTO_MIGRATE`. Only the following Secret keys are passed to each component:
 
 | Default Secret | Chart setting | Keys | Used by |
 |---|---|---|---|
-| `veyra` | `existingSecret` | `DATABASE_URL`, `MASTER_KEY`, optionally `MASTER_KEY_PREVIOUS` | All three |
-| `veyra-api` | `api.existingSecret` | `OIDC_CLIENT_SECRET`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` | API only |
+| `veyra` | `existingSecret` | `MASTER_KEY`, optionally `MASTER_KEY_PREVIOUS` | API and worker |
+| `veyra-api` | `api.existingSecret` | `DATABASE_URL`, optionally `OIDC_CLIENT_SECRET`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` | API only |
+| `veyra-worker` | `worker.existingSecret` | `DATABASE_URL`, optionally `AUDIT_EXPORT_SECRET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Worker only |
+| `veyra-scheduler` | `scheduler.existingSecret` | `DATABASE_URL` | Scheduler only |
 | `veyra-github` | `githubSecret` | `GITHUB_APP_PRIVATE_KEY` | API and worker, when `GITHUB_APP_ID` is set |
-| `veyra-worker` | `worker.existingSecret` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Worker only |
 
-Only create the last three Secrets for integrations you use. **Before upgrading from the single Secret**, copy the integration keys to their destinations and move non-secret settings such as `GITHUB_APP_ID` to `config`. After all Pods have rolled out, remove the redundant keys from the old Secret. Restart affected Deployments after rotating values. The Docker installer keeps a single `.env` on disk but passes only selected keys to each service.
+To keep `MASTER_KEY` in a vault or KMS instead of a Secret, name a `SecretProviderClass` of the [Secrets Store CSI driver](https://secrets-store-csi-driver.sigs.k8s.io) in `keySecretProviderClass`. It must provide a file called `MASTER_KEY`. Give the identities of the ServiceAccounts `<release>-api` and `<release>-worker` access to it, with `api.serviceAccountAnnotations` and `worker.serviceAccountAnnotations` where your provider needs that.
+
+**Before upgrading from the single Secret**, make the Secrets above and move non-secret settings such as `GITHUB_APP_ID` to `config`. After all Pods have rolled out, remove the redundant keys from the old Secret, above all the owner's `DATABASE_URL`. Restart affected Deployments after rotating values. The Docker installer keeps a single `.env` on disk but passes only selected keys to each service.
 
 ### Required
 
 | Variable | Used by | Notes |
 |---|---|---|
-| `DATABASE_URL` | all | Confidential |
-| `MASTER_KEY` | all | Confidential. Encrypts every stored secret. **If it is lost, so are all those secrets.** [Operations](operations.md#replacing-master_key) says how to replace it |
+| `DATABASE_URL` | all | Confidential. A [login of its own](operations.md#database-logins) for each |
+| `MASTER_KEY` | api, worker | Confidential. Encrypts every stored secret. **If it is lost, so are all those secrets.** [Operations](operations.md#replacing-master_key) says how to replace it |
 | `PUBLIC_URL` | api, worker | The address people open. Changes from any other address are refused, and links in notifications use it |
 
 ### Signing in
@@ -75,7 +82,7 @@ Only create the last three Secrets for integrations you use. **Before upgrading 
 |---|---|---|
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | api | Single sign-on. Set all or none |
 | `PASSWORD_LOGIN` | api | `true` without SSO, `false` with it, unless set |
-| `CLUSTER_ADMIN_MFA` | api | Defaults to `true` for direct and agent clusters. Helm requires it. `false` is for a local demo only |
+| `CLUSTER_ADMIN_MFA` | api | Defaults to `true` for privileged human permissions, including cluster administration. Helm requires it. `false` is for a local demo only |
 | `CI_OIDC_AUDIENCE` | api | `PUBLIC_URL` unless set |
 
 ### GitHub
@@ -91,11 +98,15 @@ Only create the last three Secrets for integrations you use. **Before upgrading 
 
 | Variable | Used by | Notes |
 |---|---|---|
-| `MASTER_KEY_PREVIOUS` | all | Confidential. Only while replacing `MASTER_KEY` |
+| `MASTER_KEY_PREVIOUS` | api, worker | Confidential. Only while replacing `MASTER_KEY` |
+| `MASTER_KEY_DIR` | api, worker | A folder with the files `MASTER_KEY` and `MASTER_KEY_PREVIOUS`, instead of the variables |
+| `AUTO_MIGRATE` | all | `true` unless set. `false`: the process stops if the database was not [migrated](operations.md#migrating) |
+| `AUDIT_EXPORT_URL`, `AUDIT_EXPORT_SECRET` | worker | Sends [Activity elsewhere](operations.md#sending-activity-elsewhere). The secret is confidential |
 | `TRUST_PROXY` | api | `true` behind exactly one proxy that sets `X-Forwarded-For`. Without it, recorded IP addresses are the proxy's |
 | `REQUESTS_PER_MINUTE` | api | Per address and per replica, 600 unless set |
 | `PRIVATE_WEBHOOKS` | api, worker | `true`: notifications may go to internal addresses and plain HTTP. Anyone who can manage an organization can then reach services in your network |
 | `DOPPLER_API_URL` | all | `https://api.doppler.com` unless set. Only change it to go through a proxy |
+| `DOPPLER_PREVIEW_CONFIGS` | api, worker | `project/config` pairs that previews may read, separated by commas, such as `shop/preview`. Without it, no Doppler token is accepted |
 | `WORKER_CONCURRENCY` | worker | 8 unless set |
 | `LISTEN_ADDR` | api | `0.0.0.0:8080` unless set |
 | `METRICS_ADDR` | api | `0.0.0.0:9090` unless set. Closed by the chart, see [giving Prometheus access](operations.md#giving-prometheus-access) |
@@ -127,6 +138,8 @@ If Veyra runs outside AWS and needs static credentials, put them in `veyra-worke
 Under **Access → Add person**, fill in an email address. Veyra shows an invitation link that works once, for three days. Veyra sends no email, so pass the link on privately. New people see nothing until you give them a role with **Give access**.
 
 A role can be given for a whole organization, a project, an application or one environment, and covers everything below it. A role given to a **team** covers all its members.
+
+**Administration needs two-step sign-in**, whichever role or team it comes through: the organization's settings, people, teams, roles, clusters, registries, and deleting projects. Work on projects, applications, blueprints and environments does not. Someone without it can still sign in and turn it on under **Security**. A terminal counts as signed in with a second factor if the browser that approved it was; sign in again with `veyra auth login` for older ones. Tokens of pipelines and organizations are not affected.
 
 ### Built-in roles
 

@@ -13,6 +13,24 @@ pub fn or(name: &str, default: &str) -> String {
     optional(name).unwrap_or_else(|| default.into())
 }
 
+/// A Secrets Store CSI mount and inline keys are mutually exclusive. Never fall
+/// back to stale environment values when the external store is unavailable.
+pub fn master_keys() -> Result<(String, Option<String>)> {
+    let Some(dir) = optional("MASTER_KEY_DIR") else {
+        return Ok((required("MASTER_KEY")?, optional("MASTER_KEY_PREVIOUS")));
+    };
+    anyhow::ensure!(optional("MASTER_KEY").is_none() && optional("MASTER_KEY_PREVIOUS").is_none(),
+        "set MASTER_KEY_DIR or inline keys, not both");
+    let dir = std::path::Path::new(&dir);
+    let current = std::fs::read_to_string(dir.join("MASTER_KEY")).context("reading mounted MASTER_KEY")?;
+    let previous = match std::fs::read_to_string(dir.join("MASTER_KEY_PREVIOUS")) {
+        Ok(key) => Some(key),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).context("reading mounted MASTER_KEY_PREVIOUS"),
+    };
+    Ok((current, previous))
+}
+
 /// Base URL without a trailing slash.
 pub fn url(name: &str, default: &str) -> String {
     or(name, default).trim_end_matches('/').into()

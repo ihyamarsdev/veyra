@@ -129,6 +129,9 @@ impl Cluster {
             self.clean(&s.namespace, run).await?;
         }
         checks.push(Check::new("Cleanup", Pass, "both namespaces are empty again", ""));
+        if self.config.strict {
+            require_complete(&mut checks);
+        }
         Ok(checks)
     }
 
@@ -145,6 +148,17 @@ impl Cluster {
         let own = [service(a)];
         let mut closed = vec![service(b), "kubernetes.default.svc.cluster.local:443".into(), "169.254.169.254:80".into()];
         closed.extend(c.staging.iter().cloned());
+        if c.strict {
+            // A timeout from the preview proves little if the destination itself is down.
+            for target in &c.staging {
+                if probe(target).await != "open" {
+                    checks.push(Check::new("Staging control", Unknown, format!("the agent could not reach {target}"),
+                        "Check that the endpoint is live and reachable from the agent, not the preview."));
+                    return;
+                }
+            }
+            checks.push(Check::new("Staging control", Pass, "the agent reached the configured staging endpoints", ""));
+        }
         if let Err(check) = self.up(a, run, 1, &workload(&c.canary_image, &own, &closed), "Isolation").await {
             return checks.push(check);
         }
@@ -237,6 +251,20 @@ impl Cluster {
     }
 }
 
+const REQUIRED: &[&str] = &["Agent permissions", "Image pull and start", "Staging control", "Outgoing isolation",
+    "Route", "Isolation between previews", "Incoming isolation", "Cleanup"];
+
+fn require_complete(checks: &mut Vec<Check>) {
+    for check in &mut *checks {
+        if check.verdict == Warn {
+            check.verdict = Fail;
+        }
+    }
+    if let Some(missing) = REQUIRED.iter().find(|&&name| !checks.iter().any(|c| c.name == name)) {
+        checks.push(Check::new("Strict verification", Unknown, format!("missing check: {missing}"), "Resolve the earlier errors and verify again."));
+    }
+}
+
 fn judge(name: &str, lines: &[Value], own: &str, blocked: &[String]) -> Check {
     const POLICY: &str = "Check that the network plugin enforces NetworkPolicy, and look for other policies that allow more.";
     let of = |expected: &str, results: &[&str]| -> Vec<String> {
@@ -267,6 +295,19 @@ fn judge(name: &str, lines: &[Value], own: &str, blocked: &[String]) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_verification_requires_every_check_and_no_warnings() {
+        let mut checks: Vec<_> = REQUIRED.iter().map(|&name| Check::new(name, Pass, "", "")).collect();
+        require_complete(&mut checks);
+        assert!(veyra_agent_protocol::passed(&checks));
+        checks.push(Check::new("TLS", Warn, "not encrypted", "use HTTPS"));
+        require_complete(&mut checks);
+        assert!(!veyra_agent_protocol::passed(&checks));
+        checks.retain(|c| !matches!(c.name.as_str(), "TLS" | "Staging control"));
+        require_complete(&mut checks);
+        assert!(!veyra_agent_protocol::passed(&checks));
+    }
 
     #[test]
     fn an_unresolved_name_is_not_isolation() {

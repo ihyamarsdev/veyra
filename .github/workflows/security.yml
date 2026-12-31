@@ -1,0 +1,39 @@
+name: Security
+
+# What needs a real cluster: isolation between previews, admission, the agent, and restoring a backup.
+on:
+  schedule: [{cron: "0 3 * * 1"}]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - apps/agent/**
+      - crates/agent-protocol/**
+      - crates/kubernetes/**
+      - deploy/helm/veyra-agent/**
+      - deploy/kubernetes/**
+      - deploy/postgresql/**
+      - migrations/**
+      - scripts/e2e*
+      - .github/workflows/security.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: k3d
+        run: |
+          curl -fsSL https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64 -o "$RUNNER_TEMP/k3d"
+          echo "dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e  $RUNNER_TEMP/k3d" | sha256sum -c -
+          sudo install -m755 "$RUNNER_TEMP/k3d" /usr/local/bin/k3d
+      - run: scripts/e2e.sh

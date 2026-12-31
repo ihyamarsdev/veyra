@@ -57,6 +57,12 @@ denied() {
     echo "expected Veyra admission denial: $why" >&2; exit 1
   fi
 }
+# The API server takes a few seconds to act on a new policy.
+admitted() { k --as="$direct_sa" "$@" --dry-run=server >/dev/null 2>&1; }
+for _ in $(seq 30); do
+  admitted -n staging create secret generic app --from-literal=x=y || admitted create namespace veyra-rbac-probe || break
+  sleep 1
+done
 denied -n staging create secret generic app --from-literal=x=y
 denied -n staging create -f - <<'Y'
 apiVersion: networking.k8s.io/v1

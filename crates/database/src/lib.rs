@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use veyra_core::{policy::Policy, spec::Spec};
 use serde::Serialize;
@@ -12,9 +12,22 @@ pub async fn connect(url: &str) -> Result<PgPool> {
     Ok(PgPoolOptions::new().max_connections(20).connect(url).await?)
 }
 
+static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
 /// Safe to call from every process at once; sqlx takes an advisory lock.
 pub async fn migrate(db: &PgPool) -> Result<()> {
-    Ok(sqlx::migrate!("../../migrations").run(db).await?)
+    Ok(MIGRATIONS.run(db).await?)
+}
+
+/// For a process that may not migrate: it stops here rather than work on an older schema.
+pub async fn ensure_migrated(db: &PgPool) -> Result<()> {
+    let done: Vec<i64> = sqlx::query_scalar("select version from _sqlx_migrations where success")
+        .fetch_all(db)
+        .await
+        .context("reading the migrations; run `veyra-api migrate --grant` with the owner's login first")?;
+    let missing = MIGRATIONS.iter().find(|m| !done.contains(&m.version));
+    ensure!(missing.is_none(), "migration {} is missing; run `veyra-api migrate --grant` with the owner's login first", missing.unwrap().version);
+    Ok(())
 }
 
 pub async fn platform_id(db: &PgPool) -> Result<Uuid> {

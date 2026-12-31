@@ -42,6 +42,9 @@ pub struct Config {
     pub canary_image: String,
     /// `host:port` of staging services previews must not reach.
     pub staging: Vec<String>,
+    pub strict: bool,
+    /// Changing the chart's network policy invalidates the previous verification.
+    pub network_revision: String,
     /// `host:port` of the gateway for testing, if the preview domain does not resolve in the cluster.
     pub gateway_address: Option<String>,
     /// Which nodes previews run on. Without it, an image for one architecture may land on another.
@@ -82,6 +85,12 @@ impl Config {
             offline_cleanup: or("OFFLINE_CLEANUP", "true") == "true",
             canary_image: required("CANARY_IMAGE")?,
             staging: list("STAGING_ENDPOINTS"),
+            strict: match or("VERIFICATION_PROFILE", "standard").as_str() {
+                "standard" => false,
+                "strict" => true,
+                _ => anyhow::bail!("VERIFICATION_PROFILE must be standard or strict"),
+            },
+            network_revision: or("NETWORK_REVISION", ""),
             gateway_address: optional("GATEWAY_ADDRESS"),
             node_selector: list("NODE_SELECTOR").iter()
                 .map(|l| l.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("NODE_SELECTOR: '{l}' is not label=value")))
@@ -89,6 +98,8 @@ impl Config {
         };
         let secure = c.url.starts_with("https://");
         ensure!(secure || (c.url.starts_with("http://") && or("ALLOW_HTTP", "false") == "true"), "VEYRA_URL must use https");
+        ensure!(!c.strict || (secure && c.scheme == "https"), "strict verification requires HTTPS for Veyra and previews");
+        ensure!(!c.strict || !c.staging.is_empty(), "strict verification requires STAGING_ENDPOINTS");
         ensure!(!c.pool.is_empty(), "POOL_NAMESPACES is empty");
         ensure!(!c.images.is_empty(), "ALLOWED_IMAGES is empty");
         ensure!(!c.pool.contains(&c.namespace), "the agent's own namespace cannot be in the pool");
@@ -104,6 +115,6 @@ impl Config {
 
     /// Identifies what a verification vouched for.
     pub fn fingerprint(&self, version: &str) -> String {
-        sha256_hex(&format!("{version} {self:?}"))[..16].into()
+        sha256_hex(&format!("{version} {} {self:?}", self.network_revision))[..16].into()
     }
 }

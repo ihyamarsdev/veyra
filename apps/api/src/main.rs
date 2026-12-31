@@ -14,10 +14,25 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Logs go to stdout, where a command prints its answer for scripts to read.
     let _telemetry = if args.is_empty() { Some(telemetry::init("api")?) } else { None };
-    let engine = Engine::from_env().await?;
+    if args.as_slice() == ["migrate"] || args.as_slice() == ["migrate", "--grant"] {
+        let db = veyra_database::connect(&config::required("DATABASE_URL")?).await?;
+        veyra_database::migrate(&db).await?;
+        if args.len() == 2 {
+            sqlx::raw_sql(include_str!("../../../deploy/postgresql/grants.sql"))
+                .execute(&db)
+                .await?;
+        }
+        println!("Database migrations applied.");
+        return Ok(());
+    }
+    let (key, previous) = config::master_keys()?;
+    let setup_code = crypto::setup_code(&key);
+    let rotating = previous.is_some();
+    let cipher = crypto::Cipher::new(&key)?.reading(previous.as_deref())?;
+    drop((key, previous));
+    let engine = Engine::from_env(cipher).await?;
     let db = engine.db.clone();
     let public_url = config::required("PUBLIC_URL")?.trim_end_matches('/').to_owned();
-    let setup_code = crypto::setup_code(&config::required("MASTER_KEY")?);
     // For the owner who is locked out and has nobody to ask.
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => {}
@@ -39,7 +54,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         ["rotate-key"] => {
-            if config::optional("MASTER_KEY_PREVIOUS").is_none() {
+            if !rotating {
                 bail!("set MASTER_KEY to the new key and MASTER_KEY_PREVIOUS to the old one first");
             }
             let places = engine.renew_secrets().await?;
@@ -56,7 +71,7 @@ async fn main() -> Result<()> {
             println!("{setup_code}");
             return Ok(());
         }
-        _ => bail!("usage: veyra-api [password-link EMAIL | second-factor-off EMAIL | setup-code | rotate-key]"),
+        _ => bail!("usage: veyra-api [password-link EMAIL | second-factor-off EMAIL | setup-code | rotate-key | migrate [--grant]]"),
     }
     let login = match config::optional("OIDC_ISSUER") {
         None => None,

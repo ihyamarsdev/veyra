@@ -1,5 +1,7 @@
 //! The one environment engine behind every trigger. Requests change desired state in
 //! PostgreSQL and queue a job in the same transaction; workers make the cluster match.
+pub mod audit;
+
 mod agents;
 mod announce;
 mod blueprint;
@@ -48,6 +50,8 @@ pub struct Engine {
     /// Where people open Veyra, for links in notifications.
     pub public_url: Option<String>,
     pub doppler_url: String,
+    /// Exact project/config pairs whose tokens may supply previews.
+    pub doppler_previews: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -250,18 +254,24 @@ fn allowed(policy: &Resolved, r: &DeployRequest) -> Result<()> {
 
 impl Engine {
     /// Connects to and migrates the database, and reads the rest of the configuration.
-    pub async fn from_env() -> anyhow::Result<Self> {
+    pub async fn from_env(cipher: Cipher) -> anyhow::Result<Self> {
         let db = veyra_database::connect(&config::required("DATABASE_URL")?).await?;
-        veyra_database::migrate(&db).await?;
+        match config::or("AUTO_MIGRATE", "true").as_str() {
+            "true" => veyra_database::migrate(&db).await?,
+            "false" => veyra_database::ensure_migrated(&db).await?,
+            _ => anyhow::bail!("AUTO_MIGRATE must be true or false"),
+        }
         Ok(Self {
             platform: veyra_database::platform_id(&db).await?,
-            cipher: Cipher::new(&config::required("MASTER_KEY")?)?.reading(config::optional("MASTER_KEY_PREVIOUS").as_deref())?,
+            cipher,
             github: GitHub::new(config::GitHubConfig::from_env()?)?,
             orphan_grace: chrono::Duration::minutes(10),
             http: http_client(),
             outside: Outside::new(config::or("PRIVATE_WEBHOOKS", "false") == "true"),
             public_url: config::optional("PUBLIC_URL").map(|u| u.trim_end_matches('/').to_owned()),
             doppler_url: config::or("DOPPLER_API_URL", "https://api.doppler.com"),
+            doppler_previews: config::or("DOPPLER_PREVIEW_CONFIGS", "").split(',')
+                .map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned).collect(),
             db,
         })
     }
