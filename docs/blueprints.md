@@ -157,6 +157,7 @@ The five fields are minute, hour, day, month and weekday (0 to 6, from Sunday), 
 
 - It starts after a deployment has passed its checks, pauses while the environment is stopped, and goes when a new version leaves it out or the environment is deleted. A run missed in between is not made up for.
 - A run does not start while the one before it is still going.
+- Every run first waits until the services that its variables refer to can be reached. Name others it talks to, such as those only mentioned in a file, in `depends_on`.
 - It can run during a later deployment, also beside a migration, so it cannot be `exclusive`.
 - A failed run does not change the state of the environment. The environment's page shows how the last one went.
 - It counts towards [the size of the namespace](clusters.md#cpu-and-memory-quota), as it runs beside everything else.

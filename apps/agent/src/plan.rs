@@ -436,7 +436,11 @@ impl Objects<'_> {
     }
 
     pub fn job(&self, j: &Job, name: &str, generation: i64) -> Value {
-        let mut pod = self.pod(&j.name, j.run_as_user, &j.resources, &[], &self.targets(j.depends_on.iter().chain(&j.exclusive)));
+        // By the time a schedule runs everything is up, but the network may refuse a pod in its first moments.
+        // So it waits for whatever it talks to, except for what may be down for good.
+        let mut talks = self.plan.spec.service(&j.name).filter(|_| j.schedule.is_some()).map(Service::mentions).unwrap_or_default();
+        talks.retain(|n| !matches!(self.plan.spec.service(n), Some(Service::Container(c)) if !c.required));
+        let mut pod = self.pod(&j.name, j.run_as_user, &j.resources, &[], &self.targets(j.depends_on.iter().chain(&j.exclusive).chain(&talks)));
         pod["restartPolicy"] = "Never".into();
         for (key, words) in [("command", &j.command), ("args", &j.args)] {
             if !words.is_empty() {
@@ -606,7 +610,8 @@ pub mod tests {
     #[test]
     fn a_schedule_starts_last_and_is_left_to_kubernetes() {
         let mut v = plan();
-        v["spec"]["services"].as_array_mut().unwrap().push(json!({"name": "tidy", "type": "job", "image": {"from": "web"}, "schedule": "0 3 * * *", "depends_on": ["db"], "command": ["tidy"]}));
+        v["spec"]["services"].as_array_mut().unwrap().push(json!({"name": "tidy", "type": "job", "image": {"from": "web"}, "schedule": "0 3 * * *", "command": ["tidy"],
+            "variables": [{"key": "DATABASE_URL", "alias": "services.db.connection_url"}, {"key": "WEB", "value": "${{ services.web.internal_url }}/x"}]}));
         v["images"]["tidy"] = v["images"]["web"].clone();
         let (p, c) = (serde_json::from_value::<Plan>(v).unwrap(), config());
         assert_eq!(check(&c, &p), Ok(()));
@@ -623,6 +628,7 @@ pub mod tests {
         assert_eq!((labels[SERVICE_LABEL].as_str(), labels.contains_key(DEPLOYMENT_LABEL)), ("tidy", false));
         let pod = run.spec.unwrap().template.spec.unwrap();
         assert_eq!((pod.service_account_name.as_deref(), pod.containers[0].command.as_deref()), (Some("preview"), Some(&["tidy".to_owned()][..])));
+        assert_eq!(pod.init_containers.unwrap()[0].args.as_deref(), Some(&["db:5432".to_owned(), "web:8080".to_owned()][..]), "it waits for what it names");
     }
 
     #[test]

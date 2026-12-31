@@ -559,6 +559,13 @@ impl Service {
             Self::Job(j) => j.placement.as_deref(),
         }
     }
+    /// Services that its variables name. An agent does not get to see what files name.
+    pub fn mentions(&self) -> BTreeSet<String> {
+        self.variables().iter().filter_map(|v| v.parts().ok()).flatten().filter_map(|p| match p {
+            Part::Reference(p) if p.len() == 3 && p[0] == "services" => p.into_iter().nth(1),
+            _ => None,
+        }).collect()
+    }
     pub fn volumes(&self) -> &[Volume] {
         match self {
             Self::Container(c) => &c.volumes,
