@@ -213,5 +213,7 @@ pub async fn store(db: &mut PgConnection, user: Uuid, hash: Option<&str>) -> any
     sqlx::query("update users set password_hash = $2 where id = $1").bind(user).bind(hash).execute(&mut *db).await?;
     sqlx::query("delete from user_sessions where user_id = $1").bind(user).execute(&mut *db).await?;
     sqlx::query("delete from user_tokens where user_id = $1").bind(user).execute(&mut *db).await?;
+    sqlx::query("delete from oauth_grants where user_id = $1").bind(user).execute(&mut *db).await?;
+    sqlx::query("delete from oauth_codes where user_id = $1").bind(user).execute(&mut *db).await?;
     revoke_links(db, user).await
 }

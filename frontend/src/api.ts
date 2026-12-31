@@ -3,7 +3,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 
 export type Grant = { organization_id: string; scope_type: string; scope_id: string; permissions: string[] }
 export type Me = { id: string; name: string; has_password: boolean; second_factor: boolean; grants: Grant[] }
-export type Org = { id: string; slug: string; name: string; policy: object }
+export type Org = { id: string; slug: string; name: string; policy: object; agent_access: 'off' | 'read' | 'write' }
 export type Project = { id: string; organization_id: string; cluster_id: string | null; slug: string; name: string; policy: object; default_blueprint_id: string | null }
 export type Application = {
   id: string; organization_id: string; project_id: string; slug: string; name: string; repository: string
@@ -63,10 +63,26 @@ export type Assignment = { id: string; role_id: string; user_id: string | null; 
 export type AuditLog = { id: number; actor: string; action: string; resource_type: string; resource_id: string; metadata: object; created_at: string }
 export type TrustPolicy = { id: string; application_id: string | null; repository: string; branches: string[]; workflows: string[]; permissions: string[]; max_ttl: string | null }
 export type Credential = { id: string; name: string; permissions: string[]; expires_at: string; revoked_at: string | null; last_used_at: string | null }
+/** An agent the person let in through the MCP server. */
+export type Connection = { id: string; name: string; write: boolean; created_at: string; expires_at: string; last_used_at: string | null }
+export type PolicyToken = { id: string; role_id: string; name: string; description: string; policy: string; created_by: string; expires_at: string; last_used_at: string | null }
+export type Base = 'full' | 'lean' | 'none'
+export type SkillMode = 'disable' | 'overlay' | 'replace' | 'add'
+export type SkillEntry = { skill_name: string; mode: SkillMode; description?: string | null; content?: string | null }
+export type PresetText = { name: string; description: string; base: Base; is_template: boolean; team_context: string; skills: SkillEntry[] }
+export type Assigned = { everyone: boolean; roles: string[]; members: string[] }
+export type SkillPreset = PresetText & { id: string; assigned: Assigned; revision: number; updated_at: string }
+export type PresetRevision = { id: number; revision: number; action: 'create' | 'update' | 'delete'; state: { preset: PresetText; assigned: Assigned }; actor: string; created_at: string }
+export type PublishedSkill = { name: string; description: string; content: string }
+export type Manifest = { preset: { id: string; name: string; revision: number } | null; base: Base; skills: { name: string; description: string; mode: SkillMode | null; tokens: number }[] }
+/** Something an agent did, or was refused. */
+export type AgentAction = { id: number; actor: string; source: 'mcp' | 'skill' | 'policy'; skill: string | null; action: string; denied: boolean; status: number; message: string; environment_id: string | null; target: string; created_at: string }
+/** Where a text of a preset has to change before it can be saved. */
+export type TextFinding = { rule: string; location: string; line: number; reason: string }
 export type Integration = { id: string; account: string; created_at: string }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message.charAt(0).toUpperCase() + message.slice(1)) }
+  constructor(public status: number, message: string, public findings: TextFinding[] = []) { super(message.charAt(0).toUpperCase() + message.slice(1)) }
 }
 
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -78,7 +94,7 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
   const text = await r.text()
   let data: any = text
   try { data = JSON.parse(text) } catch { /* plain text, such as a build log */ }
-  if (!r.ok) throw new ApiError(r.status, data?.error?.message ?? (text || `The server answered ${r.status}`))
+  if (!r.ok) throw new ApiError(r.status, data?.error?.message ?? (text || `The server answered ${r.status}`), data?.error?.findings)
   return data
 }
 

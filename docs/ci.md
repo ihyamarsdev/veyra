@@ -119,6 +119,17 @@ veyra blueprint publish shop --file blueprint.yaml --note "add a cache"
 veyra cluster list
 ```
 
+### Skills and the rest of the API
+
+```sh
+veyra skill list                              # what your organization gives AI agents
+veyra skill show veyra-deploy
+veyra api /environments/ID/events             # anything the API has
+veyra api /environments/ID/deploy --data '{}' # POST with --data; -X for another method
+```
+
+`veyra api` takes what follows `/api/v1`. `--data` also takes `@FILE`, or `-` for standard input. More about skills is under [AI agents](agents.md#skills).
+
 ### Changing images and variables
 
 | Option | Example | Notes |
@@ -157,6 +168,7 @@ With `--output json`, stdout holds only the result; progress goes to stderr.
 | `VEYRA_ORGANIZATION` | `--organization`, only if several organizations have that project |
 | `VEYRA_OUTPUT` | `--output` |
 | `VEYRA_TOKEN` | A token to use as it is, without `auth login` |
+| `VEYRA_SKILL` | The skill an AI agent follows, for [its activity](agents.md#activity-of-agents) |
 | `VEYRA_AUDIENCE` | The OIDC audience, if the server's `CI_OIDC_AUDIENCE` was changed |
 
 Signing in is remembered in `~/.config/veyra/config.json`, readable by its owner only.
@@ -185,9 +197,10 @@ curl -sS https://veyra.example.com/api/v1/ci/environments/deploy \
 | `/projects`, `/applications`, `/blueprints` | What an organization holds |
 | `/clusters`, `/registries` | Clusters, agents, namespaces, ECR roles |
 | `/organizations`, `/teams`, `/roles`, `/role-assignments`, `/organization-tokens`, `/audit-logs` | People, permissions, tokens and records |
-| `/auth`, `/me` | Signing in, sessions, 2FA, terminals |
+| `/policy-tokens`, `/skill-presets`, `/skills`, and `agent-activity` of an organization | [AI agents](agents.md) |
+| `/auth`, `/me` | Signing in, sessions, 2FA, terminals, connected agents |
 
-**Authentication.** A Bearer token from a terminal (`veyp_`), a workflow's session, a CI token, or an organization's token (`veyo_`), made under **Access → Tokens** for tools that manage projects, applications and blueprints. Browsers use a cookie, and may only make changes from `PUBLIC_URL`.
+**Authentication.** A Bearer token from a terminal (`veyp_`), a workflow's session, a CI token, or an organization's token (`veyo_`), made under **Access → Tokens** for tools that manage projects, applications and blueprints, or a [policy token](agents.md#policy-tokens) (`veyg_`). Browsers use a cookie, and may only make changes from `PUBLIC_URL`.
 
 **Errors** always look like `{"error": {"code": "…", "message": "…"}}`:
 

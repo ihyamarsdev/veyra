@@ -8,6 +8,7 @@ Veyra gives every branch and pull request a running copy of your application on 
 - **Your own cluster.** An agent in the cluster calls out to Veyra; nothing connects in. It obeys limits that Veyra cannot change.
 - **Nothing is left behind.** Every environment has an end, also when Veyra itself is out of reach.
 - **No keys in your pipelines.** GitHub Actions signs in with its own OIDC identity.
+- **Ready for AI agents.** Coding agents use Veyra through an MCP server or skills, within limits that an admin sets.
 - **Permissions down to one environment**, single sign-on, two-step sign-in and a record of every change.
 
 ## Status
@@ -36,6 +37,7 @@ A few minutes later, open http://localhost:18090 and sign in as `demo@example.co
 | Create, open and extend environments | [User guide](docs/usage.md) |
 | Put together services, databases and migrations | [Blueprints](docs/blueprints.md) |
 | Connect GitHub Actions, the command line or the API | [CI, CLI and API](docs/ci.md) |
+| Let Claude Code, Codex, Cursor and others use Veyra | [AI agents](docs/agents.md) |
 | Describe projects and blueprints with Terraform | [Terraform](docs/ci.md#terraform) |
 | Install Veyra and manage accounts | [Installation and settings](docs/configuration.md) |
 | Connect a Kubernetes or EKS cluster | [Clusters](docs/clusters.md) |
@@ -54,7 +56,7 @@ A few minutes later, open http://localhost:18090 and sign in as `demo@example.co
 | **Environment** | One running copy, with its own address, data and end |
 | **Cluster** | The Kubernetes that environments run in |
 | **Namespace** | A place in a cluster. Each holds one environment |
-| **Agent** | A small program in the cluster that calls Veyra and carries out its orders |
+| **Agent** | A small program in the cluster that calls Veyra and carries out its orders. [AI agents](docs/agents.md) are something else: they use Veyra for a person |
 
 ## Contributing and license
 

@@ -261,7 +261,11 @@ export const Unavailable = ({ error, what }: { error: ApiError; what: string }) 
   ? <div className="panel"><Empty art="restricted" title={`You cannot open this ${what}`} action={<Link to="/" className="link">Go to the overview</Link>}>It does not exist, or nobody has given you access to it. An administrator of your organization can.</Empty></div>
   : <Problem error={error} />
 
-export const Problem = ({ error }: { error: ApiError | null }) => error && <p role="alert" className="appear rounded-lg bg-bad-soft px-3.5 py-2.5 text-bad">{error.message}</p>
+export const Problem = ({ error }: { error: ApiError | null }) => error && (
+  <div role="alert" className="appear max-h-60 overflow-auto rounded-lg bg-bad-soft px-3.5 py-2.5 text-bad">
+    {error.findings.length > 1 ? <><p>These texts could harm the agents that read them:</p><ul className="mt-1 list-disc space-y-0.5 pl-5">{error.findings.map((f, i) => <li key={i}>{f.location}, line {f.line}: {f.reason}</li>)}</ul></> : error.message}
+  </div>
+)
 
 const art = { environments: noEnvironments, deployments: noDeployments, restricted }
 export const Empty = ({ icon: Icon, art: picture, title, children, action }: { icon?: Icon; art?: keyof typeof art; title: string; children?: ReactNode; action?: ReactNode }) => (
@@ -313,7 +317,7 @@ export function ago(t: string) {
 }
 export const Ago = ({ t }: { t: string }) => <time dateTime={t} title={when(t)} className="whitespace-nowrap">{ago(t)}</time>
 export const short = (sha: string | null) => sha?.slice(0, 7) ?? 'newest commit'
-export const person = (actor: string) => actor.replace(/^(user|webhook|workflow|credential):/, '')
+export const person = (actor: string) => actor.replace(/^(user|webhook|workflow|credential|agent):/, '')
 export const source = (e: Environment) => (e.pull_request_number ? `PR #${e.pull_request_number}` : { manual: 'Manual', branch: 'Branch', scheduled: 'Scheduled', workflow: 'Workflow' }[e.source_type] ?? e.source_type)
 export const alive = (e: Environment) => !['expired', 'deleting', 'deleted'].includes(e.status)
 

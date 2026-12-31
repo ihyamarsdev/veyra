@@ -109,7 +109,7 @@ async fn create(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Js
     let (a, t) = application(&mut *app.db().acquire().await?, id).await?;
     caller.require(rbac::ENV_CREATE, &t)?;
     // CI identities are bound to branches and runs, which only their own endpoints enforce.
-    caller.user_id()?;
+    caller.unbound()?;
     super::check_slug(&b.name)?;
     super::check_use(&app, &caller, id, &t).await?;
     let request = DeployRequest {
@@ -148,7 +148,7 @@ async fn get(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Re
 #[utoipa::path(delete, path = "/environments/{id}", responses((status = 202)))]
 async fn remove(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<StatusCode> {
     load(&app, &caller, id, rbac::ENV_DELETE).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     app.engine.delete(id, "deleted by a user", &caller.name, caller.request_id).await?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -162,7 +162,7 @@ struct Redeploy {
 #[utoipa::path(post, path = "/environments/{id}/deploy", responses((status = 202, body = Deployment)))]
 async fn deploy(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Json(b): Json<Redeploy>) -> Result<(StatusCode, Json<Deployment>)> {
     let e = load(&app, &caller, id, rbac::ENV_DEPLOY).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     super::check_use(&app, &caller, e.application_id, &environment_target(&e)).await?;
     let d = app.engine.redeploy(id, b.commit_sha.as_deref(), "redeploy", &caller.name, caller.request_id).await?;
     Ok((StatusCode::ACCEPTED, Json(d)))
@@ -179,7 +179,7 @@ async fn restart(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -
 #[utoipa::path(post, path = "/environments/{id}/stop", responses((status = 202)))]
 async fn stop(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<StatusCode> {
     load(&app, &caller, id, rbac::ENV_STOP).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     app.engine.stop(id, &caller.name, caller.request_id).await?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -187,7 +187,7 @@ async fn stop(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> R
 #[utoipa::path(post, path = "/environments/{id}/start", responses((status = 202)))]
 async fn start(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<StatusCode> {
     load(&app, &caller, id, rbac::ENV_START).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     app.engine.start(id, &caller.name, caller.request_id).await?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -201,7 +201,7 @@ struct Extend {
 #[utoipa::path(post, path = "/environments/{id}/extend-ttl", responses((status = 200, body = Environment)))]
 async fn extend(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Json(b): Json<Extend>) -> Result<Json<Environment>> {
     load(&app, &caller, id, rbac::ENV_TTL).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     Ok(Json(app.engine.extend(id, b.ttl, None, &caller.name, caller.request_id).await?))
 }
 
@@ -326,7 +326,7 @@ async fn steps(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> 
 #[utoipa::path(post, path = "/environments/{id}/retry", responses((status = 202, body = Deployment)))]
 async fn retry(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<(StatusCode, Json<Deployment>)> {
     let e = load(&app, &caller, id, rbac::ENV_DEPLOY).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     super::check_use(&app, &caller, e.application_id, &environment_target(&e)).await?;
     Ok((StatusCode::ACCEPTED, Json(app.engine.retry(id, Default::default(), &caller.name, caller.request_id).await?)))
 }
@@ -335,7 +335,7 @@ async fn retry(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> 
 #[utoipa::path(post, path = "/environments/{id}/jobs/{job}/run", responses((status = 202)))]
 async fn run_job(State(app): State<App>, caller: Caller, Path((id, job)): Path<(Uuid, String)>) -> Result<StatusCode> {
     let e = load(&app, &caller, id, rbac::ENV_DEPLOY).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     super::check_use(&app, &caller, e.application_id, &environment_target(&e)).await?;
     app.engine.run_job(id, &job, &caller.name, caller.request_id).await?;
     Ok(StatusCode::ACCEPTED)
@@ -380,7 +380,7 @@ struct Cancel {
 async fn cancel(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Json(b): Json<Cancel>) -> Result<StatusCode> {
     let d = fetch!(app.db(), Deployment, "deployments", id).await?.ok_or(Error::NotFound("resource"))?;
     load(&app, &caller, d.environment_id, rbac::ENV_DEPLOY).await?;
-    caller.user_id()?;
+    caller.unbound()?;
     app.engine.cancel(id, b.force, &caller.name, caller.request_id).await?;
     Ok(StatusCode::ACCEPTED)
 }

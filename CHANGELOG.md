@@ -21,6 +21,9 @@ Also new:
 - `keySecretProviderClass` takes `MASTER_KEY` from a vault or KMS through the Secrets Store CSI driver
 - Images are scanned before a release, which now carries SBOMs and proof of its build
 
+- [AI agents](docs/agents.md): an MCP server at `/mcp` where agents sign in with OAuth, skills for coding agents with one command to install them, presets that decide which skills and instructions each role gets, tokens judged by a Rego policy on every request, and a page with what agents did. They only look until an admin allows more
+- `veyra skill` and `veyra api` in the command line
+
 - Parameters in blueprints: values such as a log level or a test account that are asked whenever an environment is made, with a default, a list of choices, or kept secret. Set under **Blueprints → Parameters**, given in **New environment**, with `veyra … --param`, or as `parameters` in the API
 
 ## 0.3.0

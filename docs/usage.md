@@ -198,4 +198,5 @@ Avatar menu → **Security**:
 
 - **Password:** changing it signs out every other browser and terminal.
 - **Two-step sign-in:** after the password, Veyra asks for a code from an app such as Google Authenticator or 1Password. Keep the eight recovery codes, which are shown once. If both phone and codes are lost, an admin can turn it off under **Access**.
+- **Agents:** the [AI agents](agents.md) you connected. **Disconnect** ends one at once.
 - **Browsers** and **Terminals:** where you are signed in. Sign out any you do not know, then change your password.

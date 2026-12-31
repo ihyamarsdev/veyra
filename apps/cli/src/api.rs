@@ -107,6 +107,10 @@ impl Api {
         if let Some(t) = token {
             r = r.bearer_auth(t);
         }
+        // Which skill an agent follows, for the organization's Activity.
+        if let Some(skill) = env::var("VEYRA_SKILL").ok().filter(|s| veyra_core::skills::is_name(s) && url.starts_with(&self.url)) {
+            r = r.header("x-veyra-skill", skill);
+        }
         if let Some(b) = body {
             r = r.json(b).header("idempotency-key", self.idempotency(url, b));
         }

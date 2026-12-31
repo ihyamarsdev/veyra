@@ -12,6 +12,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY apps apps
 COPY crates crates
 COPY migrations migrations
+COPY integrations/skills integrations/skills
 COPY deploy/postgresql/grants.sql deploy/postgresql/
 # Cached between builds, so a change compiles only what it touches. The binaries are copied out
 # because a cache mount is not part of the image.
