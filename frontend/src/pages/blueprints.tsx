@@ -73,6 +73,7 @@ function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; e
       ...(s.type === 'container' ? [['Address inside', <code className="text-xs">http://{s.name}:{s.port}</code>], ...(s.ports?.length ? [['Other ports', s.ports.join(', ')]] : []), ['Reachable', s.exposure === 'public' ? 'Through the gateway' : 'Only inside the environment'],
         ...(s.routes?.length ? [['Paths', <>{s.routes.map((r) => <code key={r.path} className="block text-xs">{r.path} → {r.service}{r.port && `:${r.port}`}</code>)}</>]] : []), ['Ready when', s.health?.readiness ? `${s.health.readiness.type.toUpperCase()} ${s.health.readiness.path ?? ''} answers` : 'the port accepts connections']] as [string, ReactNode][] : []),
       ...(s.type === 'job' ? [['Runs', runsAt(s)], ['Command', <code className="text-xs">{s.command?.join(' ') || 'From the image'}</code>], ['Time limit', s.timeout ?? '10m'], ['Retries', s.retries ?? 0]] as [string, ReactNode][] : []),
+      ...(s.placement ? [['Placement', s.placement]] as [string, ReactNode][] : []),
       ['Limits', limits?.cpu || limits?.memory ? [limits.cpu, limits.memory].filter(Boolean).join(', ') : 'From the policy'], ['Waits for', dependsOn(s).join(', ') || 'Nothing']]
   const variables = gateway ? [] : variablesOf(s as Service)
   const mounts = gateway ? [] : [...filesOf(s).map((f) => [f.path, 'File']), ...volumesOf(s).map((v) => [v.path, `Volume ${v.name}, ${v.size}`])]
@@ -263,9 +264,17 @@ function PublishForm({ blueprint, last }: { blueprint: Blueprint; last?: Bluepri
 }
 
 function Duplicate({ blueprint }: { blueprint: Blueprint }) {
-  const [v, bind] = useFields({ name: `${blueprint.name} copy`, slug: null as string | null })
-  const slug = v.slug ?? slugify(v.name)
-  return <Form request={['POST', `/blueprints/${blueprint.id}/duplicate`, { name: v.name, slug }]} submit="Duplicate" success={`${v.name} created`}><Text label="Name" autoFocus {...bind('name')} /><Text label="Short name" value={slug} onChange={bind('slug').onChange} /></Form>
+  const { me, org } = useShell()
+  const { projects, apps } = useCatalog(org.id)
+  const [v, bind] = useFields({ name: `${blueprint.name} copy`, slug: null as string | null, app: blueprint.application_id })
+  const slug = v.slug ?? slugify(v.name), usable = apps.filter((a) => can(me, 'blueprint.create', { ...a, application_id: a.id, id: undefined }))
+  const away = usable.find((a) => a.id === v.app)?.project_id !== blueprint.project_id && v.app !== blueprint.application_id
+  return (
+    <Form request={['POST', `/blueprints/${blueprint.id}/duplicate`, { name: v.name, slug, application_id: v.app }]} submit="Duplicate" success={`${v.name} created`}>
+      <Text label="Name" autoFocus {...bind('name')} /><Text label="Short name" value={slug} onChange={bind('slug').onChange} />
+      {usable.length > 1 && <Choice label="For application" hint={away ? 'The draft goes to another project. Secrets do not: add the secret connections and variables it names there.' : undefined} options={usable.map((a) => [a.id, projects.length > 1 ? `${a.name} in ${projects.find((p) => p.id === a.project_id)?.name}` : a.name])} {...bind('app')} />}
+    </Form>
+  )
 }
 
 export function BlueprintPage() {

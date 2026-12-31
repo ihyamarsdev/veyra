@@ -8,7 +8,7 @@ export type Route = { path: string; service: string; port?: number }
 export type File = { path: string; content: string }
 export type Volume = { name: string; path: string; size: string; class?: string | null }
 type Image = { repository?: string; tag?: string; digest?: string; from?: string }
-type Common = { name: string; resources?: { requests?: Amounts; limits?: Amounts } }
+type Common = { name: string; /** Nodes to run on, by a name the cluster knows. */ placement?: string; resources?: { requests?: Amounts; limits?: Amounts } }
 export type Container = Common & {
   type: 'container'; image: Image; port: number; ports?: number[]; routes?: Route[]; replicas?: number; command?: string[]; args?: string[]; run_as_user?: number; required?: boolean; exposure?: 'public' | 'internal'
   health?: { verify?: { path: string; expected_status?: number[] }; startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; files?: File[]; volumes?: Volume[]; depends_on?: string[]

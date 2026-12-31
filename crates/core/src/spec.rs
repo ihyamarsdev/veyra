@@ -168,6 +168,10 @@ pub struct Container {
     #[serde(default)]
     #[serde(skip_serializing_if = "unset")]
     pub resources: Resources,
+    /// Which nodes it runs on, by a name that the cluster's agent knows.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
@@ -196,6 +200,10 @@ pub struct Database {
     #[serde(default)]
     #[serde(skip_serializing_if = "unset")]
     pub resources: Resources,
+    /// Which nodes it runs on, by a name that the cluster's agent knows.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -236,6 +244,10 @@ pub struct Job {
     #[serde(default)]
     #[serde(skip_serializing_if = "unset")]
     pub resources: Resources,
+    /// Which nodes it runs on, by a name that the cluster's agent knows.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
@@ -540,6 +552,13 @@ impl Service {
             Self::Job(j) => &mut j.files,
         }
     }
+    pub fn placement(&self) -> Option<&str> {
+        match self {
+            Self::Container(c) => c.placement.as_deref(),
+            Self::Database(d) => d.placement.as_deref(),
+            Self::Job(j) => j.placement.as_deref(),
+        }
+    }
     pub fn volumes(&self) -> &[Volume] {
         match self {
             Self::Container(c) => &c.volumes,
@@ -787,6 +806,9 @@ impl Spec {
             || matches!((requests.memory, limits.memory), (Some(a), Some(b)) if a > b)
         {
             r.error(format!("{at}.resources"), "a request is larger than its limit");
+        }
+        if s.placement().is_some_and(|p| !is_slug(p)) {
+            r.error(format!("{at}.placement"), "a placement is a name of lowercase letters, digits and dashes");
         }
         match s {
             Service::Container(c) => {

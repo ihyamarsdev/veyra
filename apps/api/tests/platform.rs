@@ -516,6 +516,22 @@ async fn blueprints() {
     let copy = s.owner.post(&format!("{path}/duplicate"), json!({"slug": "copy", "name": "Copy"})).await;
     assert_eq!((copy["latest_version"].clone(), copy["draft"].clone()), (json!(0), s.owner.get(&path).await["draft"].clone()));
     assert_eq!(s.owner.status(Method::POST, &format!("{path}/duplicate"), json!({"slug": "copy", "name": "Copy"})).await, 409);
+    // To another project of the organization, but only by someone who may write there, and never to another organization.
+    let there = async |org: &str, slug: &str| {
+        let project = id(&s.owner.post("/projects", json!({"organization_id": org, "slug": slug, "name": slug})).await);
+        let app = s.owner.post(&format!("/projects/{project}/applications"), json!({"slug": "web", "name": "Web", "repository": format!("acme/{slug}"),
+            "build": {"type": "image", "image": "ghcr.io/acme/web:v1"}, "deploy": {"port": 8080}})).await;
+        (project, id(&app))
+    };
+    let (other, app) = there(&s.org, "other").await;
+    let sent = json!({"slug": "copy", "name": "Copy", "application_id": app});
+    let away = s.owner.post(&format!("{path}/duplicate"), sent.clone()).await;
+    assert_eq!((&away["project_id"], &away["application_id"], &away["draft"]), (&json!(other), &json!(app), &copy["draft"]));
+    let (local, _) = s.member(&p, "local@acme.test", "Developer", ("project", &s.project)).await;
+    assert!([403, 404].contains(&local.status(Method::POST, &format!("{path}/duplicate"), sent).await));
+    let foreign = id(&s.owner.post("/organizations", json!({"slug": "foreign", "name": "Foreign"})).await);
+    let (_, app) = there(&foreign, "foreign").await;
+    assert_eq!(s.owner.status(Method::POST, &format!("{path}/duplicate"), json!({"slug": "z", "name": "Z", "application_id": app})).await, 422);
     assert_eq!(s.owner.status(Method::DELETE, &path, Value::Null).await, 409);
     let default = format!("/projects/{}/default-blueprint", s.project);
     assert_eq!(s.owner.status(Method::PUT, &default, json!({"blueprint_id": copy["id"]})).await, 204);
@@ -2634,7 +2650,7 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
             {"name": "tick", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "schedule": "* * * * *", "timeout": "1m",
              "command": ["sh", "-ec", "psql \"$DATABASE_URL\" -qc \"create table if not exists ticks (n int); insert into ticks values (1)\""], "variables": [url]},
             {"name": "web", "type": "container", "image": {"repository": "storefront", "tag": "none"}, "port": 8080, "exposure": "public", "depends_on": ["migrate"],
-             "ports": [9090], "routes": [{"path": "/second", "service": "web", "port": 9090}],
+             "placement": "spot", "ports": [9090], "routes": [{"path": "/second", "service": "web", "port": 9090}],
              "health": {"readiness": {"type": "http", "path": "/"}},
              "files": [{"path": "/etc/nginx/conf.d/second.conf", "content": "server { listen 9090; location / { return 200 'second $uri'; } }"}, {"path": "/etc/nginx/veyra.txt", "content": "n=${{ deployment.number }} ${{ variables.PASSPHRASE }} ${{ services.db.host }}\n"}],
              "volumes": [{"name": "uploads", "path": "/uploads", "size": "64Mi"}],
@@ -2705,6 +2721,7 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     assert_eq!(web(r, "cat /etc/nginx/veyra.txt"), "n=1 from-doppler db");
     assert!(web(r, "ls /etc/nginx").contains("nginx.conf"), "the image's own files are still there");
     web(r, "touch /uploads/kept");
+    assert_eq!(kubectl(&format!("-n {r} get deploy web -o jsonpath={{.spec.template.spec.tolerations[0].key}}")).1, "spot");
     let visit = async |path: &str| reqwest::Client::new().get(format!("{}{path}", std::env::var("E2E_INGRESS").unwrap())).header("host", "red-shop.preview.test").send().await.unwrap().text().await.unwrap();
     assert_eq!(visit("/second/x").await, "second /second/x", "a path of its own, unchanged");
     assert!(!visit("/").await.contains("second"));
@@ -2829,7 +2846,8 @@ async fn on_an_agent_cluster() {
         "image": {"repository": format!("{ecr}/veyra-agent"), "digest": digest},
         "preview": {"domain": "preview.test", "scheme": "http"},
         "gateway": {"name": "shared", "namespace": "gateway-system"},
-        "workloads": {"allowedImages": [format!("{ecr}/storefront"), format!("{ecr}/postgres"), format!("{ecr}/redis")], "nodeSelector": {"kubernetes.io/os": "linux"}},
+        "workloads": {"allowedImages": [format!("{ecr}/storefront"), format!("{ecr}/postgres"), format!("{ecr}/redis")], "nodeSelector": {"kubernetes.io/os": "linux"},
+            "placements": {"spot": {"nodeSelector": {"kubernetes.io/arch": std::env::consts::ARCH.replace("x86_64", "amd64").replace("aarch64", "arm64")}, "tolerations": [{"key": "spot", "operator": "Exists", "effect": "NoSchedule"}]}}},
         "databases": {"storageClasses": ["local-path"], "maxStorage": "1Gi", "runAsUser": 70},
         "network": {"ingressPeers": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}]},
         "verification": {"stagingEndpoints": ["api.staging.svc.cluster.local:80"], "gatewayAddress": "traefik.kube-system.svc.cluster.local:80"},

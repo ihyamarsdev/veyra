@@ -73,6 +73,13 @@ test('ports and paths are kept, renamed and compared', () => {
   assert.equal(plain(fromFields(find(full, 'shop'), { ...toFields(full, find(full, 'shop')), open: false })).routes, undefined, 'no address, nothing to divide')
 })
 
+test('a placement is set and taken away', () => {
+  const s = starter('shop'), db = find(s, 'postgres')
+  const spot = fromFields(db, { ...toFields(s, db), placement: ' spot ' })
+  assert.equal(spot.placement, 'spot')
+  assert.equal('placement' in plain(fromFields(spot, { ...toFields(s, spot), placement: '' })), false)
+})
+
 test('a schedule takes the place of hooks', () => {
   const s = starter('shop'), job = find(s, 'migrate')
   const night = fromFields(job, { ...toFields(s, job), schedule: ' 0  3 * * * ', once: true })

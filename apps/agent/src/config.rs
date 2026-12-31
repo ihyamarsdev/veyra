@@ -1,5 +1,7 @@
 //! What the cluster's administrators allow, set through GitOps. The control plane cannot change it.
 use anyhow::{Context, Result, ensure};
+use k8s_openapi::api::core::v1::Toleration;
+use serde::Deserialize;
 use veyra_agent_protocol::Provision;
 use veyra_core::{
     config::{optional, or, required, url},
@@ -49,6 +51,15 @@ pub struct Config {
     pub gateway_address: Option<String>,
     /// Which nodes previews run on. Without it, an image for one architecture may land on another.
     pub node_selector: BTreeMap<String, String>,
+    /// Nodes that a service of a blueprint may ask for, by name.
+    pub placements: BTreeMap<String, Placement>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Placement {
+    pub node_selector: BTreeMap<String, String>,
+    pub tolerations: Vec<Toleration>,
 }
 
 fn list(name: &str) -> Vec<String> {
@@ -95,6 +106,7 @@ impl Config {
             node_selector: list("NODE_SELECTOR").iter()
                 .map(|l| l.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())).with_context(|| format!("NODE_SELECTOR: '{l}' is not label=value")))
                 .collect::<Result<_>>()?,
+            placements: json_of("PLACEMENTS")?.unwrap_or_default(),
         };
         let secure = c.url.starts_with("https://");
         ensure!(secure || (c.url.starts_with("http://") && or("ALLOW_HTTP", "false") == "true"), "VEYRA_URL must use https");
@@ -107,9 +119,15 @@ impl Config {
     }
 
     /// Nothing is added without a selector, so that running previews are not rolled out again.
-    pub fn place(&self, pod: &mut Value) {
-        if !self.node_selector.is_empty() {
-            pod["nodeSelector"] = json!(self.node_selector);
+    pub fn place(&self, pod: &mut Value, asked: Option<&str>) {
+        let special = asked.and_then(|name| self.placements.get(name));
+        let mut nodes = self.node_selector.clone();
+        nodes.extend(special.iter().flat_map(|p| p.node_selector.clone()));
+        if !nodes.is_empty() {
+            pod["nodeSelector"] = json!(nodes);
+        }
+        if let Some(p) = special.filter(|p| !p.tolerations.is_empty()) {
+            pod["tolerations"] = json!(p.tolerations);
         }
     }
 

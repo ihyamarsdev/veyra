@@ -59,6 +59,9 @@ workloads:
   # Set kubernetes.io/arch when the cluster has nodes of more than one architecture and the images,
   # this agent's included, are not built for all of them. Example: {kubernetes.io/arch: amd64}
   nodeSelector: {}
+  # Other nodes that a service of a blueprint may ask for by name, on top of nodeSelector. A toleration needs a key.
+  # Example: {spot: {nodeSelector: {karpenter.sh/capacity-type: spot}, tolerations: [{key: spot, operator: Exists, effect: NoSchedule}]}}
+  placements: {}
   maxReplicas: 2
   maxCpu: "1"                 # per container
   maxMemory: 1Gi

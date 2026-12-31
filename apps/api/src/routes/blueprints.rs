@@ -271,16 +271,23 @@ async fn version(State(app): State<App>, caller: Caller, Path((id, version)): Pa
 struct Copy {
     slug: String,
     name: String,
+    /// Another application of the organization, whose project gets the copy. The same one without it.
+    #[serde(default)]
+    application_id: Option<Uuid>,
 }
 
-/// A new draft with the content of this one. Its history does not come along.
+/// A new draft with the content of this one, here or for another application. Its history does not come along.
 #[utoipa::path(post, path = "/blueprints/{id}/duplicate", responses((status = 201, body = Blueprint)))]
 async fn duplicate(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Json(c): Json<Copy>) -> Result<(StatusCode, Json<Blueprint>)> {
     let mut tx = app.db().begin().await?;
     let b = read(&app, &caller, id).await?;
-    let t = target(&b);
+    let to = c.application_id.unwrap_or(b.application_id);
+    let (_, t) = application(&mut tx, to).await?;
     caller.require(rbac::BLUEPRINT_CREATE, &t)?;
-    let new = insert(&mut tx, &caller, &t, b.application_id, &c.slug, &c.name, &b.draft, json!({"blueprint": id})).await?;
+    if t.organization != b.organization_id {
+        return Err(Error::invalid("a blueprint stays within its organization").into());
+    }
+    let new = insert(&mut tx, &caller, &t, to, &c.slug, &c.name, &b.draft, json!({"blueprint": id})).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(new)))
 }

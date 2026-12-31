@@ -12,7 +12,11 @@ A blueprint is the recipe of an environment: containers, databases, jobs such as
 4. **Publish.** Each time makes a new version that never changes. Mistakes are listed above the diagram, and the publish form shows what changed since the last version.
 5. **Create environment** from that version.
 
-Changing a blueprint does not touch environments that exist. On the **Versions** tab, **Compare** puts a version next to another one or the draft, setting by setting. The order in which services and variables are written does not count as a change. **Use as draft** brings an old version back. The **Definition** tab has the same contents as JSON, including settings the forms do not offer.
+Changing a blueprint does not touch environments that exist. On the **Versions** tab, **Compare** puts a version next to another one or the draft, setting by setting. The order in which services and variables are written does not count as a change. **Use as draft** brings an old version back.
+
+**Duplicate** makes a new draft from the current one, for the same application or for another one of the organization, also in another project. The two go separate ways afterwards. What differs between applications, such as a repository or a hostname, is best a [parameter](#parameters) or changed in the copy. Secrets stay behind: a `secret_ref` needs a connection or variable of the same name in the new project.
+
+The **Definition** tab has the same contents as JSON, including settings the forms do not offer.
 
 Blueprints only run in clusters connected through the [agent](clusters.md).
 
@@ -64,6 +68,8 @@ One environment can run with other replicas, CPU or memory than its blueprint sa
 ## Services
 
 For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, with up to four databases and volumes together.
+
+Each may also have a `placement`: the name of a group of nodes, such as `spot` or `arm`, that whoever installed the agent set up under [`workloads.placements`](clusters.md#placements). Without one it runs on the usual nodes. A deployment that asks for a name the cluster does not know is refused, with the names it does know. It needs an agent that speaks protocol 4.
 
 ### Container
 

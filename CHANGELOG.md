@@ -28,6 +28,8 @@ Also new:
 - Files and volumes in blueprints: configuration files put into containers and jobs, and folders that survive a redeployment. Update the agent's chart first, which lets the agent make volumes
 - Jobs on a schedule: `schedule: 0 3 * * *` runs a job every night while the environment is up. Needs the agent's new chart too
 - Several ports for a container, and paths of one address that lead to different containers, such as `/api`
+- Duplicate a blueprint for another application, also in another project
+- Placements: the agent's chart gives groups of nodes a name, and a service in a blueprint asks for one
 
 ## 0.3.0
 

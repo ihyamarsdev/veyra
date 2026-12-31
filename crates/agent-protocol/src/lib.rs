@@ -224,11 +224,11 @@ pub struct Plan {
 
 impl Plan {
     /// Whether it has more than agents before know: one PostgreSQL, and only
-    /// containers with one port and jobs at hooks, without files and volumes.
+    /// containers with one port and jobs at hooks, without files, volumes and placement.
     fn needs_protocol_4(&self) -> bool {
         self.spec.databases().count() > 1
             || self.spec.databases().any(|d| d.engine != Engine::Postgresql)
-            || self.spec.services.iter().any(|s| !s.files().is_empty() || !s.volumes().is_empty() || match s {
+            || self.spec.services.iter().any(|s| !s.files().is_empty() || !s.volumes().is_empty() || s.placement().is_some() || match s {
                 Service::Job(j) => j.schedule.is_some(),
                 Service::Container(c) => !c.ports.is_empty() || !c.routes.is_empty(),
                 Service::Database(_) => false,
@@ -446,6 +446,7 @@ mod tests {
         assert_eq!(since(serde_json::json!([web("replicas", 1.into())])), 2);
         assert_eq!(since(serde_json::json!([web("files", serde_json::json!([{"path": "/a", "content": ""}]))])), 4);
         assert_eq!(since(serde_json::json!([web("volumes", serde_json::json!([{"name": "a", "path": "/a", "size": "1Gi"}]))])), 4);
+        assert_eq!(since(serde_json::json!([web("placement", "spot".into())])), 4);
         assert_eq!(since(serde_json::json!([web("ports", serde_json::json!([90]))])), 4);
         assert_eq!(since(serde_json::json!([web("routes", serde_json::json!([{"path": "/a", "service": "web"}]))])), 4);
         assert_eq!(since(serde_json::json!([{"name": "tidy", "type": "job", "image": {"repository": "a"}, "schedule": "0 3 * * *"}])), 4);

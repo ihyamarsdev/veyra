@@ -159,8 +159,9 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
         <Volumes room={4 - disks({ ...spec, services: others })} {...bind('volumes')} />
       </Group>}
       {runs && waits.length > 0 && <Group title="Waits for" text="It starts once these are ready."><Picks label="Waits for" options={waits} {...bind('waits')} /></Group>}
-      <Group title="Limits" text="Empty uses the policy's.">
+      <Group title="Limits and nodes" text="Empty limits use the policy's.">
         <Pair><Text label="CPU" optional placeholder="500m" {...bind('cpu')} /><Text label="Memory" optional placeholder="512Mi" {...bind('memory')} /></Pair>
+        <Text label="Placement" optional placeholder="spot" hint="Runs on nodes that whoever installed the agent gave this name. Empty means the usual ones." {...bind('placement')} />
       </Group>
       {runs && <details className="border-t border-line pt-5"><summary className="cursor-pointer font-semibold">More settings</summary><div className="mt-4 space-y-4">
         {start.type === 'container' && <Text area label="Command" optional placeholder="/app/server --verbose" hint="Quotes keep words together. Empty uses the image's own." {...bind('command')} />}

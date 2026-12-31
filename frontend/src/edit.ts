@@ -6,7 +6,7 @@ type Kind = Service['type']
 export type Source = 'value' | 'alias' | 'secret_ref' | 'generated'
 export type VariableFields = { key: string; source: Source; text: string; connection: string }
 export type Fields = {
-  name: string; stage: string; from: string; repository: string; tag: string; command: string; user: string; cpu: string; memory: string
+  name: string; stage: string; from: string; repository: string; tag: string; command: string; user: string; cpu: string; memory: string; placement: string
   variables: VariableFields[]; files: File[]; volumes: Volume[]; waits: string[]
   port: string; ports: string; routes: Route[]; open: boolean; replicas: string; check: '' | Probe['type']; path: string; required: boolean
   version: string; size: string
@@ -77,7 +77,7 @@ export function toFields(spec: Spec, s: Service): Fields {
   const c = s.type === 'container' ? s : undefined, j = s.type === 'job' ? s : undefined, d = s.type === 'database' ? s : undefined, runs = c ?? j
   const ready = c?.health?.readiness
   return {
-    name: s.name, stage: stageOf(spec, s.name) || usual[s.type], cpu: s.resources?.limits?.cpu ?? '', memory: s.resources?.limits?.memory ?? '',
+    name: s.name, stage: stageOf(spec, s.name) || usual[s.type], cpu: s.resources?.limits?.cpu ?? '', memory: s.resources?.limits?.memory ?? '', placement: s.placement ?? '',
     from: runs?.image.from ?? '', repository: runs?.image.repository ?? '', tag: runs?.image.digest ?? (runs?.image.tag === COMMIT ? '' : runs?.image.tag ?? ''),
     command: line(runs?.command), user: String(runs?.run_as_user ?? ''), variables: (runs?.variables ?? []).map(open), files: filesOf(s), volumes: volumesOf(s), waits: runs?.depends_on ?? [],
     port: String(c?.port ?? ''), ports: (c?.ports ?? []).join(', '), routes: c?.routes ?? [], open: c?.exposure === 'public', replicas: String(c?.replicas ?? 1), check: ready?.type ?? '', path: ready?.path ?? '', required: c?.required ?? true,
@@ -88,7 +88,7 @@ export function toFields(spec: Spec, s: Service): Fields {
 
 export function fromFields(old: Service, f: Fields): Service {
   const limits = { cpu: f.cpu.trim() || undefined, memory: f.memory.trim() || undefined }
-  const common = { name: f.name.trim(), resources: limits.cpu || limits.memory || old.resources?.requests ? { ...old.resources, limits } : undefined }
+  const common = { name: f.name.trim(), placement: f.placement.trim() || undefined, resources: limits.cpu || limits.memory || old.resources?.requests ? { ...old.resources, limits } : undefined }
   if (old.type === 'database') return { ...old, ...common, version: f.version, storage: { ...old.storage, size: f.size.trim() } } satisfies Database
   const tag = f.tag.trim()
   const runs = {

@@ -59,6 +59,7 @@ spec:
             - {name: CONTAINER_DEFAULTS, value: {{ toJson .Values.pool.containerDefaults | quote }}}
             - {name: ALLOWED_IMAGES, value: {{ join "," .Values.workloads.allowedImages | quote }}}
             - {name: NODE_SELECTOR, value: {{ $nodes := list }}{{ range $k, $v := .Values.workloads.nodeSelector }}{{ $nodes = append $nodes (printf "%s=%s" $k $v) }}{{ end }}{{ join "," $nodes | quote }}}
+            - {name: PLACEMENTS, value: {{ toJson (.Values.workloads.placements | default dict) | quote }}}
             - {name: MAX_REPLICAS, value: {{ .Values.workloads.maxReplicas | quote }}}
             - {name: MAX_CPU, value: {{ .Values.workloads.maxCpu | quote }}}
             - {name: MAX_MEMORY, value: {{ .Values.workloads.maxMemory | quote }}}

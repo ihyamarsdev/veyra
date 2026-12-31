@@ -35,12 +35,22 @@ spec:
 {{- $user := include "agent.user" . }}
 {{- $owned := list "has(object.metadata.labels) && 'veyra.dev/environment' in object.metadata.labels && 'veyra.dev/service' in object.metadata.labels" "the owning environment and service must be labelled" }}
 {{- $unowned := list "!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)" "no owner references or finalizers" }}
+{{- /* Only tolerations of the placements, compared field by field, as CEL knows them as different types. */}}
+{{- $tolerated := list }}
+{{- range $name, $p := .Values.workloads.placements }}
+{{- range $p.tolerations }}
+{{- $t := printf "has(t.key) && t.key == '%s' && (has(t.operator) ? t.operator : 'Equal') == '%s' && (has(t.value) ? t.value : '') == '%s' && (has(t.effect) ? t.effect : '') == '%s'" (required (printf "workloads.placements.%s: a toleration needs a key" $name) .key) (.operator | default "Equal") (.value | default "" | toString) (.effect | default "") }}
+{{- $tolerated = append $tolerated (printf "(%s)" $t) }}
+{{- end }}
+{{- end }}
+{{- $tolerations := "!has(object.spec.template.spec.tolerations)" }}
+{{- if $tolerated }}{{ $tolerations = printf "(!has(object.spec.template.spec.tolerations) || object.spec.template.spec.tolerations.all(t, %s))" (join " || " $tolerated) }}{{ end }}
 {{- $pod := list
   (list "object.spec.template.spec.serviceAccountName == 'preview' && object.spec.template.spec.automountServiceAccountToken == false" "previews run as the powerless ServiceAccount")
   (list "!has(object.spec.template.spec.volumes) || object.spec.template.spec.volumes.all(v, (has(v.secret) && v.secret.secretName == 'app') || has(v.persistentVolumeClaim))" "previews mount nothing but their own files and volumes")
   (list "!has(object.spec.template.spec.imagePullSecrets) && object.spec.template.spec.containers.size() == 1" "one container, no pull secrets")
   (list (printf "!has(object.spec.template.spec.initContainers) || object.spec.template.spec.initContainers.all(c, c.image.startsWith('%s@sha256:') && c.command == ['veyra-agent', 'wait'])" .Values.image.repository) "nothing but the agent's own wait runs before it")
-  (list "!has(object.spec.template.spec.nodeName) && !has(object.spec.template.spec.priorityClassName) && !has(object.spec.template.spec.tolerations)" "no say in scheduling")
+  (list (printf "!has(object.spec.template.spec.nodeName) && !has(object.spec.template.spec.priorityClassName) && %s" $tolerations) "no say in scheduling but the chart's placements")
   (list (printf "object.spec.template.spec.containers.all(c, %s.exists(i, c.image.startsWith(i + '@sha256:')))" (toJson $images | replace "\"" "'")) "images come from the allowlist, by digest")
 }}
 {{- include "agent.policy" (dict "user" $user "group" "apps" "resource" "deployments" "rules" (concat (list $owned $unowned

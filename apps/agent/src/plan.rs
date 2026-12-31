@@ -48,6 +48,10 @@ pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
         };
         let limits = &resources.limits;
         admissible(c, image, replicas, user, limits.cpu, limits.memory).map_err(fail)?;
+        if let Some(asked) = s.placement().filter(|a| !c.placements.contains_key(*a)) {
+            let known: Vec<&str> = c.placements.keys().map(String::as_str).collect();
+            return Err(fail(format!("this cluster has no placement '{asked}'{}", if known.is_empty() { String::new() } else { format!(", only {}", known.join(", ")) })));
+        }
         if p.values.get(name).map_or(0, |v| v.files.len()) != s.files().len() {
             return Err(fail("the contents of its files are missing".into()));
         }
@@ -284,7 +288,7 @@ impl Objects<'_> {
             "serviceAccountName": SERVICE_ACCOUNT, "automountServiceAccountToken": false, "enableServiceLinks": false,
             "securityContext": security, "containers": [container],
         });
-        self.config.place(&mut pod);
+        self.config.place(&mut pod, self.plan.spec.service(name).and_then(Service::placement));
         self.mount(name, user, &mut pod);
         if !targets.is_empty() {
             pod["initContainers"] = json!([{
@@ -486,7 +490,7 @@ pub mod tests {
             scheme: "https".into(), gateway: "g".into(), gateway_namespace: "gs".into(), gateway_section: None, pool: vec!["p1".into()], provision: None, defaults: None,
             images: vec!["r.test/web".into(), "r.test/postgres".into()], max_replicas: 2,
             max_cpu: "1".to_owned().try_into().unwrap(), max_memory: "1Gi".to_owned().try_into().unwrap(),
-            node_selector: Default::default(), storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,
+            node_selector: Default::default(), placements: Default::default(), storage_classes: vec!["gp3".into()], max_storage: "10Gi".to_owned().try_into().unwrap(), database_user: 999,
             offline_cleanup: true, canary_image: "r.test/agent".into(), staging: vec![], gateway_address: None,
             strict: false, network_revision: String::new(),
         }
@@ -579,6 +583,24 @@ pub mod tests {
         let pod = &o.container(web)["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(pod["ports"].as_array().unwrap().len(), 2);
         assert!(pod["env"].as_array().unwrap().contains(&json!({"name": "PORT", "value": "8080"})), "the main one");
+    }
+
+    #[test]
+    fn a_service_runs_where_it_asks_to() {
+        let mut v = plan();
+        v["spec"]["services"][3]["placement"] = "spot".into();
+        let p: Plan = serde_json::from_value(v).unwrap();
+        assert!(check(&config(), &p).unwrap_err().contains("web: this cluster has no placement 'spot'"));
+        let placements = serde_json::from_value(json!({"spot": {"nodeSelector": {"pool": "spot"}, "tolerations": [{"key": "spot", "operator": "Exists", "effect": "NoSchedule"}]}})).unwrap();
+        let c = Config { placements, node_selector: [("kubernetes.io/arch".to_owned(), "amd64".to_owned())].into(), ..config() };
+        assert_eq!(check(&c, &p), Ok(()));
+        let o = Objects { config: &c, plan: &p, environment: Uuid::nil(), key: "k" };
+        let (Some(Service::Container(web)), Some(Service::Database(db))) = (p.spec.service("web"), p.spec.service("db")) else { unreachable!() };
+        let (web, db) = (o.container(web), o.database(db));
+        let pod = |v: &Value| v["spec"]["template"]["spec"].clone();
+        assert_eq!(pod(&web)["nodeSelector"], json!({"kubernetes.io/arch": "amd64", "pool": "spot"}));
+        assert_eq!(pod(&web)["tolerations"], json!([{"key": "spot", "operator": "Exists", "effect": "NoSchedule"}]));
+        assert_eq!((&pod(&db)["nodeSelector"], pod(&db).get("tolerations")), (&json!({"kubernetes.io/arch": "amd64"}), None), "only the one that asked");
     }
 
     #[test]

@@ -82,6 +82,7 @@ Changing the chart's values or version calls for a new verification. Veyra runs 
 | `provisioner.maxQuota` | 4 CPU, 8 GiB requested; 8 CPU, 16 GiB limit | The highest quota that can be set from Veyra |
 | `workloads.allowedImages` | none | `registry/repository` that may run, without a tag |
 | `workloads.nodeSelector` | none | Set `kubernetes.io/arch` if nodes mix amd64 and arm64 |
+| `workloads.placements` | none | Other nodes that blueprints may ask for, see [Placements](#placements) |
 | `workloads.maxReplicas`, `maxCpu`, `maxMemory` | 2, 1, 1Gi | Limits per container |
 | `databases.storageClasses` | none | Also for the volumes of containers. None means no databases and no volumes |
 | `databases.runAsUser` | 999 | The user of PostgreSQL: 70 for Alpine images. Redis is always 999 |
@@ -93,6 +94,23 @@ Changing the chart's values or version calls for a new verification. Veyra runs 
 | `offlineCleanup` | `true` | The agent ends environments whose time is up even when Veyra is out of reach |
 
 `deploy/helm/veyra-agent/values.yaml` has the full list, with explanations.
+
+### Placements
+
+A placement gives a group of nodes a name. A service in a blueprint chooses one with `placement: spot`, and cannot set labels or tolerations itself:
+
+```yaml
+workloads:
+  placements:
+    spot:
+      nodeSelector: {karpenter.sh/capacity-type: spot}
+      tolerations: [{key: spot, operator: Exists, effect: NoSchedule}]
+```
+
+- `nodeSelector` is added to `workloads.nodeSelector`, and wins where both name the same label.
+- Every toleration needs a `key`. The admission policy lets the agent use exactly the listed ones and no others.
+- After a change of the placements the cluster is verified again by itself, as after every change of the agent's settings.
+- A database's volume often belongs to one availability zone. A placement without nodes there leaves the database waiting.
 
 **The `strict` profile** is for clusters where staging or anything else of value is within reach. The cluster only takes deployments if every check passes without a warning. It needs HTTPS for Veyra and for previews, and at least one staging endpoint, which the agent must be able to reach itself: a service that is down would otherwise look isolated. `network.ingressPeers` must name Pods, so it does not fit a load balancer that connects from outside the cluster.
 
