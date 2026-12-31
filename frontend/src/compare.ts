@@ -45,7 +45,13 @@ export function compare(from: Spec, to: Spec): Section[] {
     return out
   }
   sections.push({ name: 'Stages', kind: 'changed', changes: between(stages(from), stages(to)) })
-  const rest = ({ services: _, stages: __, ...more }: Spec) => settings(more, [], new Map())
+  const parameters = (s: Spec) => new Map((s.parameters ?? []).flatMap((p): [string, string][] => [
+    [p.name, p.secret ? 'secret' : p.default !== undefined ? `default ${p.default || '(empty)'}` : 'required'],
+    ...(p.choices?.length ? [[`${p.name} choices`, p.choices.join(', ')] as [string, string]] : []),
+    ...(p.description ? [[`${p.name} description`, p.description] as [string, string]] : []),
+  ]))
+  sections.push({ name: 'Parameters', kind: 'changed', changes: between(parameters(from), parameters(to)) })
+  const rest = ({ services: _, stages: __, parameters: ___, ...more }: Spec) => settings(more, [], new Map())
   sections.push({ name: 'Address and time', kind: 'changed', changes: between(rest(from), rest(to)) })
   return sections.filter((s) => s.changes.length)
 }

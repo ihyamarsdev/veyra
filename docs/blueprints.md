@@ -40,9 +40,13 @@ A shop with PostgreSQL, a mock service, a migration and an application that can 
         {"key": "PAYMENT_URL", "value": "${{ services.mock-api.internal_url }}/v1"},
         {"key": "APP_URL", "alias": "environment.public_url"},
         {"key": "SESSION_KEY", "generated": 32},
+        {"key": "LOG_LEVEL", "alias": "parameters.LOG_LEVEL"},
         {"key": "SMTP_PASSWORD", "secret_ref": {"connection": "application", "name": "SMTP_PASSWORD"}}
       ]
     }
+  ],
+  "parameters": [
+    {"name": "LOG_LEVEL", "description": "How much web writes", "default": "info", "choices": ["debug", "info", "warn"]}
   ],
   "stages": [
     {"name": "Infrastructure", "services": ["postgres", "mock-api"]},
@@ -53,7 +57,7 @@ A shop with PostgreSQL, a mock service, a migration and an application that can 
 }
 ```
 
-`web` names no tag, so it uses the commit being deployed. `migrate` uses the same image as `web`.
+`web` names no tag, so it uses the commit being deployed. `migrate` uses the same image as `web`. Each new environment may choose another `LOG_LEVEL`.
 
 ## Services
 
@@ -143,6 +147,7 @@ Every variable uses exactly one of four sources:
 | The database | `host`, `port`, `database`, `username`, `password`, `connection_url` |
 | The environment | `environment.id`, `environment.name`, `environment.public_url`, `environment.expires_at` |
 | The deployment | `deployment.commit_sha`, `deployment.branch`, `deployment.number` |
+| A parameter | `parameters.NAME` |
 | Another variable of the same service | `variables.NAME` |
 
 Write `$${{` for a literal `${{`. `connection_url` carries no options; for a driver that insists on TLS, write `${{ services.postgres.connection_url }}?sslmode=disable`.
@@ -153,6 +158,22 @@ Write `$${{` for a literal `${{`. `connection_url` carries no options; for a dri
 - Any other name is a Doppler connection, set up on a project's **Secrets** tab with a read-only service token. Its values are read on every deployment and not kept in Veyra.
 
 Retry does not notice a changed secret. Use **Redeploy**.
+
+## Parameters
+
+A parameter is a value that is chosen for every new environment, instead of written into the blueprint: a log level, a feature switch, a test account. Add them on the **Parameters** tab, or under `parameters` in the definition. A variable uses one as `${{ parameters.NAME }}`.
+
+| Field | Default | Notes |
+|---|---|---|
+| `name` | required | Letters, digits and underscores, not starting with a digit |
+| `description` | none | Shown next to the field, at most 300 characters |
+| `default` | none | Without one, a value must be given for every new environment. May be empty |
+| `choices` | any text | The only values allowed. The default must be one of them |
+| `secret` | `false` | Stored encrypted and never shown. Has no default and no choices, and makes every variable that uses it secret |
+
+At most 30 parameters. Values are given when an environment is made: in **New environment**, with `veyra environment clone --param LOG_LEVEL=debug`, `--param-from-env STRIPE_KEY` for a secret, or as `"parameters": {"LOG_LEVEL": "debug"}` in the API. The environment keeps them for every later deployment. A redeploy with `--param` changes one.
+
+Environments that a pull request or branch makes on their own get no values, so give every parameter of a project's default blueprint a default, unless its workflow passes `--param`.
 
 ## Addresses
 

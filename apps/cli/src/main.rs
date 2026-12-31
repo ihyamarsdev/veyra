@@ -39,6 +39,7 @@ enum Output {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once per run
 enum Command {
     /// Sign in and out
     #[command(subcommand)]
@@ -135,7 +136,7 @@ struct Which {
     branch: Option<String>,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Changes {
     /// SERVICE=TAG or SERVICE@sha256:... Can be repeated
     #[arg(long = "image", value_name = "SERVICE=TAG")]
@@ -149,6 +150,12 @@ struct Changes {
     /// [SERVICE:]KEY, whose value is read from the environment variable KEY and kept secret
     #[arg(long = "secret-from-env", value_name = "KEY")]
     secrets: Vec<String>,
+    /// NAME=VALUE for one of the blueprint's parameters. Can be repeated
+    #[arg(long = "param", value_name = "NAME=VALUE")]
+    parameters: Vec<String>,
+    /// NAME of a parameter whose value is read from the environment variable NAME, for secret ones
+    #[arg(long = "param-from-env", value_name = "NAME")]
+    parameters_from_env: Vec<String>,
 }
 
 #[derive(Args)]
@@ -205,7 +212,7 @@ enum Environment {
         /// Digest of the image just pushed, for the service people open
         #[arg(long)]
         image_digest: Option<String>,
-        /// Run what it already has again, changed only by --image, --var, --alias and --secret-from-env
+        /// Run what it already has again, changed only by --image, --var, --alias, --secret-from-env and --param
         #[arg(long, conflicts_with_all = ["commit", "blueprint", "ttl", "domain", "image_digest"])]
         redeploy: bool,
         #[command(flatten)]
@@ -323,8 +330,8 @@ fn read(file: &str) -> Result<Value> {
     serde_norway::from_str(&text).map_err(|e| Failure(Kind::Usage, format!("{file}: {e}")))
 }
 
-/// `(images, variables)` as the API takes them.
-fn changes(c: &Changes) -> Result<(Value, Value)> {
+/// `images`, `variables` and `parameters` as the API takes them, to put into a request.
+fn changes(c: &Changes) -> Result<Map<String, Value>> {
     let mut images = Map::new();
     for i in &c.images {
         let (service, choice) = match (i.split_once("@sha256:"), i.split_once('=')) {
@@ -352,7 +359,29 @@ fn changes(c: &Changes) -> Result<(Value, Value)> {
         let Ok(value) = env::var(&key) else { return usage(format!("--secret-from-env {key}: there is no such environment variable")) };
         variables.push(json!({"service": service, "key": key, "value": value, "secret": true}));
     }
-    Ok((images.into(), variables.into()))
+    let mut parameters = Map::new();
+    for g in &c.parameters {
+        let Some((name, value)) = g.split_once('=').filter(|(n, _)| !n.is_empty()) else { return usage(format!("--param {g}: expected NAME=VALUE")) };
+        parameters.insert(name.into(), value.into());
+    }
+    for name in &c.parameters_from_env {
+        let Ok(value) = env::var(name) else { return usage(format!("--param-from-env {name}: there is no such environment variable")) };
+        parameters.insert(name.into(), value.into());
+    }
+    let mut out = Map::from_iter([("images".into(), images.into()), ("variables".into(), variables.into())]);
+    // Left out when empty, so that servers from before parameters still take the request.
+    if !parameters.is_empty() {
+        out.insert("parameters".into(), parameters.into());
+    }
+    Ok(out)
+}
+
+/// Puts what `changes` made into a request body.
+fn with(mut body: Value, changes: Map<String, Value>) -> Value {
+    if let Some(b) = body.as_object_mut() {
+        b.extend(changes);
+    }
+    body
 }
 
 fn encode(s: &str) -> String {
@@ -654,22 +683,20 @@ async fn environment(t: &mut Tool, c: Environment) -> Result<()> {
                     default.ok_or(Failure(Kind::Usage, "the project has no default blueprint; set --blueprint".into()))?
                 }
             };
-            let (images, variables) = changes(&new.changes)?;
-            let made = t.api.post(&format!("/blueprints/{}/clone", id(&b)), json!({
-                "name": name, "branch": branch, "commit_sha": new.commit, "ttl": new.ttl, "domain": new.domain, "images": images, "variables": variables, "deploy": deploy || waiting.wait,
-            })).await?;
+            let made = t.api.post(&format!("/blueprints/{}/clone", id(&b)), with(json!({
+                "name": name, "branch": branch, "commit_sha": new.commit, "ttl": new.ttl, "domain": new.domain, "deploy": deploy || waiting.wait,
+            }), changes(&new.changes)?)).await?;
             let e = t.status(&t.selector(&Which { id: Some(id(&made).into()), name: None, pr: None, branch: None })?).await?;
             t.finish(e, "ready", &waiting).await?;
         }
         Environment::Deploy { name, pr, branch, image_digest, redeploy, new, waiting } => {
-            let (images, variables) = changes(&new.changes)?;
+            let changed = changes(&new.changes)?;
             let e = if redeploy {
                 if [name.is_some(), pr.is_some(), branch.is_some()].iter().filter(|g| **g).count() != 1 {
                     return usage("--redeploy needs one of --name, --pr and --branch");
                 }
-                let mut body = t.selector(&Which { id: None, name, pr, branch })?;
-                (body["images"], body["variables"]) = (images, variables);
-                t.api.post("/ci/environments/redeploy", body).await?
+                let body = t.selector(&Which { id: None, name, pr, branch })?;
+                t.api.post("/ci/environments/redeploy", with(body, changed)).await?
             } else {
                 let source = match (name, pr, branch) {
                     (Some(_), Some(_), _) => return usage("give --name or --pr, not both"),
@@ -679,10 +706,10 @@ async fn environment(t: &mut Tool, c: Environment) -> Result<()> {
                     (None, None, Some(b)) => json!({"type": "branch", "branch": b}),
                     (None, None, None) => return usage("give --pr, --branch or --name"),
                 };
-                let mut body = json!({
+                let mut body = with(json!({
                     "project": t.api.project()?, "application": t.api.application, "organization": t.api.organization, "source": source, "ttl": new.ttl,
-                    "image_digest": image_digest, "blueprint": new.blueprint, "domain": new.domain, "images": images, "variables": variables,
-                });
+                    "image_digest": image_digest, "blueprint": new.blueprint, "domain": new.domain,
+                }), changed);
                 body["source"]["commit_sha"] = new.commit.into();
                 t.api.post("/ci/environments/deploy", body).await?
             };
@@ -707,9 +734,8 @@ async fn environment(t: &mut Tool, c: Environment) -> Result<()> {
             t.finish(e, "ready", &waiting).await?;
         }
         Environment::Retry { which, changes: c, waiting } => {
-            let (images, variables) = changes(&c)?;
-            let mut body = t.selector(&which)?;
-            (body["images"], body["variables"], body["retry"]) = (images, variables, true.into());
+            let mut body = with(t.selector(&which)?, changes(&c)?);
+            body["retry"] = true.into();
             let e = t.api.post("/ci/environments/redeploy", body).await?;
             t.finish(e, "ready", &waiting).await?;
         }
@@ -822,9 +848,8 @@ async fn service(t: &mut Tool, c: Service) -> Result<()> {
             }
         }
         Service::UpdateImage { image, which, waiting } => {
-            let (images, _) = changes(&Changes { images: vec![image], variables: vec![], aliases: vec![], secrets: vec![] })?;
             let mut body = t.selector(&which)?;
-            body["images"] = images;
+            body["images"] = changes(&Changes { images: vec![image], ..Default::default() })?.remove("images").unwrap_or_default();
             let e = t.api.post("/ci/environments/redeploy", body).await?;
             t.finish(e, "ready", &waiting).await?;
         }
@@ -884,15 +909,20 @@ mod tests {
 
     #[test]
     fn changes_become_what_the_api_takes() {
+        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
         let c = |images: &[&str], variables: &[&str], aliases: &[&str]| {
-            let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-            changes(&Changes { images: own(images), variables: own(variables), aliases: own(aliases), secrets: vec![] })
+            changes(&Changes { images: own(images), variables: own(variables), aliases: own(aliases), ..Default::default() })
         };
-        let (images, variables) = c(&["web=v1", "api@sha256:ab"], &["A=b=c", "web:X="], &["H=services.db.host"]).unwrap();
-        assert_eq!(images, json!({"web": {"tag": "v1"}, "api": {"digest": "sha256:ab"}}));
-        assert_eq!(variables, json!([
+        let made = c(&["web=v1", "api@sha256:ab"], &["A=b=c", "web:X="], &["H=services.db.host"]).unwrap();
+        assert_eq!(made["images"], json!({"web": {"tag": "v1"}, "api": {"digest": "sha256:ab"}}));
+        assert_eq!(made["variables"], json!([
             {"service": "", "key": "A", "value": "b=c"}, {"service": "web", "key": "X", "value": ""}, {"service": "", "key": "H", "value": "${{ services.db.host }}"}]));
         assert!(c(&["web"], &[], &[]).is_err() && c(&["web="], &[], &[]).is_err() && c(&[], &["A"], &[]).is_err());
+
+        let p = |given: &[&str]| changes(&Changes { parameters: own(given), ..Default::default() });
+        assert_eq!(p(&["LEVEL=debug", "URL=a=b"]).unwrap()["parameters"], json!({"LEVEL": "debug", "URL": "a=b"}));
+        assert!(p(&["LEVEL"]).is_err() && p(&["=x"]).is_err());
+        assert_eq!(with(json!({"name": "a"}), p(&[]).unwrap()), json!({"name": "a", "images": {}, "variables": []}));
     }
 
     #[test]

@@ -142,6 +142,9 @@ struct DeployBody {
     images: BTreeMap<String, ImageChoice>,
     #[serde(default)]
     variables: Vec<VariableChoice>,
+    /// Values of the blueprint's parameters, by name. Kept for later deployments.
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -205,7 +208,7 @@ async fn deploy(State(app): State<App>, caller: Caller, Json(b): Json<DeployBody
         max_ttl: ci.and_then(|c| c.max_ttl),
         policy: Policy::default(),
         blueprint: b.blueprint.filter(|s| !s.is_empty()),
-        overrides: Overrides { images: b.images, variables: b.variables, domain: b.domain.filter(|d| !d.is_empty()) },
+        overrides: Overrides { images: b.images, variables: b.variables, parameters: b.parameters, domain: b.domain.filter(|d| !d.is_empty()) },
         variables: BTreeMap::new(),
         actor: caller.name.clone(),
         at: None,
@@ -324,17 +327,20 @@ struct RedeployBody {
     images: BTreeMap<String, ImageChoice>,
     #[serde(default)]
     variables: Vec<VariableChoice>,
+    /// Values of the blueprint's parameters, by name. Kept for later deployments.
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
     /// After a failure or a cancel: without the jobs that had already succeeded.
     #[serde(default)]
     retry: bool,
 }
 
-/// Runs the commit it already has again, with other images or variables if any are given.
+/// Runs the commit it already has again, with other images, variables or parameters if any are given.
 #[utoipa::path(post, path = "/ci/environments/redeploy", responses((status = 202, body = CiEnvironment)))]
 async fn redeploy(State(app): State<App>, caller: Caller, Json(b): Json<RedeployBody>) -> Result<(StatusCode, Json<CiEnvironment>)> {
     let env = mine(&app, &caller, &b.selector, rbac::ENV_DEPLOY).await?;
     super::check_use(&app, &caller, env.application_id, &environment_target(&env)).await?;
-    let overrides = Overrides { images: b.images, variables: b.variables, domain: None };
+    let overrides = Overrides { images: b.images, variables: b.variables, parameters: b.parameters, domain: None };
     if b.retry {
         app.engine.retry(env.id, overrides, &caller.name, caller.request_id).await?;
     } else {

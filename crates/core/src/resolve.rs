@@ -7,6 +7,9 @@ pub const POSTGRES_PORT: u16 = 5432;
 /// Name of the database and of its user. Every environment has a server of its own.
 pub const DATABASE_NAME: &str = "app";
 pub const DATABASE_PASSWORD: &str = "POSTGRES_PASSWORD";
+/// Stands in for a service where an environment keeps the values of its secret parameters.
+/// Not a service name, so it never meets one.
+pub const PARAMETERS: &str = "#parameters";
 
 /// By `(service, key)` or `(connection, name)`.
 pub type Pairs = BTreeMap<(String, String), String>;
@@ -84,6 +87,11 @@ fn reference(spec: &Spec, c: &Context, s: &Service, path: &[String], depth: usiz
     let missing = || format!("'{whole}' has no value");
     match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["variables", key] => variable(spec, c, s, key, depth + 1),
+        ["parameters", name] => match spec.parameter(name) {
+            Some(p) if p.secret => Ok((c.own.get(&(PARAMETERS.to_owned(), (*name).to_owned())).ok_or_else(missing)?.clone(), true)),
+            Some(p) => Ok((p.default.clone().ok_or_else(missing)?, false)),
+            None => Err(missing()),
+        },
         ["services", name, attribute] => match (spec.service(name), attribute) {
             (Some(_), "host") => Ok((name.to_owned(), false)),
             (Some(Service::Container(t)), "port") => Ok((t.port.to_string(), false)),
@@ -135,5 +143,22 @@ mod tests {
         assert_eq!(all["db"].1[DATABASE_PASSWORD], "pw");
         c.external.clear();
         assert_eq!(resolve(&spec, &c).unwrap_err(), "web.KEY: vault has no secret K");
+    }
+
+    #[test]
+    fn parameters_give_their_value() {
+        let mut spec: Spec = serde_json::from_value(json!({
+            "parameters": [{"name": "LEVEL", "default": "info"}, {"name": "TOKEN", "secret": true}],
+            "services": [{"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80, "variables": [
+                {"key": "LOG", "value": "level=${{ parameters.LEVEL }}"},
+                {"key": "AUTH", "value": "Bearer ${{ parameters.TOKEN }}"}]}]})).unwrap();
+        let mut c = Context { own: [((PARAMETERS.to_owned(), "TOKEN".to_owned()), "t0k".to_owned())].into(), ..Default::default() };
+        let all = resolve(&spec, &c).unwrap();
+        assert_eq!(json!(all["web"]), json!([{"LOG": "level=info"}, {"AUTH": "Bearer t0k"}]), "a secret parameter makes its variable secret");
+        assert!(!all.contains_key(PARAMETERS), "not a service");
+        c.own.clear();
+        assert_eq!(resolve(&spec, &c).unwrap_err(), "web.AUTH: 'parameters.TOKEN' has no value");
+        spec.parameters[0].default = None;
+        assert_eq!(resolve(&spec, &c).unwrap_err(), "web.LOG: 'parameters.LEVEL' has no value");
     }
 }

@@ -1,8 +1,12 @@
 # Changelog
 
+## Unreleased
+
 - Cluster administration now requires two-step sign-in by default. For direct clusters, apply the new access manifest on a dedicated cluster with admission policies before upgrading.
 - The platform chart takes separate integration Secrets and requires `image.digest`. The CLI and Docker installer verify signed releases with Cosign. See [upgrade steps](docs/operations.md#upgrading).
 - Cluster verification no longer accepts a partial report as proof of network isolation.
+
+- Parameters in blueprints: values such as a log level or a test account that are asked whenever an environment is made, with a default, a list of choices, or kept secret. Set under **Blueprints → Parameters**, given in **New environment**, with `veyra … --param`, or as `parameters` in the API
 
 ## 0.3.0
 

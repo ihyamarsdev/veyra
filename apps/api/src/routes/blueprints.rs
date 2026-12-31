@@ -352,6 +352,9 @@ struct NewClone {
     images: BTreeMap<String, ImageChoice>,
     #[serde(default)]
     variables: Vec<VariableChoice>,
+    /// Values of the blueprint's parameters, by name. Kept for later deployments.
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
     /// Without it the environment waits, and holds no namespace, until its first deployment.
     #[serde(default = "yes")]
     deploy: bool,
@@ -372,7 +375,7 @@ async fn clone(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Jso
         name: c.name,
         branch: c.branch,
         commit: c.commit_sha,
-        overrides: Overrides { images: c.images, variables: c.variables, domain: c.domain },
+        overrides: Overrides { images: c.images, variables: c.variables, parameters: c.parameters, domain: c.domain },
         ttl: c.ttl,
         deploy: c.deploy,
         actor: caller.name.clone(),

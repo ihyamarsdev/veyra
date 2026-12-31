@@ -122,6 +122,15 @@ pub enum Action {
 }
 
 impl Action {
+    /// Takes out what only Veyra needs, once the values are resolved: the blueprint's parameters,
+    /// which agents of older versions would refuse, and the expressions that name them.
+    pub fn for_agent(mut self) -> Self {
+        if let Self::Apply { plan, .. } | Self::Start { plan, .. } | Self::RunJob { plan, .. } | Self::Cleanup { plan: Some(plan), .. } = &mut self {
+            plan.spec.forget_parameters();
+        }
+        self
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Deploy { .. } => "deploy",
@@ -386,5 +395,20 @@ mod tests {
             assert!(!passed(&[c(Verdict::Pass), c(v)]));
         }
         assert!(!passed(&[]));
+    }
+
+    #[test]
+    fn agents_never_see_parameters() {
+        let spec: Spec = serde_json::from_value(serde_json::json!({"parameters": [{"name": "A", "default": "1"}],
+            "services": [{"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80,
+                "variables": [{"key": "A", "value": "a=${{ parameters.A }}"}]}], "stages": [{"name": "All", "services": ["web"]}]})).unwrap();
+        let plan = Plan { spec, images: BTreeMap::new(), hostnames: BTreeMap::new(), values: BTreeMap::new() };
+        let slot: Slot = serde_json::from_value(serde_json::json!({"namespace": "p1", "uid": "u"})).unwrap();
+        let kept = serde_json::to_value(Action::RunJob { slot: slot.clone(), plan: plan.clone(), job: "x".into() }).unwrap();
+        assert_eq!(kept["plan"]["spec"]["parameters"][0]["name"], "A", "stored whole, to be resolved later");
+        let sent = serde_json::to_value(Action::RunJob { slot, plan, job: "x".into() }.for_agent()).unwrap();
+        assert!(sent["plan"]["spec"].get("parameters").is_none(), "{sent}");
+        let Action::RunJob { plan, .. } = serde_json::from_value(sent).unwrap() else { panic!() };
+        assert!(plan.spec.check().iter().all(|f| f.severity != veyra_core::spec::Severity::Error), "an agent's own check passes");
     }
 }

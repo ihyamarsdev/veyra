@@ -87,3 +87,14 @@ test('versions are compared setting by setting', () => {
   const same = starter('shop'); same.services.reverse(); find(same, 'shop').variables.reverse(); find(same, 'shop').depends_on.reverse()
   assert.deepEqual(compare(starter('shop'), same), [])
 })
+
+test('parameters are compared one by one', () => {
+  const before = starter('shop'), now = starter('shop')
+  before.parameters = [{ name: 'LEVEL', default: 'info', choices: ['debug', 'info'] }, { name: 'GONE' }]
+  now.parameters = [{ name: 'TOKEN', secret: true }, { name: 'LEVEL', default: '', description: 'Log level' }]
+  const found = compare(before, now)
+  assert.deepEqual(found.map((s) => s.name), ['Parameters'])
+  assert.deepEqual(Object.fromEntries(found[0].changes.map((c) => [c.what, [c.from, c.to]])), {
+    LEVEL: ['default info', 'default (empty)'], 'LEVEL choices': ['debug, info', undefined], 'LEVEL description': [undefined, 'Log level'], GONE: ['required', undefined], TOKEN: [undefined, 'secret'],
+  })
+})

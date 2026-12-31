@@ -11,6 +11,7 @@ Click **New environment** on the Overview or under Environments.
 | **Contents** | The blueprint to use, or **The application alone** |
 | **Name** | Becomes part of the address, for example `qa-checkout` |
 | **Version** | The version of the blueprint. Shown if there is more than one |
+| **Parameters** | One field for each of the blueprint's [parameters](blueprints.md#parameters). Empty means its default |
 | **Image tag of …** | Another tag for one service. Empty means what the blueprint says |
 | **Branch**, **Commit** | Empty means the newest commit on the main branch |
 | **Address** | Another name in front of the preview domain |

@@ -9,8 +9,8 @@ use veyra_core::{
     crypto::random_token,
     naming,
     policy::{Policy, Ttl},
-    resolve::{self, DATABASE_PASSWORD, Pairs},
-    spec::{Container, Hook, Service, Severity, Spec, Variable},
+    resolve::{self, DATABASE_PASSWORD, PARAMETERS, Pairs},
+    spec::{Container, Hook, MAX_VALUE, Service, Severity, Spec, Variable},
 };
 use veyra_database::{Blueprint, Cluster, Environment, RegistryConnection, audit, fetch};
 use serde::Deserialize;
@@ -48,13 +48,15 @@ pub struct VariableChoice {
 pub struct Overrides {
     pub images: BTreeMap<String, ImageChoice>,
     pub variables: Vec<VariableChoice>,
+    /// Values of the blueprint's parameters, by name.
+    pub parameters: BTreeMap<String, String>,
     /// One label or a whole host under the cluster's domain.
     pub domain: Option<String>,
 }
 
 impl Overrides {
     fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.variables.is_empty() && self.domain.is_none()
+        self.images.is_empty() && self.variables.is_empty() && self.parameters.is_empty() && self.domain.is_none()
     }
 
     /// The image a pipeline pushed, for the service people open, unless one was named.
@@ -122,7 +124,7 @@ fn apply(spec: &mut Spec, o: Overrides) -> veyra_core::Result<Vec<(String, Strin
             Some(Service::Job(j)) => &mut j.variables,
             _ => return Err(Error::invalid(format!("'{}' takes no variables", v.service))),
         };
-        if v.value.len() > 32 * 1024 {
+        if v.value.len() > MAX_VALUE {
             return Err(Error::invalid(format!("the value of {} is too long", v.key)));
         }
         variables.retain(|old| old.key != v.key);
@@ -134,7 +136,30 @@ fn apply(spec: &mut Spec, o: Overrides) -> veyra_core::Result<Vec<(String, Strin
             variables.push(Variable { key: v.key, value: Some(v.value), ..Default::default() });
         }
     }
+    for (name, value) in o.parameters {
+        let p = spec.parameters.iter_mut().find(|p| p.name == name).ok_or_else(|| Error::invalid(format!("the blueprint has no parameter {name}")))?;
+        if let Some(why) = p.refuses(&value) {
+            return Err(Error::invalid(why));
+        }
+        if p.secret {
+            secrets.push((PARAMETERS.to_owned(), name, value));
+        } else {
+            // The environment's spec keeps what was chosen, for every later deployment.
+            p.default = Some(value);
+        }
+    }
     Ok(secrets)
+}
+
+/// A new environment needs a value for every parameter.
+fn complete(spec: &Spec, secrets: &[(String, String, String)]) -> veyra_core::Result<()> {
+    let given = |name: &str| secrets.iter().any(|(service, key, _)| service == PARAMETERS && key == name);
+    let missing: Vec<&str> = spec.parameters.iter().filter(|p| if p.secret { !given(&p.name) } else { p.default.is_none() }).map(|p| p.name.as_str()).collect();
+    match missing[..] {
+        [] => Ok(()),
+        [one] => Err(Error::invalid(format!("give a value for parameter {one}"))),
+        _ => Err(Error::invalid(format!("give values for parameters {}", missing.join(", ")))),
+    }
 }
 
 /// What `Engine::create` needs to know about the blueprint.
@@ -223,6 +248,7 @@ impl Engine {
         let (version, Json(mut spec)) = found.ok_or(Error::NotFound("version"))?;
         let domain = o.domain.clone();
         let secrets = apply(&mut spec, o)?;
+        complete(&spec, &secrets)?;
         self.sound(tx, scope.project.id, &spec).await?;
         Ok(Prepared { version, spec, secrets, domain, blueprint: b.slug.clone() })
     }
@@ -588,7 +614,7 @@ mod tests {
         let secrets = apply(&mut s, Overrides {
             images: [("web".to_owned(), ImageChoice { tag: Some("v2".into()), digest: None })].into(),
             variables: vec![choice("web", "KEY", true), choice("web", "MODE", false)],
-            domain: None,
+            ..Default::default()
         }).unwrap();
         assert_eq!(secrets, [("web".into(), "KEY".into(), "top-secret".into())]);
         let text = serde_json::to_value(&s).unwrap();
@@ -602,5 +628,28 @@ mod tests {
         }
         assert!(!needs_commit(&s));
         assert_eq!(random_secret(100).len(), 100);
+    }
+
+    #[test]
+    fn parameters_are_chosen_once_and_kept() {
+        let spec = || -> Spec { serde_json::from_value(json!({
+            "parameters": [{"name": "LEVEL", "choices": ["debug", "info"]}, {"name": "SIZE", "default": "s"}, {"name": "TOKEN", "secret": true}],
+            "services": [{"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80, "variables": [
+                {"key": "A", "alias": "parameters.LEVEL"}, {"key": "B", "alias": "parameters.SIZE"}, {"key": "C", "alias": "parameters.TOKEN"}]}]})).unwrap() };
+        let given = |pairs: &[(&str, &str)]| Overrides { parameters: pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Default::default() };
+
+        let mut s = spec();
+        let secrets = apply(&mut s, given(&[("LEVEL", "debug"), ("TOKEN", "t0k")])).unwrap();
+        assert_eq!(secrets, [(PARAMETERS.into(), "TOKEN".into(), "t0k".into())]);
+        complete(&s, &secrets).unwrap();
+        let text = serde_json::to_value(&s).unwrap();
+        assert_eq!(text["parameters"], json!([{"name": "LEVEL", "default": "debug", "choices": ["debug", "info"]}, {"name": "SIZE", "default": "s"}, {"name": "TOKEN", "secret": true}]));
+        assert!(!text.to_string().contains("t0k"), "a secret stays out of the spec");
+
+        let mut s = spec();
+        let secrets = apply(&mut s, given(&[])).unwrap();
+        assert_eq!(complete(&s, &secrets).unwrap_err().to_string(), Error::invalid("give values for parameters LEVEL, TOKEN").to_string());
+        assert!(apply(&mut spec(), given(&[("LEVEL", "trace")])).unwrap_err().to_string().contains("one of debug, info"));
+        assert!(apply(&mut spec(), given(&[("GONE", "x")])).unwrap_err().to_string().contains("no parameter GONE"));
     }
 }

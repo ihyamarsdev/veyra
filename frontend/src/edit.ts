@@ -46,6 +46,7 @@ export function references(spec: Spec): string[] {
     ...spec.services.flatMap((s) => (s.type === 'job' ? [] : s.type === 'database' ? ['connection_url', 'host', 'port', 'database', 'username', 'password']
       : ['internal_url', 'host', 'port', ...(s.exposure === 'public' ? ['public_url'] : [])]).map((a) => `services.${s.name}.${a}`)),
     ...['public_url', 'name', 'id', 'expires_at'].map((a) => `environment.${a}`), ...['commit_sha', 'branch', 'number'].map((a) => `deployment.${a}`),
+    ...(spec.parameters ?? []).map((p) => `parameters.${p.name}`),
   ]
 }
 

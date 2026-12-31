@@ -110,6 +110,8 @@ veyra cluster list
 | `--var` | `LOG_LEVEL=debug`, `web:LOG_LEVEL=debug` | With a prefix, for that service only |
 | `--alias` | `DB_HOST=services.db.host` | Points at another service |
 | `--secret-from-env` | `API_TOKEN` | Reads the value from the environment variable and stores it as a secret |
+| `--param` | `LOG_LEVEL=debug` | A value for one of the blueprint's [parameters](blueprints.md#parameters). Can be repeated |
+| `--param-from-env` | `STRIPE_KEY` | Reads a parameter's value from the environment variable of that name, for secret ones |
 
 These changes stay for later deployments.
 

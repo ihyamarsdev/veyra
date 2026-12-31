@@ -9,6 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
 
 const MAX_SERVICES: usize = 20;
+const MAX_PARAMETERS: usize = 30;
+const MAX_CHOICES: usize = 50;
+/// Longest value a parameter or variable may be given.
+pub const MAX_VALUE: usize = 32 * 1024;
 /// Leaves room in a DNS label for what Kubernetes appends to Job and Pod names.
 const MAX_NAME: usize = 30;
 // shortcut: one list for every installation, move it to the cluster's settings when two clusters differ.
@@ -46,6 +50,40 @@ pub struct Spec {
     pub stages: Vec<Stage>,
     pub domain: Domain,
     pub lifecycle: Lifecycle,
+    /// What is asked when an environment is made, used in variables as `${{ parameters.NAME }}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<Parameter>,
+}
+
+/// A value chosen for each environment. In an environment's own spec, `default` holds what was chosen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Parameter {
+    /// Letters, digits and underscores, such as `LOG_LEVEL`.
+    pub name: String,
+    /// Shown next to the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Without one, a value must be given for every new environment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// The only values allowed, if any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// Stored encrypted and never shown. Has no default and no choices.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+impl Parameter {
+    /// Why `value` cannot be this parameter's, if it cannot.
+    pub fn refuses(&self, value: &str) -> Option<String> {
+        if value.len() > MAX_VALUE {
+            return Some(format!("the value of parameter {} is too long", self.name));
+        }
+        (!self.choices.is_empty() && !self.choices.iter().any(|c| c == value))
+            .then(|| format!("parameter {} is one of {}", self.name, self.choices.join(", ")))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -497,6 +535,32 @@ impl Spec {
         self.services.iter().find(|s| s.name() == name)
     }
 
+    pub fn parameter(&self, name: &str) -> Option<&Parameter> {
+        self.parameters.iter().find(|p| p.name == name)
+    }
+
+    /// For an agent, which is given every value already resolved: without the parameters, which
+    /// agents of older versions do not know, and with no expression that names one.
+    pub fn forget_parameters(&mut self) {
+        if self.parameters.is_empty() {
+            return;
+        }
+        self.parameters.clear();
+        for s in &mut self.services {
+            let variables = match s {
+                Service::Container(c) => &mut c.variables,
+                Service::Job(j) => &mut j.variables,
+                Service::Database(_) => continue,
+            };
+            for v in variables.iter_mut() {
+                let names_one = v.parts().unwrap_or_default().iter().any(|p| matches!(p, Part::Reference(p) if p.first().is_some_and(|f| f == "parameters")));
+                if names_one {
+                    *v = Variable { key: std::mem::take(&mut v.key), value: Some(String::new()), ..Default::default() };
+                }
+            }
+        }
+    }
+
     /// Everything wrong with the spec on its own, errors first. Limits of a cluster are checked when one is known.
     pub fn check(&self) -> Vec<Finding> {
         let mut r = Report(Vec::new());
@@ -520,6 +584,7 @@ impl Spec {
         }
         self.check_order(&mut r);
         self.check_domain(&mut r);
+        self.check_parameters(&mut r);
         if self.services.iter().filter(|s| matches!(s, Service::Database(_))).count() > 1 {
             r.error("services", "an environment can hold one database");
         }
@@ -707,11 +772,16 @@ impl Spec {
                     },
                     ["environment", "id" | "name" | "public_url" | "expires_at"] => {}
                     ["deployment", "commit_sha" | "branch" | "number"] => {}
+                    ["parameters", name] => {
+                        if self.parameter(name).is_none() {
+                            r.error(&at, format!("'{whole}': the blueprint has no parameter '{name}'"));
+                        }
+                    }
                     ["variables", key] => match keys.get(key) {
                         Some(key) => edges.entry(&v.key).or_default().push(key),
                         None => r.error(&at, format!("'{whole}': this service has no variable '{key}'")),
                     },
-                    _ => r.error(&at, format!("'{whole}' is unknown; use services, environment, deployment or variables")),
+                    _ => r.error(&at, format!("'{whole}' is unknown; use services, environment, deployment, parameters or variables")),
                 }
             }
         }
@@ -771,6 +841,46 @@ impl Spec {
         }
         if let Some(c) = cycle(&edges) {
             r.error("services", format!("services wait for each other in a circle: {}", c.join(" → ")));
+        }
+    }
+
+    fn check_parameters(&self, r: &mut Report) {
+        if self.parameters.len() > MAX_PARAMETERS {
+            r.error("parameters", format!("at most {MAX_PARAMETERS} parameters"));
+        }
+        let used: BTreeSet<String> = self.services.iter().flat_map(|s| s.variables()).filter_map(|v| v.parts().ok()).flatten()
+            .filter_map(|p| match p {
+                Part::Reference(p) if p.len() == 2 && p[0] == "parameters" => Some(p[1].clone()),
+                _ => None,
+            })
+            .collect();
+        let mut names = BTreeSet::new();
+        for p in &self.parameters {
+            let at = format!("parameters.{}", p.name);
+            if !plain(&p.name, b"_") || p.name.len() > 60 || p.name.starts_with(|c: char| c.is_ascii_digit()) {
+                r.error(&at, "a name has letters, digits and underscores, and does not start with a digit");
+            }
+            if !names.insert(&p.name) {
+                r.error(&at, "another parameter has this name");
+            }
+            if p.description.as_ref().is_some_and(|d| d.len() > 300) {
+                r.error(&at, "a description has at most 300 characters");
+            }
+            if p.secret && (p.default.is_some() || !p.choices.is_empty()) {
+                r.error(&at, "a secret parameter has no default and no choices, which anyone could read");
+            }
+            if p.choices.len() > MAX_CHOICES {
+                r.error(&at, format!("at most {MAX_CHOICES} choices"));
+            }
+            if p.choices.iter().collect::<BTreeSet<_>>().len() != p.choices.len() || p.choices.iter().any(|c| c.is_empty() || c.len() > 200) {
+                r.error(&at, "choices are different, and 1 to 200 characters each");
+            }
+            if let Some(why) = p.default.as_deref().and_then(|d| p.refuses(d)) {
+                r.error(&at, format!("the default does not fit: {why}"));
+            }
+            if !used.contains(&p.name) {
+                r.warn(&at, "no variable uses it");
+            }
         }
     }
 
@@ -957,6 +1067,47 @@ mod tests {
             assert!(found.iter().any(|f| f.path == at), "{at}: {found:?}");
         }
         assert_eq!(found.iter().filter(|f| f.path == "domain.branch").count(), 2);
+    }
+
+    #[test]
+    fn parameters_are_checked() {
+        let mut v = example();
+        v["parameters"] = json!([
+            {"name": "LOG_LEVEL", "description": "How much the web service writes", "default": "info", "choices": ["debug", "info"]},
+            {"name": "STRIPE_KEY", "secret": true}
+        ]);
+        v["services"][3]["variables"][0]["value"] = json!("level ${{ parameters.LOG_LEVEL }}");
+        v["services"][2]["variables"][0] = json!({"key": "KEY", "alias": "parameters.STRIPE_KEY"});
+        let spec: Spec = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(spec.check(), vec![]);
+        assert_eq!(serde_json::from_value::<Spec>(serde_json::to_value(&spec).unwrap()).unwrap(), spec);
+        assert!(!serde_json::to_string(&serde_json::from_value::<Spec>(example()).unwrap()).unwrap().contains("parameters"), "absent when there are none");
+
+        let broken = |pointer: &str, value: Value, at: &str, says: &str| {
+            let mut v = v.clone();
+            *v.pointer_mut(pointer).unwrap() = value;
+            let found = errors(v);
+            assert!(found.iter().any(|f| f.path == at && f.message.contains(says)), "{pointer}: {found:?}");
+        };
+        broken("/parameters/0/default", json!("trace"), "parameters.LOG_LEVEL", "one of debug, info");
+        broken("/parameters/1/name", json!("LOG_LEVEL"), "parameters.LOG_LEVEL", "another parameter");
+        broken("/parameters/1/name", json!("1KEY"), "parameters.1KEY", "does not start with a digit");
+        broken("/parameters/1", json!({"name": "STRIPE_KEY", "secret": true, "default": "sk_live"}), "parameters.STRIPE_KEY", "no default");
+        broken("/parameters/0/choices", json!(["info", "info"]), "parameters.LOG_LEVEL", "choices are different");
+        broken("/services/3/variables/0/value", json!("${{ parameters.GONE }}"), "services.web.variables.MOCK", "no parameter 'GONE'");
+
+        let mut agent = spec.clone();
+        agent.forget_parameters();
+        assert!(agent.parameters.is_empty() && agent.check().iter().all(|f| f.severity != Severity::Error), "{:?}", agent.check());
+        let written = serde_json::to_string(&agent).unwrap();
+        assert!(!written.contains("parameters"), "{written}");
+        assert_eq!(agent.services[3].variables()[1..], spec.services[3].variables()[1..], "other variables stay");
+
+        let mut unused = v.clone();
+        unused["parameters"][0]["name"] = json!("UNUSED");
+        unused["services"][3]["variables"][0]["value"] = json!("x");
+        let found = serde_json::from_value::<Spec>(unused).unwrap().check();
+        assert!(matches!(&found[..], [f] if f.severity == Severity::Warning && f.path == "parameters.UNUSED"), "{found:?}");
     }
 
     #[test]

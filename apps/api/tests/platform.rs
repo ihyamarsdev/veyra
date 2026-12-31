@@ -1416,6 +1416,50 @@ async fn an_older_agent_keeps_working() {
     assert_eq!(hand.until(known, |o, _| !o.is_null()).await.0["outcome"], "done");
 }
 
+/// Parameters are asked once per environment, checked, and kept: plain ones in its spec, secret ones apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn parameters_of_a_blueprint() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let spec = json!({
+        "parameters": [{"name": "LEVEL", "choices": ["debug", "info"], "default": "info"}, {"name": "REGION"}, {"name": "TOKEN", "secret": true}],
+        "services": [{"name": "web", "type": "container", "image": {"repository": "web", "tag": "v1"}, "port": 80, "exposure": "public", "variables": [
+            {"key": "LOG", "alias": "parameters.LEVEL"}, {"key": "WHERE", "value": "eu-${{ parameters.REGION }}"}, {"key": "AUTH", "alias": "parameters.TOKEN"}]}],
+        "stages": [{"name": "All", "services": ["web"]}]});
+    let b = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": "asks", "name": "Asks", "application_id": s.app, "spec": spec})).await);
+    s.owner.post(&format!("/blueprints/{b}/publish"), json!({"draft_revision": 1})).await;
+    behind_an_agent(&p, &s).await;
+    let path = format!("/blueprints/{b}/clone");
+    let send = async |body: Value| { let (code, v) = s.owner.send(Method::POST, &path, body).await; (code, v["error"]["message"].as_str().unwrap_or_default().to_owned(), v) };
+
+    for (body, says) in [
+        (json!({"name": "a", "deploy": false}), "give values for parameters REGION, TOKEN"),
+        (json!({"name": "a", "deploy": false, "parameters": {"REGION": "west"}}), "give a value for parameter TOKEN"),
+        (json!({"name": "a", "deploy": false, "parameters": {"REGION": "west", "TOKEN": "t", "LEVEL": "trace"}}), "one of debug, info"),
+        (json!({"name": "a", "deploy": false, "parameters": {"REGION": "west", "TOKEN": "t", "GONE": "x"}}), "no parameter GONE"),
+    ] {
+        let (code, why, _) = send(body.clone()).await;
+        assert!(code == 422 && why.contains(says), "{body}: {code} {why}");
+    }
+    let (code, _, one) = send(json!({"name": "one", "deploy": false, "parameters": {"REGION": "west", "TOKEN": "hush-hush"}})).await;
+    assert_eq!(code, 201, "{one}");
+    assert!(!one.to_string().contains("hush"), "{one}");
+    let kept: Value = sqlx::query_scalar("select spec::jsonb -> 'parameters' from environments where id = $1::uuid").bind(id(&one)).fetch_one(&p.db).await.unwrap();
+    assert_eq!(kept, json!([{"name": "LEVEL", "choices": ["debug", "info"], "default": "info"}, {"name": "REGION", "default": "west"}, {"name": "TOKEN", "secret": true}]));
+    let secrets: Vec<(String, String, String)> = sqlx::query_as("select service, key, value_encrypted from environment_secrets where environment_id = $1::uuid").bind(id(&one)).fetch_all(&p.db).await.unwrap();
+    assert_eq!(secrets.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect::<Vec<_>>(), [("#parameters", "TOKEN")]);
+    assert!(!secrets[0].2.contains("hush"));
+
+    // An operation is stored whole and resolved when it is sent: with the values, without the parameters.
+    let (_, _, two) = send(json!({"name": "two", "parameters": {"REGION": "north", "TOKEN": "t0k", "LEVEL": "debug"}})).await;
+    // Stored as the worker stores it: the spec whole, the values left for later.
+    let spec: Value = sqlx::query_scalar("select spec::jsonb from environments where id = $1::uuid").bind(id(&two)).fetch_one(&p.db).await.unwrap();
+    let stored = json!({"kind": "run_job", "slot": {"namespace": "n", "uid": "u"}, "job": "x", "plan": {"spec": spec, "images": {}, "hostnames": {}, "values": {}}});
+    let sent = serde_json::to_value(p.engine.assemble(id(&two).parse().unwrap(), stored).await.unwrap()).unwrap();
+    assert_eq!(sent["plan"]["values"]["web"], json!({"variables": {"LOG": "debug", "WHERE": "eu-north"}, "secrets": {"AUTH": "t0k"}}));
+    assert!(sent["plan"]["spec"].get("parameters").is_none(), "{}", sent["plan"]["spec"]);
+}
+
 /// What a clone gets, and what is refused, without anything running.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloning_a_blueprint() {

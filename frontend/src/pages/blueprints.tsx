@@ -7,6 +7,7 @@ import { call, can, useAct, useBlueprints, useCatalog, useGet, type Application,
 import { Canvas } from '../canvas'
 import { put, reorder } from '../edit'
 import { CloneForm } from './clone'
+import { Parameters } from './parameters'
 import { Changes, CompareVersions } from './compare'
 import { AddService, ServiceActions, SettingsForm, StageForm, saving } from './service'
 import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
@@ -237,7 +238,7 @@ function Editor({ blueprint, editable }: { blueprint: Blueprint; editable: boole
         {stale && changed && <p role="alert" className="rounded-lg bg-raise px-3.5 py-2.5 text-warn">Someone else saved this blueprint. Copy your changes, then discard them to continue from the new draft.</p>}
         {check.data && (check.data.length ? <Findings rows={check.data} /> : <p className="rounded-lg bg-ok-soft px-3.5 py-2.5 text-ok">Everything checks out.</p>)}
         <div className="panel p-4 text-quiet"><p className="mb-2 font-medium text-ink">References</p><p>A variable can point to another service, and follows it into every environment:</p>
-          <ul className="mt-2 space-y-1">{['services.<name>.host', 'services.<name>.internal_url', 'services.<database>.connection_url', 'environment.public_url', 'deployment.commit_sha'].map((r) => <li key={r}><code className="text-xs">{r}</code></li>)}</ul>
+          <ul className="mt-2 space-y-1">{['services.<name>.host', 'services.<name>.internal_url', 'services.<database>.connection_url', 'environment.public_url', 'deployment.commit_sha', 'parameters.<name>'].map((r) => <li key={r}><code className="text-xs">{r}</code></li>)}</ul>
           <p className="mt-3">Never write a password here. Use <code className="text-xs">generated</code>, or <code className="text-xs">secret_ref</code> with a connection of the project. The connection <code className="text-xs">application</code> stands for the variables kept in Veyra: the application's, its project's and the organization's.</p></div>
       </div>
     </div>
@@ -284,7 +285,7 @@ function Opened({ b }: { b: Blueprint }) {
   const isDefault = project.data?.default_blueprint_id === b.id
   // Both sides come from the same server type, so equal content means equal text.
   const unpublished = versions.data && JSON.stringify(versions.data[0]?.spec) !== JSON.stringify(b.draft)
-  const tabs = ['Architecture', 'Stages', 'Settings', 'Definition', 'Versions']
+  const tabs = ['Architecture', 'Stages', 'Parameters', 'Settings', 'Definition', 'Versions']
   const tab = tabs.find((t) => t === params.get('tab')) ?? 'Architecture'
   const show = (service: string) => { setParams({ tab: 'Architecture' }, { replace: true }); setOpen(service) }
   return (
@@ -308,6 +309,7 @@ function Opened({ b }: { b: Blueprint }) {
           : <Empty icon={Layers} title="This blueprint is empty" action={may('update') && <AddService blueprint={b} />}>Add services, and they appear here with their connections.</Empty>)
           : <div className="h-full overflow-auto"><div className="px-4 py-6 sm:px-8">
             {tab === 'Stages' && <Stages blueprint={b} editable={may('update')} onOpen={show} />}
+            {tab === 'Parameters' && <Parameters blueprint={b} editable={may('update')} />}
             {tab === 'Settings' && <SettingsForm key={JSON.stringify([b.draft.domain, b.draft.lifecycle])} blueprint={b} editable={may('update')} />}
             {tab === 'Definition' && <Editor blueprint={b} editable={may('update')} />}
             {tab === 'Versions' && <div className="panel"><Loaded query={versions} empty={<Empty icon={Upload} title="Not published yet">Publishing the draft creates version 1.</Empty>}>{(rows) => <Rows>{rows.map((v) => <Row key={v.version} end={<><span className="text-quiet"><Ago t={v.created_at} /> by {person(v.created_by)}</span>{(rows.length > 1 || unpublished) && <Sheet wide title={`Version ${v.version}`} trigger={<Button small>Compare</Button>}><CompareVersions blueprint={b} versions={rows} version={v.version} /></Sheet>}{may('update') && JSON.stringify(v.spec) !== JSON.stringify(b.draft) && <Confirm small request={saving(b, v.spec)} success={`The draft is version ${v.version} again`} title={`Go back to version ${v.version}?`} text="The draft is replaced. Changes in it that were never published are lost. Nothing changes for new environments until you publish." action="Replace draft">Use as draft</Confirm>}</>}><p className="font-medium">Version {v.version}</p><p className="text-quiet">{v.note || `${v.spec.services.length} services`}</p></Row>)}</Rows>}</Loaded></div>}

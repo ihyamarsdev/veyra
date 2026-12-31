@@ -11,9 +11,11 @@ export type Container = Common & {
 export type Database = Common & { type: 'database'; engine: 'postgresql'; version: string; storage: { size: string; class?: string | null } }
 export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
 export type Service = Container | Database | Job
+/** Asked when an environment is made. In an environment's own spec, `default` is what was chosen. */
+export type Parameter = { name: string; description?: string; default?: string; choices?: string[]; secret?: boolean }
 export type Spec = {
   services: Service[]; stages: { name: string; services: string[] }[]
-  domain?: { pull_request: string; branch: string; named: string }; lifecycle?: { default_ttl?: string | null }
+  domain?: { pull_request: string; branch: string; named: string }; lifecycle?: { default_ttl?: string | null }; parameters?: Parameter[]
 }
 
 export type Node = { id: string; kind: 'gateway' | 'container' | 'db' | 'job'; name: string; type: string; meta: string; foot: string; note: string; hub?: boolean; column: number; /** Down against someone's will, or switched off. */ state?: 'down' | 'off' }

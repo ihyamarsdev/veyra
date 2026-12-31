@@ -333,7 +333,7 @@ impl Engine {
             },
             _ => {}
         }
-        Ok(action)
+        Ok(action.for_agent())
     }
 
     /// The image pinned by the digest the registry holds for it.
