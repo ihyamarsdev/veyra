@@ -55,6 +55,8 @@ jobs:
           if exists "$agent"; then proven "$agent"; docker pull "$agent"
           else build "$agent" --target agent; echo "AGENT_NEW=true" >> "$GITHUB_ENV"; fi
       # Before anything is pushed: a version that is out cannot be taken back.
+      - name: Install, upgrade and restore
+        run: scripts/test-install.sh "$WEB_TAG"
       - name: Scan platform image
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with: {image: "${{ env.WEB_TAG }}", fail-build: true, severity-cutoff: high, only-fixed: true}

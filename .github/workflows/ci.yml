@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -105,47 +106,15 @@ jobs:
   cli:
     uses: ./.github/workflows/cli.yml
 
+  # The slowest by far, so only the release does it. Run this workflow by hand to try it before, for example
+  # after changing the Dockerfile. A skipped job counts as passed where it is required.
   image:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with: {cosign-release: v3.1.5}
-      - run: docker build -t 127.0.0.1:5000/veyra:ci .
-      - name: Install and upgrade a signed local release
-        env:
-          COSIGN_PASSWORD: ""
-          VEYRA_VERSION: 0.0.0
-        run: |
-          docker run -d -p 127.0.0.1:5000:5000 registry:2
-          docker push 127.0.0.1:5000/veyra:ci
-          dir="$RUNNER_TEMP/releases/v$VEYRA_VERSION"
-          mkdir -p "$dir"
-          cp install.sh "$dir/"
-          echo "$VEYRA_VERSION" >"$dir/VERSION"
-          docker image inspect 127.0.0.1:5000/veyra:ci --format '{{index .RepoDigests 0}}' >"$dir/WEB_IMAGE"
-          sh scripts/sign-local.sh "$dir"
-          export VEYRA_RELEASES="file://$RUNNER_TEMP/releases" VEYRA_COSIGN_PUBLIC_KEY="$RUNNER_TEMP/cosign.pub"
-          test "127.0.0.1:5000/veyra@$(sh install.sh digest)" = "$(cat "$dir/WEB_IMAGE")"
-          VEYRA_PORT=8099 sh install.sh web >"$RUNNER_TEMP/first"
-          grep -q 'http://localhost:8099/#setup=' "$RUNNER_TEMP/first"
-          grep '^MASTER_KEY=' ~/.veyra/.env >"$RUNNER_TEMP/key"
-          sh install.sh web >/dev/null
-          grep -qxFf "$RUNNER_TEMP/key" ~/.veyra/.env
-          curl -fsS -o /dev/null http://localhost:8099/cli/veyra-linux-amd64
-          # A backup is worth what restoring it gives, the restricted logins included.
-          c() { docker compose -f ~/.veyra/compose.yaml "$@"; }
-          sql() { c exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U postgres "$@"; }
-          platform=$(sql -d veyra -c 'select id from platform')
-          c stop api worker scheduler
-          c exec -T postgres pg_dump -U postgres veyra >"$RUNNER_TEMP/veyra.sql"
-          sql -c 'drop database veyra' -c 'create database veyra'
-          sql -d veyra <"$RUNNER_TEMP/veyra.sql" >/dev/null
-          c run --rm -T --no-deps migrate
-          c up -d
-          timeout 60 sh -c 'until curl -fsS -o /dev/null http://localhost:8099/; do sleep 1; done'
-          test "$(sql -d veyra -c 'select id from platform')" = "$platform"
-          test "$(c ps -q --status running api worker scheduler | wc -l)" = 3
-          echo x >>"$dir/SHA256SUMS"
-          if sh install.sh web; then echo "::error::Accepted an invalid signature"; exit 1; fi
+      - run: docker build -t veyra:ci .
+      - run: scripts/test-install.sh veyra:ci

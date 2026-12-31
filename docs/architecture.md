@@ -65,7 +65,9 @@ Tests that need a cluster are skipped unless run through the scripts. `scripts/e
 
 The emulated EKS proves IAM, pulling images and isolation. It does not prove a real VPC, load balancer, DNS or certificate.
 
-CI runs the first three, clippy, both charts and the image build. Before a commit:
+CI runs the first three, clippy and both charts. The image is only built for a release, which installs, upgrades and restores it with `scripts/test-install.sh` before publishing. **After changing the `Dockerfile`, `install.sh` or what the build copies**, try it earlier with `gh workflow run CI --ref <branch>`.
+
+Before a commit:
 
 ```sh
 cargo clippy --workspace --all-targets -- -D warnings
