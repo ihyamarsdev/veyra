@@ -9,7 +9,7 @@ use veyra_core::{
     crypto::random_token,
     naming,
     policy::{Policy, Ttl},
-    resolve::{self, DATABASE_PASSWORD, PARAMETERS, Pairs},
+    resolve::{self, PARAMETERS, Pairs},
     spec::{Container, Hook, MAX_VALUE, Resources, Service, Severity, Spec, Variable},
 };
 use veyra_database::{Blueprint, Cluster, Environment, RegistryConnection, audit, fetch};
@@ -426,7 +426,7 @@ impl Engine {
         let mut secrets = p.secrets;
         for s in &p.spec.services {
             if let Service::Database(d) = s {
-                secrets.push((d.name.clone(), DATABASE_PASSWORD.into(), random_secret(40)));
+                secrets.push((d.name.clone(), d.engine.password_key().into(), random_secret(40)));
             }
             for (key, length) in s.variables().iter().filter_map(|v| Some((&v.key, v.generated?))) {
                 if !secrets.iter().any(|(service, k, _)| service == s.name() && k == key) {
@@ -536,8 +536,7 @@ impl Engine {
         let mut images = BTreeMap::new();
         for s in &spec.services {
             let (repository, tag, digest) = match s {
-                // shortcut: the mirror of PostgreSQL is always `postgres`, tagged with the version; make it a cluster setting when a team names it otherwise.
-                Service::Database(d) => ("postgres".to_owned(), d.version.clone(), None),
+                Service::Database(d) => (d.engine.repository().to_owned(), d.version.clone(), None),
                 Service::Container(Container { image, .. }) | Service::Job(veyra_core::spec::Job { image, .. }) => {
                     let image = match image.from.as_deref().and_then(|f| spec.service(f)) {
                         Some(Service::Container(c)) => &c.image,

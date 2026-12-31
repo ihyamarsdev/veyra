@@ -1,12 +1,10 @@
 //! Turns the variables of a spec into values for one environment. Whatever contains
 //! a secret, directly or through another variable, is a secret itself.
-use crate::spec::{Database, Part, Service, Spec};
+use crate::spec::{Database, Engine, Part, Service, Spec};
 use std::collections::BTreeMap;
 
-pub const POSTGRES_PORT: u16 = 5432;
-/// Name of the database and of its user. Every environment has a server of its own.
+/// Name of a PostgreSQL database and of its user. Every environment has servers of its own.
 pub const DATABASE_NAME: &str = "app";
-pub const DATABASE_PASSWORD: &str = "POSTGRES_PASSWORD";
 /// Stands in for a service where an environment keeps the values of its secret parameters.
 /// Not a service name, so it never meets one.
 pub const PARAMETERS: &str = "#parameters";
@@ -34,9 +32,11 @@ pub fn resolve(spec: &Spec, c: &Context) -> Result<BTreeMap<String, Values>, Str
     for s in &spec.services {
         let (mut plain, mut secret) = Values::default();
         if let Service::Database(d) = s {
-            secret.insert("POSTGRES_DB".into(), DATABASE_NAME.into());
-            secret.insert("POSTGRES_USER".into(), DATABASE_NAME.into());
-            secret.insert(DATABASE_PASSWORD.into(), password(d, c)?);
+            if d.engine == Engine::Postgresql {
+                secret.insert("POSTGRES_DB".into(), DATABASE_NAME.into());
+                secret.insert("POSTGRES_USER".into(), DATABASE_NAME.into());
+            }
+            secret.insert(d.engine.password_key().into(), password(d, c)?);
         } else {
             let added = c.own.keys().filter(|(service, _)| service == s.name()).map(|(_, key)| key);
             for key in s.variables().iter().map(|v| &v.key).chain(added) {
@@ -50,7 +50,7 @@ pub fn resolve(spec: &Spec, c: &Context) -> Result<BTreeMap<String, Values>, Str
 }
 
 fn password(d: &Database, c: &Context) -> Result<String, String> {
-    c.own.get(&(d.name.clone(), DATABASE_PASSWORD.to_owned())).cloned().ok_or(format!("the password of {} is missing", d.name))
+    c.own.get(&(d.name.clone(), d.engine.password_key().to_owned())).cloned().ok_or(format!("the password of {} is missing", d.name))
 }
 
 fn variable(spec: &Spec, c: &Context, s: &Service, key: &str, depth: usize) -> Result<(String, bool), String> {
@@ -97,12 +97,17 @@ fn reference(spec: &Spec, c: &Context, s: &Service, path: &[String], depth: usiz
             (Some(Service::Container(t)), "port") => Ok((t.port.to_string(), false)),
             (Some(Service::Container(t)), "internal_url") => Ok((format!("http://{name}:{}", t.port), false)),
             (Some(Service::Container(_)), "public_url") => Ok((c.urls.get(name).ok_or_else(missing)?.clone(), false)),
-            (Some(Service::Database(_)), "port") => Ok((POSTGRES_PORT.to_string(), false)),
-            (Some(Service::Database(_)), "database" | "username") => Ok((DATABASE_NAME.into(), false)),
+            (Some(Service::Database(d)), "port") => Ok((d.engine.port().to_string(), false)),
+            (Some(Service::Database(Database { engine: Engine::Postgresql, .. })), "database" | "username") => Ok((DATABASE_NAME.into(), false)),
             (Some(Service::Database(d)), "password") => Ok((password(d, c)?, true)),
             // The password is made of characters that need no encoding.
             (Some(Service::Database(d)), "connection_url") => {
-                Ok((format!("postgres://{DATABASE_NAME}:{}@{name}:{POSTGRES_PORT}/{DATABASE_NAME}", password(d, c)?), true))
+                let (password, port) = (password(d, c)?, d.engine.port());
+                Ok((match d.engine {
+                    Engine::Postgresql => format!("postgres://{DATABASE_NAME}:{password}@{name}:{port}/{DATABASE_NAME}"),
+                    // Without a user, which some clients take for one of Redis' own.
+                    Engine::Redis => format!("redis://:{password}@{name}:{port}"),
+                }, true))
             }
             _ => Err(missing()),
         },
@@ -119,12 +124,14 @@ mod tests {
     fn secrets_stay_secret_through_references() {
         let spec: Spec = serde_json::from_value(json!({"services": [
             {"name": "db", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "1Gi"}},
+            {"name": "cache", "type": "database", "engine": "redis", "version": "8", "storage": {"size": "1Gi"}},
             {"name": "api", "type": "container", "image": {"repository": "api"}, "port": 81},
             {"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80, "exposure": "public", "variables": [
                 {"key": "URL", "alias": "services.db.connection_url"},
                 {"key": "DSN", "value": "${{ variables.URL }}?sslmode=disable"},
                 {"key": "API", "value": "${{ services.api.internal_url }}/v1 for ${{ environment.name }}"},
                 {"key": "SELF", "alias": "services.web.public_url"},
+                {"key": "CACHE", "alias": "services.cache.connection_url"},
                 {"key": "KEY", "secret_ref": {"connection": "vault", "name": "K"}},
                 {"key": "SALT", "generated": 16},
                 {"key": "MODE", "value": "a"}]}]})).unwrap();
@@ -132,15 +139,16 @@ mod tests {
         let mut c = Context {
             facts: [("environment.name".to_owned(), "one".to_owned())].into(),
             urls: [("web".to_owned(), "https://one.test".to_owned())].into(),
-            own: [(pair("db", DATABASE_PASSWORD), "pw".to_owned()), (pair("web", "SALT"), "s".into()), (pair("web", "MODE"), "hidden".into()), (pair("web", "EXTRA"), "x".into())].into(),
+            own: [(pair("db", "POSTGRES_PASSWORD"), "pw".to_owned()), (pair("cache", "REDIS_PASSWORD"), "rw".into()), (pair("web", "SALT"), "s".into()), (pair("web", "MODE"), "hidden".into()), (pair("web", "EXTRA"), "x".into())].into(),
             external: [(pair("vault", "K"), "k".to_owned())].into(),
         };
         let all = resolve(&spec, &c).unwrap();
         let (plain, secret) = &all["web"];
         assert_eq!(json!(plain), json!({"API": "http://api:81/v1 for one", "SELF": "https://one.test"}));
-        assert_eq!(json!(secret), json!({"DSN": "postgres://app:pw@db:5432/app?sslmode=disable", "URL": "postgres://app:pw@db:5432/app",
+        assert_eq!(json!(secret), json!({"DSN": "postgres://app:pw@db:5432/app?sslmode=disable", "URL": "postgres://app:pw@db:5432/app", "CACHE": "redis://:rw@cache:6379",
             "KEY": "k", "SALT": "s", "MODE": "hidden", "EXTRA": "x"}), "an override replaces or adds");
-        assert_eq!(all["db"].1[DATABASE_PASSWORD], "pw");
+        assert_eq!(all["db"].1["POSTGRES_PASSWORD"], "pw");
+        assert_eq!(json!(all["cache"].1), json!({"REDIS_PASSWORD": "rw"}));
         c.external.clear();
         assert_eq!(resolve(&spec, &c).unwrap_err(), "web.KEY: vault has no secret K");
     }

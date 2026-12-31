@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { blank, browser, drop, fromFields, line, put, reorder, stageOf, toFields, users, words } from './edit.ts'
+import { blank, browser, drop, fromFields, line, put, references, reorder, stageOf, toFields, users, words } from './edit.ts'
 import { compare } from './compare.ts'
-import { starter } from './spec.ts'
+import { graph, starter } from './spec.ts'
 
 const plain = (v) => JSON.parse(JSON.stringify(v))
 const find = (spec, name) => spec.services.find((s) => s.name === name)
@@ -40,9 +40,20 @@ test('a new name is followed everywhere', () => {
   assert.equal(find(put(s, 'shop', { ...find(s, 'shop'), name: 'web' }, 'Application'), 'migrate').image.from, 'web')
 })
 
+test('databases of each kind are offered under their own name', () => {
+  let s = starter('shop')
+  s = put(s, null, blank(s, 'redis'), 'Infrastructure')
+  assert.deepEqual([find(s, 'redis').version, s.stages[0].services], ['8', ['postgres', 'redis']])
+  assert.deepEqual(references(s).filter((r) => r.startsWith('services.redis.')), ['connection_url', 'host', 'port', 'password'].map((a) => `services.redis.${a}`))
+  const web = blank(s, 'container'), job = blank(s, 'job')
+  assert.deepEqual(web.variables, [{ key: 'DATABASE_URL', alias: 'services.postgres.connection_url' }, { key: 'REDIS_URL', alias: 'services.redis.connection_url' }])
+  assert.deepEqual([job.depends_on, job.exclusive], [['postgres', 'redis'], 'postgres'])
+  assert.equal(graph(s).nodes.find((n) => n.id === 'redis').note, 'TCP · 6379')
+})
+
 test('services find their stage, and leave it', () => {
   let s = { services: [], stages: [] }
-  for (const kind of ['container', 'job', 'database']) { const x = blank(s, kind); s = put(s, null, x, toFields(s, x).stage) }
+  for (const kind of ['container', 'job', 'postgresql']) { const x = blank(s, kind); s = put(s, null, x, toFields(s, x).stage) }
   assert.deepEqual(s.stages.map((x) => [x.name, x.services]), [['Infrastructure', ['postgres']], ['Initialization', ['migrate']], ['Application', ['web']]])
   const job = find(s, 'migrate')
   assert.deepEqual(put(s, 'migrate', { ...job, hooks: ['before_delete'] }, 'Initialization').stages[1].services, [], 'it no longer runs in a deployment')

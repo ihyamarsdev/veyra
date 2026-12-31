@@ -23,7 +23,7 @@ Use the agent unless you have a reason not to.
 - **NetworkPolicy that is enforced** by the cluster's network plugin.
 - **An `https://` address of Veyra** that the cluster can reach.
 - **The agent's image** in your registry, and the chart `deploy/helm/veyra-agent`.
-- For databases: a **StorageClass** with the reclaim policy `Delete`, and a copy of the `postgres` image in ECR.
+- For databases: a **StorageClass** with the reclaim policy `Delete`, and a copy of the `postgres` or `redis` image in ECR.
 
 To copy the published amd64 agent, [verify the release](getting-started.md#installer) first. In that directory, check `AGENT_IMAGE` against the verified manifest before pulling it. Set `DEST` to your ECR repository and tag:
 
@@ -84,7 +84,7 @@ Changing the chart's values or version calls for a new verification. Veyra runs 
 | `workloads.nodeSelector` | none | Set `kubernetes.io/arch` if nodes mix amd64 and arm64 |
 | `workloads.maxReplicas`, `maxCpu`, `maxMemory` | 2, 1, 1Gi | Limits per container |
 | `databases.storageClasses` | none | None means no databases |
-| `databases.runAsUser` | 999 | 70 for Alpine images |
+| `databases.runAsUser` | 999 | The user of PostgreSQL: 70 for Alpine images. Redis is always 999 |
 | `network.egressCidrs` | none | Destinations previews may reach. Everything else is blocked, the internet included |
 | `verification.stagingEndpoints` | none | `host:port` that previews must not reach |
 | `verification.gatewayAddress` | none | Set it if Pods cannot use the Gateway's public address |
@@ -117,7 +117,7 @@ provisioner:
 - If a quota is lowered below current use, what runs keeps running, but new Pods cannot start until there is room.
 - `workloads.maxCpu` and `workloads.maxMemory` still limit each container.
 
-Veyra adds up the `resources` of all containers and the database of an environment, then picks the **smallest free namespace that is large enough**. If one that fits is in use, the environment waits. If none is large enough, the deployment fails at once and says what is missing. Jobs are not counted, so leave room for heavy migrations.
+Veyra adds up the `resources` of all containers and databases of an environment, then picks the **smallest free namespace that is large enough**. If one that fits is in use, the environment waits. If none is large enough, the deployment fails at once and says what is missing. Jobs are not counted, so leave room for heavy migrations.
 
 This needs agent 0.3.2 or newer.
 

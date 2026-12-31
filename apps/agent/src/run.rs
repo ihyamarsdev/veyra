@@ -1,11 +1,11 @@
 //! Carries out plans: services in order, jobs once, and the way back to an empty namespace.
 use crate::{
     cluster::{Cluster, routes},
-    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, POSTGRES_PORT, SERVICE_LABEL, Task, Work, database, job_name, jobs, keepsake, storage_class, tasks},
+    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, jobs, keepsake, storage_class, tasks},
 };
 use chrono::Utc;
 use veyra_agent_protocol::{Plan, Step, StepStatus};
-use veyra_core::spec::{Container, Exposure, Hook, Job, ProbeKind, Service as SpecService};
+use veyra_core::spec::{Container, Database, Exposure, Hook, Job, ProbeKind, Service as SpecService};
 use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, Rollout, apply, opaque, restarted, rollout, waiting};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use k8s_openapi::api::{
@@ -158,7 +158,7 @@ impl Run<'_> {
     async fn task(&self, t: &Task<'_>) -> Result<(), String> {
         match t.work {
             Work::Start(SpecService::Container(c)) => self.container(c).await,
-            Work::Start(SpecService::Database(_)) => self.database().await,
+            Work::Start(SpecService::Database(d)) => self.database(d).await,
             Work::Start(SpecService::Job(_)) => Err("a job is not started".into()),
             Work::Job(j, hook) => self.job(j, Some(hook)).await,
             Work::Prune => self.prune().await,
@@ -179,8 +179,7 @@ impl Run<'_> {
     /// Refuses what would lose a database, or leave its disk behind later.
     async fn keeps_data(&self) -> Result<(), String> {
         let c = self.cluster;
-        let wanted = database(self.plan());
-        if let Some(d) = wanted {
+        for d in self.plan().spec.databases() {
             let class = storage_class(&c.config, d);
             let found = persist(|| async { Ok(Api::<StorageClass>::all(c.client.clone()).get(class).await?) }).await?;
             if found.reclaim_policy.is_some_and(|p| p != "Delete") {
@@ -188,13 +187,13 @@ impl Run<'_> {
             }
         }
         for s in persist(|| async { c.owned_by::<StatefulSet>(self.namespace, self.objects.environment).await }).await? {
-            let Some(d) = wanted.filter(|d| d.name == s.name_any()) else {
+            let Some(d) = self.plan().spec.databases().find(|d| d.name == s.name_any()) else {
                 // shortcut: always refused; let the plan say so once Veyra asks for database.delete.
                 return Err(format!("removing the database {} would delete its data; create a new environment", s.name_any()));
             };
             let (old, new) = (s.annotations().get(DATABASE_ANNOTATION), self.objects.database_shape(d));
             if old.is_some_and(|old| *old != new) {
-                return Err(format!("the version and storage of {} cannot change once it has data; create a new environment", d.name));
+                return Err(format!("the engine, version and storage of {} cannot change once it has data; create a new environment", d.name));
             }
         }
         Ok(())
@@ -212,10 +211,9 @@ impl Run<'_> {
         Ok(())
     }
 
-    async fn database(&self) -> Result<(), String> {
+    async fn database(&self, d: &Database) -> Result<(), String> {
         let (k, ns) = (self.cluster, self.namespace);
-        let Some(d) = database(self.plan()) else { return Ok(()) };
-        let (service, set) = (self.objects.service(&d.name, POSTGRES_PORT), self.objects.database(d));
+        let (service, set) = (self.objects.service(&d.name, d.engine.port()), self.objects.database(d));
         persist(|| async { apply(&k.api::<Service>(ns), &d.name, service.clone()).await }).await?;
         persist(|| async { apply(&k.api::<StatefulSet>(ns), &d.name, set.clone()).await }).await?;
         self.ready(&d.name, || async { k.rollout_set(ns, &d.name).await }).await
@@ -300,7 +298,7 @@ impl Run<'_> {
         let container = |name: &str| matches!(spec.service(name), Some(SpecService::Container(_)));
         persist(|| async { k.delete_where(&routes(&k.client, ns), env, |n| !self.plan().hostnames.contains_key(n) || !container(n)).await }).await?;
         persist(|| async { k.delete_where(&k.api::<Deployment>(ns), env, |n| !container(n)).await }).await?;
-        persist(|| async { k.delete_where(&k.api::<Service>(ns), env, |n| !container(n) && database(self.plan()).is_none_or(|d| d.name != n)).await }).await
+        persist(|| async { k.delete_where(&k.api::<Service>(ns), env, |n| !container(n) && spec.databases().all(|d| d.name != n)).await }).await
     }
 
     /// Through the gateway, like a visitor. The agent has no other way in: the network policy
@@ -404,7 +402,7 @@ impl Cluster {
         notes
     }
 
-    /// Nothing runs afterwards; volumes, values and routes stay. The database goes last.
+    /// Nothing runs afterwards; volumes, values and routes stay. Databases go last.
     pub async fn stop(&self, ns: &str, env: Uuid) -> Result<(), String> {
         self.settle_jobs(ns, env, false).await?;
         let zero = json!({"spec": {"replicas": 0}});

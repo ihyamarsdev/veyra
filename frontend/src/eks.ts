@@ -50,7 +50,7 @@ workloads:
 # With both amd64 and arm64 nodes, images for one of them need:
 #   nodeSelector: {kubernetes.io/arch: amd64}
 # For previews with a database, name a storage class whose reclaim policy is Delete, and add your
-# mirror of the postgres image to allowedImages.
+# mirror of the postgres or redis image to allowedImages.
 databases:
   storageClasses: []
 verification:

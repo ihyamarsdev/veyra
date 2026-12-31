@@ -8,7 +8,8 @@ export type Container = Common & {
   type: 'container'; image: Image; port: number; replicas?: number; command?: string[]; args?: string[]; run_as_user?: number; required?: boolean; exposure?: 'public' | 'internal'
   health?: { verify?: { path: string; expected_status?: number[] }; startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; depends_on?: string[]
 }
-export type Database = Common & { type: 'database'; engine: 'postgresql'; version: string; storage: { size: string; class?: string | null } }
+export type Engine = 'postgresql' | 'redis'
+export type Database = Common & { type: 'database'; engine: Engine; version: string; storage: { size: string; class?: string | null } }
 export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
 export type Service = Container | Database | Job
 /** Asked when an environment is made. In an environment's own spec, `default` is what was chosen. */
@@ -21,11 +22,17 @@ export type Spec = {
 export type Node = { id: string; kind: 'gateway' | 'container' | 'db' | 'job'; name: string; type: string; meta: string; foot: string; note: string; hub?: boolean; column: number; /** Down against someone's will, or switched off. */ state?: 'down' | 'off' }
 export type Edge = { from: string; to: string; label: string; dashed?: boolean; /** Nothing passes through it now. */ still?: boolean }
 
+/** What sets the kinds of database apart. The newest version comes first. */
+export const engines: Record<Engine, { label: string; port: number; versions: string[]; offers: string[] }> = {
+  postgresql: { label: 'PostgreSQL', port: 5432, versions: ['17', '16', '15', '14'], offers: ['connection_url', 'host', 'port', 'database', 'username', 'password'] },
+  redis: { label: 'Redis', port: 6379, versions: ['8', '7'], offers: ['connection_url', 'host', 'port', 'password'] },
+}
+
 export const hookName = (h: string) => { const s = h.replace('_', ' '); return s[0].toUpperCase() + s.slice(1) }
 export const imageName = (i: Image) => (i.from ? `Same as ${i.from}` : `${i.repository ?? '?'}${i.digest ? `@${i.digest.slice(0, 15)}…` : `:${i.tag?.includes('deployment.commit_sha') || !i.tag ? 'commit' : i.tag}`}`)
 export const dependsOn = (s: Service) => (s.type === 'database' ? [] : s.depends_on ?? [])
 export const variablesOf = (s: Service) => (s.type === 'database' ? [] : s.variables ?? [])
-const portOf = (s: Service) => (s.type === 'database' ? 5432 : s.type === 'container' ? s.port : undefined)
+const portOf = (s: Service) => (s.type === 'database' ? engines[s.engine].port : s.type === 'container' ? s.port : undefined)
 
 /** Services named by a variable, whether as an alias or inside a value. */
 const referred = (v: Variable) => [...`${v.alias ?? ''} ${v.value ?? ''}`.matchAll(/services\.([a-z0-9-]+)\./g)].map((m) => m[1])
@@ -44,7 +51,7 @@ export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
         edges.push({ from: `gateway:${s.name}`, to: s.name, label: 'HTTPS' })
       }
     } else if (s.type === 'database') {
-      nodes.push({ id: s.name, kind: 'db', name: s.name, type: `PostgreSQL ${s.version}`, meta: `${s.storage.size} · Persistent`, foot: stage(s.name), note: 'TCP · 5432', column: 2 })
+      nodes.push({ id: s.name, kind: 'db', name: s.name, type: `${engines[s.engine].label} ${s.version}`, meta: `${s.storage.size} · Persistent`, foot: stage(s.name), note: `TCP · ${engines[s.engine].port}`, column: 2 })
     } else {
       nodes.push({ id: s.name, kind: 'job', name: s.name, type: 'Lifecycle job', meta: s.command?.join(' ') || imageName(s.image), foot: s.hooks.includes('before_deploy') ? stage(s.name) : 'On its own', note: s.hooks[0] ? hookName(s.hooks[0]) : 'Never', column: 0 })
     }

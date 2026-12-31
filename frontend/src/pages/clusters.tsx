@@ -105,7 +105,7 @@ function RepositoriesForm({ registry }: { registry: Registry }) {
   const [v, bind] = useFields({ repositories: registry.repositories })
   return (
     <Form request={['PATCH', `/registries/${registry.id}`, v]} submit="Save" success="Saved. Apply the new Terraform, then test">
-      <Tags label="Repositories" hint="The role in AWS and the agent's allowed images need the same names. Databases need one called postgres." {...bind('repositories')} />
+      <Tags label="Repositories" hint="The role in AWS and the agent's allowed images need the same names. Databases need one called postgres or redis." {...bind('repositories')} />
     </Form>
   )
 }

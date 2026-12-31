@@ -15,8 +15,8 @@ const MAX_CHOICES: usize = 50;
 pub const MAX_VALUE: usize = 32 * 1024;
 /// Leaves room in a DNS label for what Kubernetes appends to Job and Pod names.
 const MAX_NAME: usize = 30;
-// shortcut: one list for every installation, move it to the cluster's settings when two clusters differ.
-const POSTGRES: &[&str] = &["14", "15", "16", "17"];
+/// As many volumes as the agent's chart lets a namespace have.
+const MAX_DATABASES: usize = 4;
 const DOMAIN_VARIABLES: &[&str] =
     &["pr_number", "branch_slug", "environment_name", "project_name", "service_name", "blueprint_name"];
 
@@ -255,6 +255,44 @@ pub enum Exposure {
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     Postgresql,
+    Redis,
+}
+
+impl Engine {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Postgresql => "PostgreSQL",
+            Self::Redis => "Redis",
+        }
+    }
+    // shortcut: one list for every installation, move it to the cluster's settings when two clusters differ.
+    pub fn versions(self) -> &'static [&'static str] {
+        match self {
+            Self::Postgresql => &["14", "15", "16", "17"],
+            Self::Redis => &["7", "8"],
+        }
+    }
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Postgresql => 5432,
+            Self::Redis => 6379,
+        }
+    }
+    /// What the mirror of its official image is called in the cluster's registry, tagged with the version.
+    // shortcut: always these names; make them a cluster setting when a team names a mirror otherwise.
+    pub fn repository(self) -> &'static str {
+        match self {
+            Self::Postgresql => "postgres",
+            Self::Redis => "redis",
+        }
+    }
+    /// The variable its password is given in, and kept under.
+    pub fn password_key(self) -> &'static str {
+        match self {
+            Self::Postgresql => "POSTGRES_PASSWORD",
+            Self::Redis => "REDIS_PASSWORD",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -440,7 +478,8 @@ impl Service {
         match self {
             Self::Container(c) if c.exposure == Exposure::Public => &["host", "port", "internal_url", "public_url"],
             Self::Container(_) => &["host", "port", "internal_url"],
-            Self::Database(_) => &["host", "port", "database", "username", "password", "connection_url"],
+            Self::Database(Database { engine: Engine::Postgresql, .. }) => &["host", "port", "database", "username", "password", "connection_url"],
+            Self::Database(Database { engine: Engine::Redis, .. }) => &["host", "port", "password", "connection_url"],
             Self::Job(_) => &[],
         }
     }
@@ -552,6 +591,13 @@ impl Spec {
         self.services.iter().find(|s| s.name() == name)
     }
 
+    pub fn databases(&self) -> impl Iterator<Item = &Database> {
+        self.services.iter().filter_map(|s| match s {
+            Service::Database(d) => Some(d),
+            _ => None,
+        })
+    }
+
     pub fn parameter(&self, name: &str) -> Option<&Parameter> {
         self.parameters.iter().find(|p| p.name == name)
     }
@@ -602,8 +648,8 @@ impl Spec {
         self.check_order(&mut r);
         self.check_domain(&mut r);
         self.check_parameters(&mut r);
-        if self.services.iter().filter(|s| matches!(s, Service::Database(_))).count() > 1 {
-            r.error("services", "an environment can hold one database");
+        if self.databases().count() > MAX_DATABASES {
+            r.error("services", format!("an environment can hold at most {MAX_DATABASES} databases"));
         }
         if !self.services.is_empty() && self.public().next().is_none() {
             r.warn("services", "no service is public, so the environment has no preview URL");
@@ -612,7 +658,7 @@ impl Spec {
         r.0
     }
 
-    /// What it takes to run all containers and the database at once. `defaults` counts where nothing is set. Jobs
+    /// What it takes to run all containers and databases at once. `defaults` counts where nothing is set. Jobs
     /// are left out, as they mostly run while something else does not yet.
     pub fn demand(&self, defaults: &Resources) -> Quota {
         let (mut rc, mut rm, mut lc, mut lm) = (0, 0, 0, 0);
@@ -678,8 +724,8 @@ impl Spec {
                 }
             }
             Service::Database(d) => {
-                if !POSTGRES.contains(&d.version.as_str()) {
-                    r.error(format!("{at}.version"), format!("supported PostgreSQL versions are {}", POSTGRES.join(", ")));
+                if !d.engine.versions().contains(&d.version.as_str()) {
+                    r.error(format!("{at}.version"), format!("supported {} versions are {}", d.engine.label(), d.engine.versions().join(", ")));
                 }
                 if d.storage.class.as_ref().is_some_and(|c| !plain(c, b"-.")) {
                     r.error(format!("{at}.storage.class"), "not a storage class name");
@@ -955,6 +1001,23 @@ fn check_probe(name: &str, p: &Probe, at: &str, r: &mut Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_differ_by_engine() {
+        let errors = |services: serde_json::Value| -> Vec<String> {
+            let names: Vec<_> = services.as_array().unwrap().iter().map(|s| s["name"].clone()).collect();
+            let spec: Spec = serde_json::from_value(serde_json::json!({"services": services, "stages": [{"name": "All", "services": names}]})).unwrap();
+            spec.check().into_iter().filter(|f| f.severity == Severity::Error).map(|f| f.message).collect()
+        };
+        let db = |name: &str, engine: &str, version: &str| serde_json::json!({"type": "database", "name": name, "engine": engine, "version": version, "storage": {"size": "1Gi"}});
+        let web = |alias: &str| serde_json::json!({"type": "container", "name": "web", "image": {"repository": "web"}, "port": 80, "exposure": "public", "variables": [{"key": "A", "alias": alias}]});
+        assert_eq!(errors(serde_json::json!([db("db", "postgresql", "17"), db("cache", "redis", "8"), web("services.cache.connection_url")])), [""; 0]);
+        assert_eq!(errors(serde_json::json!([db("cache", "redis", "17"), web("services.cache.host")])), ["supported Redis versions are 7, 8"]);
+        assert_eq!(errors(serde_json::json!([db("cache", "redis", "8"), web("services.cache.username")])),
+            ["'services.cache.username': 'cache' has host, port, password, connection_url"]);
+        let many: Vec<_> = (0..5).map(|i| db(&format!("db{i}"), "redis", "8")).collect();
+        assert_eq!(errors(many.into()), ["an environment can hold at most 4 databases"]);
+    }
 
     #[test]
     fn demand_counts_what_runs_together() {

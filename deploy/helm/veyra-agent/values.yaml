@@ -30,9 +30,9 @@ pool:
     limits.cpu: "3"
     limits.memory: 4Gi
     pods: "10"
-    # One database per preview.
-    persistentvolumeclaims: "1"
-    requests.storage: 10Gi
+    # One volume per database, of which a preview has at most four.
+    persistentvolumeclaims: "4"
+    requests.storage: 20Gi
   containerDefaults:
     limits: {cpu: 500m, memory: 512Mi}
     requests: {cpu: 100m, memory: 128Mi}
@@ -54,7 +54,7 @@ provisioner:
 workloads:
   # registry/repository without a tag, for example
   # 123456789012.dkr.ecr.ap-southeast-3.amazonaws.com/storefront
-  # Include your mirror of the official postgres image if previews have databases.
+  # Include your mirrors of the official postgres and redis images if previews have such databases.
   allowedImages: []
   # Set kubernetes.io/arch when the cluster has nodes of more than one architecture and the images,
   # this agent's included, are not built for all of them. Example: {kubernetes.io/arch: amd64}
@@ -67,7 +67,7 @@ databases:
   # Storage classes with reclaimPolicy Delete, the default first. Empty: no databases.
   storageClasses: []
   maxStorage: 10Gi
-  runAsUser: 999              # postgres in the Debian image; 70 in the Alpine one
+  runAsUser: 999              # postgres in the Debian image; 70 in the Alpine one. Redis is always 999
 
 network:
   # Who may reach previews. Default: every pod in the Gateway's namespace. Set NetworkPolicy peers

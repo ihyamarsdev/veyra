@@ -44,7 +44,7 @@ The principles:
 | `crates/rbac`, `crates/auth` | Permissions; passwords, 2FA, SSO, workflow identities |
 | `crates/database`, `crates/job-queue` | Table types; the queue in PostgreSQL |
 | `crates/kubernetes`, `crates/github`, `crates/registry` | The only code that talks to each of them |
-| `crates/agent-protocol` | Messages between Veyra and the agent, now at version 3 |
+| `crates/agent-protocol` | Messages between Veyra and the agent, now at version 4 |
 | `frontend` | Dashboard: React, TypeScript, Vite, Tailwind |
 | `migrations` | SQL migrations, run by the processes when they start |
 | `integrations` | GitHub action and workflows |

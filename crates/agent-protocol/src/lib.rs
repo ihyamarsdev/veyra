@@ -4,13 +4,13 @@
 //! a manifest, a command for the cluster or a change of permissions, and the agent checks every
 //! field against its own configuration before acting.
 use chrono::{DateTime, Utc};
-use veyra_core::{policy::Quota, spec::{Resources, Spec}};
+use veyra_core::{policy::Quota, spec::{Engine, Resources, Spec}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Still served, so that agents can be upgraded after the control plane.
 pub const OLDEST_VERSION: u32 = 1;
 pub const HEARTBEAT_SECS: u64 = 30;
@@ -89,7 +89,7 @@ pub enum Action {
     RunJob { slot: Slot, plan: Plan, job: String },
     Restart {
         slot: Slot,
-        /// Everything but the database without it.
+        /// Everything but the databases without it.
         #[serde(default)]
         service: Option<String>,
     },
@@ -157,6 +157,7 @@ impl Action {
     /// The oldest protocol whose agents understand it.
     pub fn since(&self) -> u32 {
         match self {
+            Self::Apply { plan, .. } | Self::Start { plan, .. } | Self::RunJob { plan, .. } | Self::Cleanup { plan: Some(plan), .. } if plan.several_databases() => 4,
             Self::Pool { .. } => 3,
             Self::Apply { .. } | Self::Start { .. } | Self::Stop { .. } | Self::Cancel { .. } | Self::RunJob { .. } => 2,
             _ => 1,
@@ -206,9 +207,16 @@ pub struct Plan {
     /// For every public service.
     #[serde(default)]
     pub hostnames: BTreeMap<String, String>,
-    /// A database needs the secrets `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`.
+    /// PostgreSQL needs the secrets `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD`, Redis `REDIS_PASSWORD`.
     #[serde(default)]
     pub values: BTreeMap<String, Values>,
+}
+
+impl Plan {
+    /// Whether it has more than the one PostgreSQL that agents before protocol 4 know.
+    fn several_databases(&self) -> bool {
+        self.spec.databases().count() > 1 || self.spec.databases().any(|d| d.engine != Engine::Postgresql)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -395,6 +403,18 @@ mod tests {
             assert!(!passed(&[c(Verdict::Pass), c(v)]));
         }
         assert!(!passed(&[]));
+    }
+
+    #[test]
+    fn older_agents_get_one_postgresql_only() {
+        let db = |name: &str, engine: &str, version: &str| serde_json::json!({"name": name, "type": "database", "engine": engine, "version": version, "storage": {"size": "1Gi"}});
+        let since = |services: Value| {
+            let action = serde_json::json!({"kind": "start", "slot": {"namespace": "p1", "uid": "u"}, "expires_at": Utc::now(), "plan": {"spec": {"services": services}, "images": {}}});
+            serde_json::from_value::<Action>(action).unwrap().since()
+        };
+        assert_eq!(since(serde_json::json!([db("a", "postgresql", "17")])), 2);
+        assert_eq!(since(serde_json::json!([db("a", "redis", "8")])), 4);
+        assert_eq!(since(serde_json::json!([db("a", "postgresql", "17"), db("b", "postgresql", "17")])), 4);
     }
 
     #[test]

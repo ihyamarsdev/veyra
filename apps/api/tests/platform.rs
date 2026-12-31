@@ -1326,7 +1326,7 @@ async fn fake_aws() -> String {
             let q: Value = serde_json::from_str(&body).unwrap();
             let Some(id) = q["imageIds"].get(0) else { return (200, r#"{"imageDetails":[]}"#.into()) };
             let reference = id["imageDigest"].as_str().or(id["imageTag"].as_str()).unwrap();
-            let url = format!("http://127.0.0.1:5000/v2/{}/manifests/{reference}", q["repositoryName"].as_str().unwrap());
+            let url = format!("http://{}/v2/{}/manifests/{reference}", local_registry(), q["repositoryName"].as_str().unwrap());
             let accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json";
             let r = reqwest::Client::new().head(url).header("accept", accept).send().await.unwrap();
             return match r.headers().get("docker-content-digest").filter(|_| r.status().is_success()) {
@@ -1401,6 +1401,10 @@ async fn an_older_agent_keeps_working() {
     let slot = json!({"namespace": "p1", "uid": "u"});
     let mut hand = Hand { db: p.db.clone(), cluster, environment: Uuid::new_v4(), slot, generation: 0 };
     let new = hand.give("stop", json!({})).await;
+    let (outcome, _) = hand.until(new, |o, _| !o.is_null()).await;
+    assert!(outcome["outcome"] == "rejected" && outcome["reason"].as_str().unwrap().contains("newer agent"), "{outcome}");
+    let redis = json!({"plan": {"spec": {"services": [{"name": "cache", "type": "database", "engine": "redis", "version": "8", "storage": {"size": "1Gi"}}]}, "images": {}, "values": {"cache": {"secrets": {"REDIS_PASSWORD": "x"}}}}, "expires_at": Utc::now()});
+    let new = hand.give("start", redis).await;
     let (outcome, _) = hand.until(new, |o, _| !o.is_null()).await;
     assert!(outcome["outcome"] == "rejected" && outcome["reason"].as_str().unwrap().contains("newer agent"), "{outcome}");
     let known = hand.give("cleanup", json!({})).await;
@@ -1495,8 +1499,9 @@ async fn cloning_a_blueprint() {
     let p = Platform::start().await;
     let s = p.seed().await;
     let web = |more: Value| { let mut w = json!({"name": "web", "type": "container", "image": {"repository": "web", "tag": "v1"}, "port": 80, "exposure": "public"}); w.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); w };
-    let spec = json!({"services": [{"name": "db", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "1Gi"}}, web(json!({}))],
-        "stages": [{"name": "All", "services": ["db", "web"]}], "lifecycle": {"default_ttl": "500h"}});
+    let spec = json!({"services": [{"name": "db", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "1Gi"}},
+        {"name": "cache", "type": "database", "engine": "redis", "version": "8", "storage": {"size": "1Gi"}}, web(json!({}))],
+        "stages": [{"name": "All", "services": ["db", "cache", "web"]}], "lifecycle": {"default_ttl": "500h"}});
     let b = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": "full", "name": "Full", "application_id": s.app, "spec": spec})).await);
     let path = format!("/blueprints/{b}/clone");
     let send = async |body: Value| { let (code, v) = s.owner.send(Method::POST, &path, body).await; (code, v["error"]["message"].as_str().unwrap_or_default().to_owned(), v) };
@@ -1525,7 +1530,7 @@ async fn cloning_a_blueprint() {
     let hours = (one["expires_at"].as_str().unwrap().parse::<chrono::DateTime<Utc>>().unwrap() - Utc::now()).num_hours();
     assert_eq!(hours, 167, "the blueprint's wish is cut to the policy's maximum");
     let secrets: Vec<(String, String, String)> = sqlx::query_as("select service, key, value_encrypted from environment_secrets order by 1").fetch_all(&p.db).await.unwrap();
-    assert_eq!(secrets.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect::<Vec<_>>(), [("db", "POSTGRES_PASSWORD"), ("web", "KEY")]);
+    assert_eq!(secrets.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect::<Vec<_>>(), [("cache", "REDIS_PASSWORD"), ("db", "POSTGRES_PASSWORD"), ("web", "KEY")]);
     assert!(secrets.iter().all(|s| !s.2.contains("hush")));
     assert_eq!(send(json!({"name": "one"})).await.0, 409, "the name is taken");
     // A custom address is refused when taken; a generated one makes room.
@@ -2181,11 +2186,16 @@ async fn pull_request_from_label_to_cleanup(p: &Platform, owner: &Client, projec
     assert_eq!(veyra(p, own, &delete).await.0, 0);
 }
 
+/// The registry of scripts/e2e.sh, as this computer reaches it.
+fn local_registry() -> String {
+    std::env::var("E2E_LOCAL_REGISTRY").unwrap_or("127.0.0.1:5000".into())
+}
+
 /// The digest of an image in the test's registry; `variable` names it when that is not k3d's.
 async fn digest(variable: &str, image: &str) -> String {
     if let Ok(d) = std::env::var(variable) { return d; }
     let (repository, tag) = image.split_once(':').unwrap();
-    let r = reqwest::Client::new().head(format!("http://127.0.0.1:5000/v2/{repository}/manifests/{tag}"))
+    let r = reqwest::Client::new().head(format!("http://{}/v2/{repository}/manifests/{tag}", local_registry()))
         .header("accept", "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json").send().await.unwrap();
     r.headers()["docker-content-digest"].to_str().unwrap().to_owned()
 }
@@ -2242,6 +2252,8 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
         let out = Command::new("kubectl").args(["--kubeconfig", &std::env::var("E2E_KUBECONFIG").unwrap(), "-n", &namespace, "exec", "db-0", "--", "psql", "-U", "app", "-d", "app", "-tAc", query]).output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
+    let redis = format!("{ecr}/redis@{}", digest("E2E_REDIS_DIGEST", "redis:8").await);
+    let cache = |command: &str| k(&format!("exec cache-0 -- redis-cli --no-auth-warning -a hush-too {command}")).1.trim().to_owned();
     let (postgres, web) = (format!("{ecr}/postgres@{}", digest("E2E_POSTGRES_DIGEST", "postgres:17").await), format!("{ecr}/storefront@{}", digest("E2E_STOREFRONT_DIGEST", "storefront:v1").await));
     let job = |name: &str, hooks: Value, script: &str, more: Value| {
         let mut j = json!({"name": name, "type": "job", "image": {"repository": "postgres"}, "run_as_user": 70, "hooks": hooks, "timeout": "1m",
@@ -2265,13 +2277,15 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
                         job("bye", json!(["before_delete"]), &note("bye"), json!({})),
                         {"name": "web", "type": "container", "image": {"repository": "storefront"}, "port": 8080, "exposure": "public", "depends_on": ["migrate", "mock"],
                          "health": {"readiness": {"type": "http", "path": "/"}, "verify": {"path": "/", "expected_status": [200]}}},
+                        {"name": "cache", "type": "database", "engine": "redis", "version": "8", "storage": {"size": "64Mi"}, "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"cpu": "200m", "memory": "128Mi"}}},
                     ],
-                    "stages": [{"name": "Data", "services": ["db", "mock"]}, {"name": "Init", "services": ["migrate"]}, {"name": "App", "services": ["web"]}],
+                    "stages": [{"name": "Data", "services": ["db", "mock", "cache"]}, {"name": "Init", "services": ["migrate"]}, {"name": "App", "services": ["web"]}],
                 },
-                "images": {"db": postgres, "migrate": postgres, "wake": postgres, "seed": postgres, "bye": postgres, "mock": web, "web": web},
+                "images": {"db": postgres, "cache": redis, "migrate": postgres, "wake": postgres, "seed": postgres, "bye": postgres, "mock": web, "web": web},
                 "hostnames": {"web": "shop-one.preview.test"},
                 "values": {
                     "db": {"secrets": {"POSTGRES_DB": "app", "POSTGRES_USER": "app", "POSTGRES_PASSWORD": "hush-hush"}},
+                    "cache": {"secrets": {"REDIS_PASSWORD": "hush-too"}},
                     "migrate": url, "wake": url, "seed": url, "bye": url, "web": {"variables": {"MODE": mode}},
                 },
             },
@@ -2335,11 +2349,15 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     assert_eq!((k("get jobs -l veyra.dev/service=migrate -o jsonpath={.items[*].status.active}").1, sql("select count(*) from runs where what = 'forced'"), pods()), (String::new(), "0".into(), before_cancel));
     assert!(visit().await.contains("nginx"));
 
+    // Redis asks for its password, and keeps its data as well.
+    assert!(k("exec cache-0 -- redis-cli get kept").1.contains("NOAUTH"));
+    assert_eq!(cache("set kept yes"), "OK");
     // Stopped, only the data is left. Starting runs its own job instead of the migration.
     hand.done("stop", json!({})).await;
     assert_eq!((pods(), volume()), (String::new(), disk.clone()));
     hand.done("start", plan(&note("migrate"), "a")).await;
     assert_eq!((sql("select count(*) from runs where what = 'migrate'"), sql("select count(*) from runs where what = 'wake'"), volume()), ("2".into(), "1".into(), disk));
+    assert_eq!(cache("get kept"), "yes");
     hand.done("run_job", { let mut p = plan("true", "a"); p.as_object_mut().unwrap().remove("expires_at"); p["job"] = "seed".into(); p }).await;
     assert_eq!(sql("select count(*) from runs where what = 'seed'"), "3", "after two deployments and by hand");
 
@@ -2370,7 +2388,7 @@ async fn several_services(db: &PgPool, cluster: Uuid, ecr: &str) {
     assert_eq!(k("get deploy,sts,job,pod,pvc,svc,httproute -o name").1, "");
     assert_eq!(k("get secret,configmap -l veyra.dev/environment -o name").1, "");
     for _ in 0..60 {
-        if !kubectl(&format!("get pv {disk}")).0 { return; }
+        if kubectl(&format!("get pv --ignore-not-found -o name {disk}")).1.trim().is_empty() { return; }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     panic!("the volume {disk} is still there");
@@ -2561,7 +2579,7 @@ async fn on_an_agent_cluster() {
         "image": {"repository": format!("{ecr}/veyra-agent"), "digest": digest},
         "preview": {"domain": "preview.test", "scheme": "http"},
         "gateway": {"name": "shared", "namespace": "gateway-system"},
-        "workloads": {"allowedImages": [format!("{ecr}/storefront"), format!("{ecr}/postgres")], "nodeSelector": {"kubernetes.io/os": "linux"}},
+        "workloads": {"allowedImages": [format!("{ecr}/storefront"), format!("{ecr}/postgres"), format!("{ecr}/redis")], "nodeSelector": {"kubernetes.io/os": "linux"}},
         "databases": {"storageClasses": ["local-path"], "maxStorage": "1Gi", "runAsUser": 70},
         "network": {"ingressPeers": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}}]},
         "verification": {"stagingEndpoints": ["api.staging.svc.cluster.local:80"], "gatewayAddress": "traefik.kube-system.svc.cluster.local:80"},

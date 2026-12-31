@@ -36,7 +36,7 @@ pub struct Config {
     /// Where databases may keep their data, the default first. Empty: no databases here.
     pub storage_classes: Vec<String>,
     pub max_storage: Memory,
-    /// The user of the PostgreSQL image.
+    /// The user of the PostgreSQL image. That of Redis is the same in all its images.
     pub database_user: i64,
     pub offline_cleanup: bool,
     pub canary_image: String,

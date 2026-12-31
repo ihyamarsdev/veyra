@@ -34,9 +34,10 @@ k3d cluster list $name >/dev/null 2>&1 ||
 docker build -q --target agent -t 127.0.0.1:5000/veyra-agent:e2e . >/dev/null & build=$!
 (docker pull -q nginxinc/nginx-unprivileged:1.27-alpine >/dev/null; docker tag nginxinc/nginx-unprivileged:1.27-alpine 127.0.0.1:5000/storefront:v1) &
 (docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine >/dev/null; docker tag postgres:17-alpine 127.0.0.1:5000/postgres:17) &
+(docker image inspect redis:8-alpine >/dev/null 2>&1 || docker pull -q redis:8-alpine >/dev/null; docker tag redis:8-alpine 127.0.0.1:5000/redis:8) &
 wait $build   # a plain wait hides a failed build, and an old agent would be tested
 wait
-for i in veyra-agent:e2e storefront:v1 postgres:17; do docker push -q 127.0.0.1:5000/$i >/dev/null; done
+for i in veyra-agent:e2e storefront:v1 postgres:17 redis:8; do docker push -q 127.0.0.1:5000/$i >/dev/null; done
 
 docker rm -f $name-relay >/dev/null 2>&1 || true
 docker run -d --name $name-relay --network k3d-$name -p 127.0.0.1:57001:7001 \

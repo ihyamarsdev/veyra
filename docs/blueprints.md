@@ -1,6 +1,6 @@
 # Blueprints
 
-A blueprint is the recipe of an environment: containers, a database, jobs such as migrations, their order and their variables. One blueprint can make many separate environments.
+A blueprint is the recipe of an environment: containers, databases, jobs such as migrations, their order and their variables. One blueprint can make many separate environments.
 
 ![Blueprint](images/blueprint.png)
 
@@ -63,7 +63,7 @@ One environment can run with other replicas, CPU or memory than its blueprint sa
 
 ## Services
 
-For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, one of which may be a database.
+For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, up to four of which may be databases.
 
 ### Container
 
@@ -85,11 +85,18 @@ Probes take `type` (`http`, `https` or `tcp`), `path`, `port`, `initial_delay`, 
 
 ### Database
 
-PostgreSQL 14, 15, 16 or 17, with `storage.size` and optionally `storage.class`. Every environment gets an empty database with a random password. Version and size cannot be changed for an environment that exists.
+| `engine` | `version` | Image in your registry | Port |
+|---|---|---|---|
+| `postgresql` | `14`, `15`, `16` or `17` | `postgres` | 5432 |
+| `redis` | `7` or `8` | `redis` | 6379 |
+
+Both take `storage.size` and optionally `storage.class`. Every environment gets empty databases, each with a random password. Engine, version and size cannot be changed for an environment that exists. Redis writes every change to its disk.
+
+An environment can have up to four databases, such as PostgreSQL and Redis. Their storage together must fit the `requests.storage` of the [namespace's quota](clusters.md#cpu-and-memory-quota). Redis, or more than one database, needs an agent that speaks protocol 4; an older one refuses the deployment and says so.
 
 Its data survives redeploying, restarting and stopping, and goes when the environment does.
 
-The image comes from a repository called `postgres` in your registry, tagged with the version, for example `postgres:17`. Copy the official image there first.
+The image is tagged with the version, for example `postgres:17` or `redis:8`. Copy the official images there first.
 
 ### Job
 
@@ -146,7 +153,8 @@ Every variable uses exactly one of four sources:
 | About | Available |
 |---|---|
 | A container | `host`, `port`, `internal_url`, and `public_url` if it is public |
-| The database | `host`, `port`, `database`, `username`, `password`, `connection_url` |
+| A PostgreSQL database | `host`, `port`, `database`, `username`, `password`, `connection_url` |
+| A Redis database | `host`, `port`, `password`, `connection_url` |
 | The environment | `environment.id`, `environment.name`, `environment.public_url`, `environment.expires_at` |
 | The deployment | `deployment.commit_sha`, `deployment.branch`, `deployment.number` |
 | A parameter | `parameters.NAME` |

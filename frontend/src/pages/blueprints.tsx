@@ -10,7 +10,7 @@ import { CloneForm } from './clone'
 import { Parameters } from './parameters'
 import { Changes, CompareVersions } from './compare'
 import { AddService, ServiceActions, SettingsForm, StageForm, saving } from './service'
-import { dependsOn, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
+import { dependsOn, engines, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
 import { Act, Ago, Button, Chip, Choice, Confirm, Empty, Form, Loaded, Page, Problem, Row, Rows, Sheet, Skeleton, Text, Unavailable, cx, person, slugify, useFields, useShell } from '../ui'
 
 const target = (b: Blueprint) => ({ organization_id: b.organization_id, project_id: b.project_id, application_id: b.application_id })
@@ -69,7 +69,7 @@ function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; e
   const facts: [string, ReactNode][] = gateway
     ? [['Leads to', name], ['Pull requests', <code className="text-xs">{spec.domain?.pull_request}</code>], ['Branches', <code className="text-xs">{spec.domain?.branch}</code>], ['By name', <code className="text-xs">{spec.domain?.named}</code>]]
     : [['Type', { container: 'Container', database: 'Database', job: 'Lifecycle job' }[s.type]], ['Stage', stage ?? 'None'],
-      ...(s.type === 'database' ? [['Version', `PostgreSQL ${s.version}`], ['Storage', s.storage.size], ['Address inside', <code className="text-xs">{s.name}:5432</code>]] as [string, ReactNode][] : [['Image', <code className="text-xs">{imageName(s.image)}</code>]] as [string, ReactNode][]),
+      ...(s.type === 'database' ? [['Version', `${engines[s.engine].label} ${s.version}`], ['Storage', s.storage.size], ['Address inside', <code className="text-xs">{s.name}:{engines[s.engine].port}</code>]] as [string, ReactNode][] : [['Image', <code className="text-xs">{imageName(s.image)}</code>]] as [string, ReactNode][]),
       ...(s.type === 'container' ? [['Address inside', <code className="text-xs">http://{s.name}:{s.port}</code>], ['Reachable', s.exposure === 'public' ? 'Through the gateway' : 'Only inside the environment'], ['Ready when', s.health?.readiness ? `${s.health.readiness.type.toUpperCase()} ${s.health.readiness.path ?? ''} answers` : 'the port accepts connections']] as [string, ReactNode][] : []),
       ...(s.type === 'job' ? [['Runs', s.hooks.map(hookName).join(', ')], ['Command', <code className="text-xs">{s.command?.join(' ') || 'From the image'}</code>], ['Time limit', s.timeout ?? '10m'], ['Retries', s.retries ?? 0]] as [string, ReactNode][] : []),
       ['Limits', limits?.cpu || limits?.memory ? [limits.cpu, limits.memory].filter(Boolean).join(', ') : 'From the policy'], ['Waits for', dependsOn(s).join(', ') || 'Nothing']]

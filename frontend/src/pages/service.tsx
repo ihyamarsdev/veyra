@@ -2,10 +2,10 @@ import { ChevronDown, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { can, useGet, type Blueprint, type SecretConnection } from '../api'
 import { awaited, blank, drop, fromFields, put, references, stagesFor, toFields, users, type Fields, type Source, type VariableFields } from '../edit'
-import { hookName, type Probe, type Service, type Spec } from '../spec'
+import { engines, hookName, type Engine, type Probe, type Service, type Spec } from '../spec'
 import { Button, Choice, Confirm, Duration, Form, Segments, Sheet, Text, Toggle, cx, useFields, useShell } from '../ui'
 
-const kinds: [Service['type'], string][] = [['container', 'Container'], ['database', 'PostgreSQL'], ['job', 'Job']]
+const kinds: [Exclude<Service['type'], 'database'> | Engine, string][] = [['container', 'Container'], ['postgresql', engines.postgresql.label], ['redis', engines.redis.label], ['job', 'Job']]
 const hooks = ['before_deploy', 'after_deploy', 'before_start', 'before_delete']
 const sources: [Source, string][] = [['value', 'Text'], ['alias', 'Reference'], ['secret_ref', 'Secret'], ['generated', 'Random']]
 
@@ -70,7 +70,7 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
         {staged && <Choice label="Stage" hint="Stages run one after the other." options={stagesFor(spec, start.type).map((s) => [s, s])} {...bind('stage')} />}
       </Pair>
       {start.type === 'database' && <Pair>
-        <Choice label="PostgreSQL version" options={['17', '16', '15', '14'].map((v) => [v, v])} {...bind('version')} />
+        <Choice label={`${engines[start.engine].label} version`} options={engines[start.engine].versions.map((v) => [v, v])} {...bind('version')} />
         <Text label="Storage" placeholder="10Gi" hint="Environments that exist cannot change version or storage." {...bind('size')} />
       </Pair>}
       {runs && <>
@@ -119,8 +119,8 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
 function New({ blueprint }: { blueprint: Blueprint }) {
   // What was on screen when this opened, so that a later save by someone else is noticed.
   const [b] = useState(blueprint)
-  const offered = kinds.filter(([k]) => k !== 'database' || !b.draft.services.some((s) => s.type === 'database'))
-  const [kind, setKind] = useState<Service['type']>('container')
+  const offered = kinds.filter(([k]) => !(k in engines) || b.draft.services.filter((s) => s.type === 'database').length < 4)
+  const [kind, setKind] = useState<(typeof kinds)[number][0]>('container')
   return <div className="flex min-h-0 flex-1 flex-col"><div className="border-b border-line px-6 py-3"><Segments label="Kind of service" value={kind} onChange={setKind} options={offered} /></div><ServiceForm key={kind} blueprint={b} old={null} start={blank(b.draft, kind)} /></div>
 }
 function Existing({ blueprint, name }: { blueprint: Blueprint; name: string }) {

@@ -4,7 +4,7 @@ use crate::{cluster::{SERVICE_ACCOUNT, admissible}, config::Config};
 use veyra_agent_protocol::{Plan, Values};
 use veyra_core::{
     crypto::sha256_hex,
-    spec::{self, Container, Database, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec},
+    spec::{self, Container, Database, Engine, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec},
 };
 use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, MANAGER};
 use serde_json::{Value, json};
@@ -19,8 +19,16 @@ pub const OPTIONAL_LABEL: &str = "veyra.dev/optional";
 pub const EXCLUSIVE_LABEL: &str = "veyra.dev/exclusive";
 /// Version and storage of a database, which cannot change once it holds data.
 pub const DATABASE_ANNOTATION: &str = "veyra.dev/database";
-pub const POSTGRES_PORT: u16 = 5432;
-const CREDENTIALS: [&str; 3] = ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"];
+/// The user of the official Redis images, Debian and Alpine alike.
+const REDIS_USER: i64 = 999;
+
+/// The secrets a database cannot start without.
+fn credentials(e: Engine) -> &'static [&'static str] {
+    match e {
+        Engine::Postgresql => &["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"],
+        Engine::Redis => &["REDIS_PASSWORD"],
+    }
+}
 
 /// Checks a plan against local rules, before anything is applied.
 pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
@@ -61,7 +69,7 @@ pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
                     return Err(fail(format!("this cluster allows up to {} storage", c.max_storage)));
                 }
                 let given = p.values.get(name).map(|v| &v.secrets);
-                if CREDENTIALS.iter().any(|k| given.and_then(|v| v.get(*k)).is_none_or(String::is_empty)) {
+                if credentials(d.engine).iter().any(|k| given.and_then(|v| v.get(*k)).is_none_or(String::is_empty)) {
                     return Err(fail("its credentials are missing".into()));
                 }
             }
@@ -73,10 +81,6 @@ pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
 
 pub fn storage_class<'a>(c: &'a Config, d: &'a Database) -> &'a str {
     d.storage.class.as_ref().or(c.storage_classes.first()).map_or("", String::as_str)
-}
-
-pub fn database(p: &Plan) -> Option<&Database> {
-    p.spec.services.iter().find_map(|s| match s { Service::Database(d) => Some(d), _ => None })
 }
 
 pub fn jobs(spec: &Spec, hook: Hook) -> impl Iterator<Item = &Job> {
@@ -197,7 +201,7 @@ impl Objects<'_> {
     /// Where a service has to get through to before it can do its work.
     fn targets<'a>(&self, needs: impl Iterator<Item = &'a String>) -> Vec<String> {
         needs.collect::<BTreeSet<_>>().into_iter().filter_map(|n| match self.plan.spec.service(n)? {
-            Service::Database(_) => Some(format!("{n}:{POSTGRES_PORT}")),
+            Service::Database(d) => Some(format!("{n}:{}", d.engine.port())),
             Service::Container(c) => Some(format!("{n}:{}", c.port)),
             Service::Job(_) => None,
         }).collect()
@@ -288,21 +292,36 @@ impl Objects<'_> {
 
     /// Compared before a database is applied again.
     pub fn database_shape(&self, d: &Database) -> String {
-        format!("{} {} {}", d.version, d.storage.size, storage_class(self.config, d))
+        let shape = format!("{} {} {}", d.version, d.storage.size, storage_class(self.config, d));
+        // PostgreSQL goes without its name, as in databases from before there were others.
+        if d.engine == Engine::Postgresql { shape } else { format!("{} {shape}", d.engine.repository()) }
     }
 
     pub fn database(&self, d: &Database) -> Value {
-        const DATA: &str = "/var/lib/postgresql/data";
-        let user = self.config.database_user;
+        let (user, data) = match d.engine {
+            Engine::Postgresql => (self.config.database_user, "/var/lib/postgresql/data"),
+            Engine::Redis => (REDIS_USER, "/data"),
+        };
         let mut pod = self.pod(&d.name, Some(user), &d.resources, None, &[]);
         pod["securityContext"]["fsGroup"] = user.into();
         let container = &mut pod["containers"][0];
-        container["ports"] = json!([{"containerPort": POSTGRES_PORT, "protocol": "TCP"}]);
-        // Below the mount, which may contain lost+found.
-        container["env"].as_array_mut().expect("array").push(json!({"name": "PGDATA", "value": format!("{DATA}/pgdata")}));
-        container["volumeMounts"] = json!([{"name": "data", "mountPath": DATA}]);
-        // Over TCP: while the image sets the database up, it listens on a socket only.
-        let check = json!({"exec": {"command": ["sh", "-c", "pg_isready -q -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]}, "periodSeconds": 3, "timeoutSeconds": 3});
+        container["ports"] = json!([{"containerPort": d.engine.port(), "protocol": "TCP"}]);
+        container["volumeMounts"] = json!([{"name": "data", "mountPath": data}]);
+        let ready = match d.engine {
+            Engine::Postgresql => {
+                // Below the mount, which may contain lost+found.
+                container["env"].as_array_mut().expect("array").push(json!({"name": "PGDATA", "value": format!("{data}/pgdata")}));
+                // Over TCP: while the image sets the database up, it listens on a socket only.
+                "pg_isready -q -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""
+            }
+            Engine::Redis => {
+                // Kubernetes puts the password in, so the object holds none. Every write is logged, to outlive a restart.
+                container["args"] = json!(["redis-server", "--requirepass", "$(REDIS_PASSWORD)", "--appendonly", "yes", "--dir", data]);
+                // While it still reads its data, it answers something else.
+                "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli -h 127.0.0.1 ping | grep -qx PONG"
+            }
+        };
+        let check = json!({"exec": {"command": ["sh", "-c", ready]}, "periodSeconds": 3, "timeoutSeconds": 3});
         container["startupProbe"] = check.clone();
         container["startupProbe"]["failureThreshold"] = 80.into();
         container["readinessProbe"] = check;
@@ -475,6 +494,25 @@ pub mod tests {
         let wait = &j.spec.unwrap().template.spec.unwrap().init_containers.unwrap()[0];
         assert_eq!(wait.args.as_deref(), Some(&["db:5432".to_owned()][..]), "named twice, waited for once");
         assert_eq!(o.values().secrets.keys().collect::<Vec<_>>(), ["db.POSTGRES_DB", "db.POSTGRES_PASSWORD", "db.POSTGRES_USER", "web.DATABASE_URL"]);
+        // Redis beside it, with its own user, port and password.
+        let mut v = plan();
+        v["spec"]["services"].as_array_mut().unwrap().push(json!({"name": "cache", "type": "database", "engine": "redis", "version": "8", "storage": {"size": "1Gi"}}));
+        v["spec"]["services"][1]["depends_on"] = json!(["db", "cache"]);
+        v["spec"]["stages"][0]["services"] = json!(["db", "cache"]);
+        v["images"]["cache"] = v["images"]["db"].clone();
+        assert!(check(&config(), &serde_json::from_value(v.clone()).unwrap()).unwrap_err().contains("credentials"));
+        v["values"]["cache"] = json!({"secrets": {"REDIS_PASSWORD": "hush"}});
+        let both: Plan = serde_json::from_value(v).unwrap();
+        assert_eq!(check(&config(), &both), Ok(()));
+        let two = Objects { plan: &both, ..o };
+        let (Some(Service::Database(cache)), Some(Service::Job(migrate2))) = (both.spec.service("cache"), both.spec.service("migrate")) else { unreachable!() };
+        let object = two.database(cache);
+        assert!(!object.to_string().contains("hush"), "values come from the secret");
+        let s: StatefulSet = serde_json::from_value(object).unwrap();
+        let pod = s.spec.template.spec.unwrap();
+        assert_eq!((pod.security_context.unwrap().run_as_user, pod.containers[0].ports.as_ref().unwrap()[0].container_port), (Some(REDIS_USER), 6379));
+        assert_eq!((two.database_shape(cache), two.database_shape(db)), ("redis 8 1Gi gp3".into(), "16 1Gi gp3".into()));
+        assert_eq!(two.job(migrate2, "j", 7)["spec"]["template"]["spec"]["initContainers"][0]["args"], json!(["cache:6379", "db:5432"]));
         // Databases and jobs too: every image has to match its node.
         let c = Config { node_selector: [("kubernetes.io/arch".to_owned(), "amd64".to_owned())].into(), ..config() };
         let o = Objects { config: &c, ..o };

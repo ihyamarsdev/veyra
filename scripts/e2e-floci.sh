@@ -37,7 +37,7 @@ until_ok 60 "inner Docker" inner info
 
 # Your Docker caches the images; the inner one gets copies.
 app=nginxinc/nginx-unprivileged:1.27-alpine
-images=(rancher/k3s:v1.36.0-k3s1 registry:2 python:3.13-alpine alpine/socat:1.8.0.3 postgres:17-alpine $app)
+images=(rancher/k3s:v1.36.0-k3s1 registry:2 python:3.13-alpine alpine/socat:1.8.0.3 postgres:17-alpine redis:8-alpine $app)
 docker build -q --target agent -t $name/agent . >/dev/null & build=$!
 (docker pull -q $floci >/dev/null; docker tag $floci $name/floci) & pull=$!
 for i in "${images[@]}"; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
@@ -54,12 +54,13 @@ until_ok 60 Floci admin aws sts get-caller-identity
 admin aws iam create-role --role-name eks --assume-role-policy-document \
   '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"eks.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
 admin aws eks create-cluster --name $eks --role-arn arn:aws:iam::123456789012:role/eks --resources-vpc-config '{}' >/dev/null
-for r in veyra-agent storefront postgres; do admin aws ecr create-repository --repository-name $r >/dev/null; done
+for r in veyra-agent storefront postgres redis; do admin aws ecr create-repository --repository-name $r >/dev/null; done
 inner tag $name/agent $ecr.localhost:4566/veyra-agent:e2e; inner tag $app $ecr.localhost:4566/storefront:v1
 inner tag postgres:17-alpine $ecr.localhost:4566/postgres:17; inner push -q $ecr.localhost:4566/postgres:17 >/dev/null
+inner tag redis:8-alpine $ecr.localhost:4566/redis:8; inner push -q $ecr.localhost:4566/redis:8 >/dev/null
 inner push -q $ecr.localhost:4566/veyra-agent:e2e >/dev/null; inner push -q $ecr.localhost:4566/storefront:v1 >/dev/null
 digest() { admin aws ecr describe-images --repository-name "$1" --image-ids imageTag="$2" --query 'imageDetails[0].imageDigest' --output text; }
-E2E_AGENT_DIGEST=$(digest veyra-agent e2e) E2E_STOREFRONT_DIGEST=$(digest storefront v1) E2E_POSTGRES_DIGEST=$(digest postgres 17)
+E2E_AGENT_DIGEST=$(digest veyra-agent e2e) E2E_STOREFRONT_DIGEST=$(digest storefront v1) E2E_POSTGRES_DIGEST=$(digest postgres 17) E2E_REDIS_DIGEST=$(digest redis 8)
 admin aws iam create-user --user-name veyra-worker >/dev/null
 admin aws iam put-user-policy --user-name veyra-worker --policy-name assume --policy-document \
   '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::123456789012:role/veyra-ecr"}]}'
@@ -99,7 +100,7 @@ inner run -d --network aws -p 8082:80 alpine/socat:1.8.0.3 tcp-listen:80,fork,re
 docker cp -q scripts/e2e-relay.py $name:/relay.py
 inner run -d --name relay --network aws -p 7001:7001 -v /relay.py:/relay.py:ro python:3.13-alpine python /relay.py >/dev/null
 
-export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY E2E_AGENT_DIGEST E2E_STOREFRONT_DIGEST E2E_POSTGRES_DIGEST E2E_ECR=$ecr.amazonaws.com
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY E2E_AGENT_DIGEST E2E_STOREFRONT_DIGEST E2E_POSTGRES_DIGEST E2E_REDIS_DIGEST E2E_ECR=$ecr.amazonaws.com
 export TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55434/postgres
 export E2E_INGRESS=http://127.0.0.1:58082 E2E_RELAY=127.0.0.1:57011 E2E_VEYRA_URL=http://$(address relay):8080
 if [ $# -gt 0 ]; then "$@"; else

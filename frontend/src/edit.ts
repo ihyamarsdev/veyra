@@ -1,4 +1,4 @@
-import type { Container, Database, Job, Probe, Service, Spec, Variable } from './spec'
+import { engines, type Container, type Database, type Engine, type Job, type Probe, type Service, type Spec, type Variable } from './spec.ts'
 
 /* Changes to a blueprint as the forms make them. Whatever a form does not show is kept as it was. */
 
@@ -43,7 +43,7 @@ export const awaited = (spec: Spec, self: string) => spec.services.filter((s) =>
 /** Everything a variable can point to. */
 export function references(spec: Spec): string[] {
   return [
-    ...spec.services.flatMap((s) => (s.type === 'job' ? [] : s.type === 'database' ? ['connection_url', 'host', 'port', 'database', 'username', 'password']
+    ...spec.services.flatMap((s) => (s.type === 'job' ? [] : s.type === 'database' ? engines[s.engine].offers
       : ['internal_url', 'host', 'port', ...(s.exposure === 'public' ? ['public_url'] : [])]).map((a) => `services.${s.name}.${a}`)),
     ...['public_url', 'name', 'id', 'expires_at'].map((a) => `environment.${a}`), ...['commit_sha', 'branch', 'number'].map((a) => `deployment.${a}`),
     ...(spec.parameters ?? []).map((p) => `parameters.${p.name}`),
@@ -51,17 +51,20 @@ export function references(spec: Spec): string[] {
 }
 
 /** A new service that fits what is already there. */
-export function blank(spec: Spec, kind: Kind): Service {
-  const db = spec.services.find((s) => s.type === 'database')?.name
-  const variables = db ? [{ key: 'DATABASE_URL', alias: `services.${db}.connection_url` }] : []
+export function blank(spec: Spec, kind: Exclude<Kind, 'database'> | Engine): Service {
+  const first = (engine: Engine) => spec.services.find((s) => s.type === 'database' && s.engine === engine)?.name
+  const db = first('postgresql'), cache = first('redis')
+  const variables = [...(db ? [{ key: 'DATABASE_URL', alias: `services.${db}.connection_url` }] : []), ...(cache ? [{ key: 'REDIS_URL', alias: `services.${cache}.connection_url` }] : [])]
+  const waits = [db, cache].filter((n) => n !== undefined)
   const free = (name: string) => { let n = name; for (let i = 2; spec.services.some((s) => s.name === n); i++) n = `${name}-${i}`; return n }
-  if (kind === 'database') return { type: 'database', name: free('postgres'), engine: 'postgresql', version: '16', storage: { size: '10Gi' } }
+  if (kind === 'postgresql') return { type: 'database', name: free('postgres'), engine: kind, version: '16', storage: { size: '10Gi' } }
+  if (kind === 'redis') return { type: 'database', name: free('redis'), engine: kind, version: '8', storage: { size: '1Gi' } }
   if (kind === 'job') {
     const app = spec.services.find((s) => s.type === 'container' && !s.image.from)?.name
-    return { type: 'job', name: free('migrate'), image: app ? { from: app } : {}, hooks: ['before_deploy'], variables, depends_on: db ? [db] : [], ...(db && { exclusive: db }) }
+    return { type: 'job', name: free('migrate'), image: app ? { from: app } : {}, hooks: ['before_deploy'], variables, depends_on: waits, ...(db && { exclusive: db }) }
   }
-  const first = !spec.services.some((s) => s.type === 'container' && s.exposure === 'public')
-  return { type: 'container', name: first ? free('web') : '', image: {}, port: 8080, exposure: first ? 'public' : 'internal', health: { readiness: { type: 'http', path: '/' } }, variables, depends_on: db ? [db] : [] }
+  const entrance = !spec.services.some((s) => s.type === 'container' && s.exposure === 'public')
+  return { type: 'container', name: entrance ? free('web') : '', image: {}, port: 8080, exposure: entrance ? 'public' : 'internal', health: { readiness: { type: 'http', path: '/' } }, variables, depends_on: waits }
 }
 
 const open = (v: Variable): VariableFields => v.alias !== undefined ? { key: v.key, source: 'alias', text: v.alias, connection: '' }
