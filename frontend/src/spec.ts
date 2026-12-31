@@ -2,15 +2,18 @@
 type Amounts = { cpu?: string | null; memory?: string | null }
 export type Probe = { type: 'http' | 'https' | 'tcp'; path?: string | null; port?: number | null; [more: string]: unknown }
 export type Variable = { key: string; value?: string; alias?: string; secret_ref?: { connection: string; name: string }; generated?: number }
+/** A text file, put into the container read-only. */
+export type File = { path: string; content: string }
+export type Volume = { name: string; path: string; size: string; class?: string | null }
 type Image = { repository?: string; tag?: string; digest?: string; from?: string }
 type Common = { name: string; resources?: { requests?: Amounts; limits?: Amounts } }
 export type Container = Common & {
   type: 'container'; image: Image; port: number; replicas?: number; command?: string[]; args?: string[]; run_as_user?: number; required?: boolean; exposure?: 'public' | 'internal'
-  health?: { verify?: { path: string; expected_status?: number[] }; startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; depends_on?: string[]
+  health?: { verify?: { path: string; expected_status?: number[] }; startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; files?: File[]; volumes?: Volume[]; depends_on?: string[]
 }
 export type Engine = 'postgresql' | 'redis'
 export type Database = Common & { type: 'database'; engine: Engine; version: string; storage: { size: string; class?: string | null } }
-export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; once?: boolean; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
+export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; once?: boolean; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; files?: File[]; depends_on?: string[] }
 export type Service = Container | Database | Job
 /** Asked when an environment is made. In an environment's own spec, `default` is what was chosen. */
 export type Parameter = { name: string; description?: string; default?: string; choices?: string[]; secret?: boolean }
@@ -32,10 +35,14 @@ export const hookName = (h: string) => { const s = h.replace('_', ' '); return s
 export const imageName = (i: Image) => (i.from ? `Same as ${i.from}` : `${i.repository ?? '?'}${i.digest ? `@${i.digest.slice(0, 15)}…` : `:${i.tag?.includes('deployment.commit_sha') || !i.tag ? 'commit' : i.tag}`}`)
 export const dependsOn = (s: Service) => (s.type === 'database' ? [] : s.depends_on ?? [])
 export const variablesOf = (s: Service) => (s.type === 'database' ? [] : s.variables ?? [])
+export const filesOf = (s: Service) => (s.type === 'database' ? [] : s.files ?? [])
+export const volumesOf = (s: Service) => (s.type === 'container' ? s.volumes ?? [] : [])
+/** How many disks an environment takes, of which it can have four. */
+export const disks = (spec: Spec) => spec.services.reduce((n, s) => n + (s.type === 'database' ? 1 : volumesOf(s).length), 0)
 const portOf = (s: Service) => (s.type === 'database' ? engines[s.engine].port : s.type === 'container' ? s.port : undefined)
 
-/** Services named by a variable, whether as an alias or inside a value. */
-const referred = (v: Variable) => [...`${v.alias ?? ''} ${v.value ?? ''}`.matchAll(/services\.([a-z0-9-]+)\./g)].map((m) => m[1])
+/** Services named by the variables and files of one, whether as an alias or inside a text. */
+const referred = (s: Service) => [...[...variablesOf(s).map((v) => `${v.alias ?? ''} ${v.value ?? ''}`), ...filesOf(s).map((f) => f.content)].join(' ').matchAll(/services\.([a-z0-9-]+)\./g)].map((m) => m[1])
 
 /** What talks to what. A gateway stands in front of whatever is public. */
 export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
@@ -55,7 +62,7 @@ export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
     } else {
       nodes.push({ id: s.name, kind: 'job', name: s.name, type: 'Lifecycle job', meta: s.command?.join(' ') || imageName(s.image), foot: s.hooks.includes('before_deploy') ? stage(s.name) : 'On its own', note: s.hooks[0] ? hookName(s.hooks[0]) : 'Never', column: 0 })
     }
-    const talks = new Set([...variablesOf(s).flatMap(referred), ...dependsOn(s)])
+    const talks = new Set([...referred(s), ...dependsOn(s)])
     for (const name of talks) {
       const other = known.get(name)
       if (!other || name === s.name) continue

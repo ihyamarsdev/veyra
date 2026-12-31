@@ -15,8 +15,11 @@ const MAX_CHOICES: usize = 50;
 pub const MAX_VALUE: usize = 32 * 1024;
 /// Leaves room in a DNS label for what Kubernetes appends to Job and Pod names.
 const MAX_NAME: usize = 30;
-/// As many volumes as the agent's chart lets a namespace have.
-const MAX_DATABASES: usize = 4;
+/// As many as the agent's chart lets a namespace have, those of databases included.
+const MAX_VOLUMES: usize = 4;
+const MAX_FILES: usize = 10;
+/// All files of an environment share one Secret, which Kubernetes limits to 1 MiB with everything else in it.
+const MAX_FILES_TOTAL: usize = 256 * 1024;
 const DOMAIN_VARIABLES: &[&str] =
     &["pr_number", "branch_slug", "environment_name", "project_name", "service_name", "blueprint_name"];
 
@@ -159,6 +162,13 @@ pub struct Container {
     pub variables: Vec<Variable>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    /// Kept while the environment exists. Allows one replica only.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Volume>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
     /// When false, its failure is only a warning.
     #[serde(default = "yes")]
@@ -214,7 +224,33 @@ pub struct Job {
     pub variables: Vec<Variable>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+}
+
+/// A text file put into the container, read-only.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    #[schema(example = "/etc/app/config.yaml")]
+    pub path: String,
+    /// `${{ services.db.host }}` is replaced, as in a variable.
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    pub name: String,
+    #[schema(example = "/app/uploads")]
+    pub path: String,
+    pub size: Memory,
+    /// The cluster's default without it.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
 }
 
 /// What was left out stays out when a spec is written back.
@@ -460,6 +496,26 @@ impl Service {
             Self::Job(j) => &j.variables,
         }
     }
+    pub fn files(&self) -> &[File] {
+        match self {
+            Self::Container(c) => &c.files,
+            Self::Database(_) => &[],
+            Self::Job(j) => &j.files,
+        }
+    }
+    pub fn files_mut(&mut self) -> &mut [File] {
+        match self {
+            Self::Container(c) => &mut c.files,
+            Self::Database(_) => &mut [],
+            Self::Job(j) => &mut j.files,
+        }
+    }
+    pub fn volumes(&self) -> &[Volume] {
+        match self {
+            Self::Container(c) => &c.volumes,
+            _ => &[],
+        }
+    }
     pub fn resources_mut(&mut self) -> &mut Resources {
         match self {
             Self::Container(c) => &mut c.resources,
@@ -648,12 +704,16 @@ impl Spec {
             }
             self.check_service(s, &at, &mut r);
             self.check_variables(s, &at, &mut r);
+            self.check_mounts(s, &at, &mut r);
         }
         self.check_order(&mut r);
         self.check_domain(&mut r);
         self.check_parameters(&mut r);
-        if self.databases().count() > MAX_DATABASES {
-            r.error("services", format!("an environment can hold at most {MAX_DATABASES} databases"));
+        if self.databases().count() + self.services.iter().map(|s| s.volumes().len()).sum::<usize>() > MAX_VOLUMES {
+            r.error("services", format!("an environment can hold at most {MAX_VOLUMES} databases and volumes together"));
+        }
+        if self.services.iter().flat_map(|s| s.files()).map(|f| f.content.len()).sum::<usize>() > MAX_FILES_TOTAL {
+            r.error("services", format!("all files together have at most {} KiB", MAX_FILES_TOTAL / 1024));
         }
         if !self.services.is_empty() && self.public().next().is_none() {
             r.warn("services", "no service is public, so the environment has no preview URL");
@@ -825,38 +885,98 @@ impl Spec {
             if secret_name && v.value.is_some() && !parts.iter().any(|p| matches!(p, Part::Reference(_))) {
                 r.warn(&at, "looks like a secret in plain text; use a secret reference");
             }
-            for p in &parts {
-                let Part::Reference(p) = p else { continue };
-                let whole = p.join(".");
-                match p.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["services", name, attribute] => match self.service(name) {
-                        None => r.error(&at, format!("'{whole}': there is no service '{name}'")),
-                        Some(target) if !target.attributes().contains(&attribute) => {
-                            let have = target.attributes();
-                            r.error(&at, match have.is_empty() {
-                                true => format!("'{whole}': a job has nothing to refer to"),
-                                false => format!("'{whole}': '{name}' has {}", have.join(", ")),
-                            });
-                        }
-                        _ => {}
-                    },
-                    ["environment", "id" | "name" | "public_url" | "expires_at"] => {}
-                    ["deployment", "commit_sha" | "branch" | "number"] => {}
-                    ["parameters", name] => {
-                        if self.parameter(name).is_none() {
-                            r.error(&at, format!("'{whole}': the blueprint has no parameter '{name}'"));
-                        }
-                    }
-                    ["variables", key] => match keys.get(key) {
-                        Some(key) => edges.entry(&v.key).or_default().push(key),
-                        None => r.error(&at, format!("'{whole}': this service has no variable '{key}'")),
-                    },
-                    _ => r.error(&at, format!("'{whole}' is unknown; use services, environment, deployment, parameters or variables")),
-                }
+            for key in self.check_references(&parts, &keys, &at, r) {
+                edges.entry(&v.key).or_default().push(key);
             }
         }
         if let Some(c) = cycle(&edges) {
             r.error(format!("{at}.variables"), format!("variables refer to each other in a circle: {}", c.join(" → ")));
+        }
+    }
+
+    /// Reports references that lead nowhere, and returns the variables of the same service that are named.
+    fn check_references<'a>(&self, parts: &[Part], keys: &BTreeSet<&'a str>, at: &str, r: &mut Report) -> Vec<&'a str> {
+        let mut own = Vec::new();
+        for p in parts {
+            let Part::Reference(p) = p else { continue };
+            let whole = p.join(".");
+            match p.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["services", name, attribute] => match self.service(name) {
+                    None => r.error(at, format!("'{whole}': there is no service '{name}'")),
+                    Some(target) if !target.attributes().contains(&attribute) => {
+                        let have = target.attributes();
+                        r.error(at, match have.is_empty() {
+                            true => format!("'{whole}': a job has nothing to refer to"),
+                            false => format!("'{whole}': '{name}' has {}", have.join(", ")),
+                        });
+                    }
+                    _ => {}
+                },
+                ["environment", "id" | "name" | "public_url" | "expires_at"] => {}
+                ["deployment", "commit_sha" | "branch" | "number"] => {}
+                ["parameters", name] => {
+                    if self.parameter(name).is_none() {
+                        r.error(at, format!("'{whole}': the blueprint has no parameter '{name}'"));
+                    }
+                }
+                ["variables", key] => match keys.get(key) {
+                    Some(key) => own.push(*key),
+                    None => r.error(at, format!("'{whole}': this service has no variable '{key}'")),
+                },
+                _ => r.error(at, format!("'{whole}' is unknown; use services, environment, deployment, parameters or variables")),
+            }
+        }
+        own
+    }
+
+    /// Files and volumes, which must not get into each other's way.
+    fn check_mounts(&self, s: &Service, at: &str, r: &mut Report) {
+        let keys: BTreeSet<&str> = s.variables().iter().map(|v| v.key.as_str()).collect();
+        let mut paths = BTreeSet::new();
+        let mut place = |path: &str, at: &str, r: &mut Report| {
+            let whole = path.strip_prefix('/').is_some_and(|p| p.split('/').all(|part| !matches!(part, "." | "..") && plain(part, b"._-+@")));
+            if !whole || path.len() > 200 {
+                r.error(at, "a path starts with / and has letters, digits and . _ - + @ between its slashes");
+            } else if ["/proc", "/sys", "/dev"].iter().any(|own| path == *own || path.starts_with(&format!("{own}/"))) {
+                r.error(at, "this path belongs to the system");
+            }
+            if !paths.insert(path.to_owned()) {
+                r.error(at, "something else is mounted at this path");
+            }
+        };
+        if s.files().len() > MAX_FILES {
+            r.error(format!("{at}.files"), format!("at most {MAX_FILES} files"));
+        }
+        for f in s.files() {
+            let at = format!("{at}.files.{}", f.path);
+            place(&f.path, &at, r);
+            if f.content.len() > MAX_VALUE {
+                r.error(&at, format!("a file has at most {} KiB", MAX_VALUE / 1024));
+            }
+            match parse(&f.content) {
+                Ok(parts) => drop(self.check_references(&parts, &keys, &at, r)),
+                Err(why) => r.error(&at, why),
+            }
+        }
+        let mut names = BTreeSet::new();
+        for v in s.volumes() {
+            let at = format!("{at}.volumes.{}", v.name);
+            place(&v.path, &at, r);
+            if !is_slug(&v.name) || v.name.len() > MAX_NAME {
+                r.error(&at, format!("a name is 1 to {MAX_NAME} lowercase letters, digits and dashes"));
+            }
+            if !names.insert(&v.name) {
+                r.error(&at, "another volume of this service has this name");
+            }
+            if v.size.0 <= 0 {
+                r.error(&at, "give it a size");
+            }
+            if v.class.as_ref().is_some_and(|c| !plain(c, b"-.")) {
+                r.error(&at, "not a storage class name");
+            }
+        }
+        if matches!(s, Service::Container(c) if c.replicas > 1 && !c.volumes.is_empty()) {
+            r.error(format!("{at}.volumes"), "a container with a volume has one replica, as only one can use it");
         }
     }
 
@@ -918,7 +1038,8 @@ impl Spec {
         if self.parameters.len() > MAX_PARAMETERS {
             r.error("parameters", format!("at most {MAX_PARAMETERS} parameters"));
         }
-        let used: BTreeSet<String> = self.services.iter().flat_map(|s| s.variables()).filter_map(|v| v.parts().ok()).flatten()
+        let used: BTreeSet<String> = self.services.iter().flat_map(|s| s.variables()).filter_map(|v| v.parts().ok())
+            .chain(self.services.iter().flat_map(|s| s.files()).filter_map(|f| parse(&f.content).ok())).flatten()
             .filter_map(|p| match p {
                 Part::Reference(p) if p.len() == 2 && p[0] == "parameters" => Some(p[1].clone()),
                 _ => None,
@@ -949,7 +1070,7 @@ impl Spec {
                 r.error(&at, format!("the default does not fit: {why}"));
             }
             if !used.contains(&p.name) {
-                r.warn(&at, "no variable uses it");
+                r.warn(&at, "no variable or file uses it");
             }
         }
     }
@@ -1023,7 +1144,34 @@ mod tests {
         assert_eq!(errors(serde_json::json!([db("cache", "redis", "8"), web("services.cache.username")])),
             ["'services.cache.username': 'cache' has host, port, password, connection_url"]);
         let many: Vec<_> = (0..5).map(|i| db(&format!("db{i}"), "redis", "8")).collect();
-        assert_eq!(errors(many.into()), ["an environment can hold at most 4 databases"]);
+        assert_eq!(errors(many.into()), ["an environment can hold at most 4 databases and volumes together"]);
+    }
+
+    #[test]
+    fn files_and_volumes_are_checked() {
+        let errors = |more: serde_json::Value| -> Vec<String> {
+            let mut web = serde_json::json!({"type": "container", "name": "web", "image": {"repository": "web"}, "port": 80, "exposure": "public"});
+            web.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let spec: Spec = serde_json::from_value(serde_json::json!({"services": [web], "stages": [{"name": "All", "services": ["web"]}], "parameters": [{"name": "P", "default": ""}]})).unwrap();
+            spec.check().into_iter().filter(|f| f.severity == Severity::Error).map(|f| f.message).collect()
+        };
+        let file = |path: &str, content: &str| serde_json::json!({"files": [{"path": path, "content": content}]});
+        assert_eq!(errors(file("/etc/app/a.conf", "x=${{ parameters.P }} $${{ y }} ${z}")), [""; 0]);
+        for bad in ["etc/a", "/", "/a/", "/a//b", "/a/../b", "/a b", "/proc/x", "/dev"] {
+            assert_eq!(errors(file(bad, "")).len(), 1, "{bad}");
+        }
+        assert!(errors(file("/a", "${{ services.db.host }}"))[0].contains("no service 'db'"));
+        assert!(errors(file("/a", &"x".repeat(MAX_VALUE + 1)))[0].contains("32 KiB"));
+        let volume = |name: &str, path: &str| serde_json::json!({"name": name, "path": path, "size": "1Gi"});
+        assert_eq!(errors(serde_json::json!({"volumes": [volume("a", "/a"), volume("b", "/b")]})), [""; 0]);
+        for (more, says) in [
+            (serde_json::json!({"volumes": [volume("a", "/a")], "replicas": 2}), "one replica"),
+            (serde_json::json!({"volumes": [volume("a", "/a"), volume("a", "/b")]}), "has this name"),
+            (serde_json::json!({"volumes": [volume("a", "/a")], "files": [{"path": "/a", "content": ""}]}), "mounted at this path"),
+            (serde_json::json!({"volumes": (0..5).map(|i| volume(&format!("v{i}"), &format!("/v{i}"))).collect::<Vec<_>>()}), "at most 4"),
+        ] {
+            assert!(errors(more)[0].contains(says), "{says}");
+        }
     }
 
     #[test]

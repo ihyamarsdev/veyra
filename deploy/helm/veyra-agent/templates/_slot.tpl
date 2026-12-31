@@ -117,7 +117,7 @@ subjects:
   verbs: [list]
 - apiGroups: [""]
   resources: [persistentvolumeclaims]
-  verbs: [list, delete]
+  verbs: [list, create, delete]
 - apiGroups: [""]
   resources: [pods/log, resourcequotas]
   verbs: [get]

@@ -37,7 +37,7 @@ spec:
 {{- $unowned := list "!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)" "no owner references or finalizers" }}
 {{- $pod := list
   (list "object.spec.template.spec.serviceAccountName == 'preview' && object.spec.template.spec.automountServiceAccountToken == false" "previews run as the powerless ServiceAccount")
-  (list "!has(object.spec.template.spec.volumes) || object.spec.template.spec.volumes.size() == 0" "previews mount nothing but a database's own volume")
+  (list "!has(object.spec.template.spec.volumes) || object.spec.template.spec.volumes.all(v, (has(v.secret) && v.secret.secretName == 'app') || has(v.persistentVolumeClaim))" "previews mount nothing but their own files and volumes")
   (list "!has(object.spec.template.spec.imagePullSecrets) && object.spec.template.spec.containers.size() == 1" "one container, no pull secrets")
   (list (printf "!has(object.spec.template.spec.initContainers) || object.spec.template.spec.initContainers.all(c, c.image.startsWith('%s@sha256:') && c.command == ['veyra-agent', 'wait'])" .Values.image.repository) "nothing but the agent's own wait runs before it")
   (list "!has(object.spec.template.spec.nodeName) && !has(object.spec.template.spec.priorityClassName) && !has(object.spec.template.spec.tolerations)" "no say in scheduling")
@@ -53,6 +53,12 @@ spec:
   (list "object.spec.replicas <= 1" "a database has one replica")
   (list (printf "has(object.spec.volumeClaimTemplates) && object.spec.volumeClaimTemplates.size() == 1 && object.spec.volumeClaimTemplates.all(v, has(v.spec.storageClassName) && v.spec.storageClassName in %s)" (toJson .Values.databases.storageClasses | replace "\"" "'")) "storage classes come from the allowlist")
   (list (printf "object.spec.volumeClaimTemplates.all(v, quantity(v.spec.resources.requests['storage']).compareTo(quantity('%s')) <= 0)" .Values.databases.maxStorage) "too much storage")) $pod
+)) }}
+{{- include "agent.policy" (dict "user" $user "group" "" "resource" "persistentvolumeclaims" "rules" (list $owned
+  (list "!has(object.metadata.ownerReferences) && (!has(object.metadata.finalizers) || object.metadata.finalizers.all(f, f == 'kubernetes.io/pvc-protection'))" "no owner references, and no finalizers but the one Kubernetes adds")
+  (list (printf "has(object.spec.storageClassName) && object.spec.storageClassName in %s" (toJson .Values.databases.storageClasses | replace "\"" "'")) "storage classes come from the allowlist")
+  (list (printf "quantity(object.spec.resources.requests['storage']).compareTo(quantity('%s')) <= 0" .Values.databases.maxStorage) "too much storage")
+  (list "!has(object.spec.volumeName) && !has(object.spec.dataSource) && !has(object.spec.dataSourceRef)" "a volume starts empty")
 )) }}
 {{- include "agent.policy" (dict "user" $user "group" "" "resource" "services" "rules" (list $owned $unowned
   (list "object.spec.type == 'ClusterIP' && (!has(object.spec.externalIPs) || object.spec.externalIPs.size() == 0)" "previews are reached through the gateway only")

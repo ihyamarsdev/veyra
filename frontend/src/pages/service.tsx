@@ -2,7 +2,7 @@ import { ChevronDown, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { can, useGet, type Blueprint, type SecretConnection } from '../api'
 import { awaited, blank, drop, fromFields, put, references, stagesFor, toFields, users, type Fields, type Source, type VariableFields } from '../edit'
-import { engines, hookName, type Engine, type Probe, type Service, type Spec } from '../spec'
+import { disks, engines, hookName, type Engine, type File, type Probe, type Service, type Spec, type Volume } from '../spec'
 import { Button, Choice, Confirm, Duration, Form, Segments, Sheet, Text, Toggle, cx, useFields, useShell } from '../ui'
 
 const kinds: [Exclude<Service['type'], 'database'> | Engine, string][] = [['container', 'Container'], ['postgresql', engines.postgresql.label], ['redis', engines.redis.label], ['job', 'Job']]
@@ -44,6 +44,38 @@ function Variables({ spec, connections, value, onChange }: { spec: Spec; connect
           </div>
         </div>) })}
       <Button small icon={Plus} onClick={() => onChange([...value, { key: '', source: 'value', text: '', connection: '' }])}>Add variable</Button>
+    </div>
+  )
+}
+
+function Files({ value, onChange }: { value: File[]; onChange: (v: File[]) => void }) {
+  const change = (i: number, part: Partial<File>) => onChange(value.map((f, n) => (n === i ? { ...f, ...part } : f)))
+  return (
+    <div className="space-y-3">
+      {value.map((f, i) => { const name = f.path || `file ${i + 1}`; return (
+        <div key={i} className="grid grid-cols-[minmax(0,1fr)_2rem] items-start gap-2 rounded-lg border border-line p-2.5">
+          <input aria-label={`Path of file ${i + 1}`} className="input font-mono text-xs" placeholder="/etc/app/config.yaml" required value={f.path} onChange={(e) => change(i, { path: e.target.value })} />
+          <Button small look="ghost" icon={X} aria-label={`Remove ${name}`} onClick={() => onChange(value.filter((_, n) => n !== i))} />
+          <textarea aria-label={`Content of ${name}`} rows={6} spellCheck={false} className="input col-span-2 !h-auto py-2 font-mono text-xs" value={f.content} onChange={(e) => change(i, { content: e.target.value })} />
+        </div>) })}
+      {value.length < 10 && <Button small icon={Plus} onClick={() => onChange([...value, { path: '', content: '' }])}>Add file</Button>}
+    </div>
+  )
+}
+
+function Volumes({ value, onChange, room }: { value: Volume[]; onChange: (v: Volume[]) => void; /** How many this service can have. */ room: number }) {
+  const change = (i: number, part: Partial<Volume>) => onChange(value.map((v, n) => (n === i ? { ...v, ...part } : v)))
+  const free = () => { for (let i = 1; ; i++) { const n = i === 1 ? 'data' : `data-${i}`; if (!value.some((v) => v.name === n)) return n } }
+  return (
+    <div className="space-y-3">
+      {value.map((v, i) => { const name = v.name || `volume ${i + 1}`; return (
+        <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_6rem_2rem] items-start gap-2 rounded-lg border border-line p-2.5">
+          <input aria-label={`Name of volume ${i + 1}`} className="input font-mono text-xs" placeholder="data" required value={v.name} onChange={(e) => change(i, { name: e.target.value })} />
+          <input aria-label={`Path of ${name}`} className="input font-mono text-xs" placeholder="/app/uploads" required value={v.path} onChange={(e) => change(i, { path: e.target.value })} />
+          <input aria-label={`Size of ${name}`} className="input font-mono text-xs" placeholder="1Gi" required value={v.size} onChange={(e) => change(i, { size: e.target.value })} />
+          <Button small look="ghost" icon={X} aria-label={`Remove ${name}`} onClick={() => onChange(value.filter((_, n) => n !== i))} />
+        </div>) })}
+      {value.length < room && <Button small icon={Plus} onClick={() => onChange([...value, { name: free(), path: '', size: '1Gi' }])}>Add volume</Button>}
     </div>
   )
 }
@@ -100,6 +132,12 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
       {runs && <Group title="Variables" text="Never write a password as text. Use a secret, or a random one made for each environment.">
         <Variables spec={spec} connections={(connections.data ?? []).map((c) => c.name)} {...bind('variables')} />
       </Group>}
+      {runs && <Group title="Files" text="Text files, such as a configuration, that the container can read but not change. ${{ services.name.host }} works as in a variable.">
+        <Files {...bind('files')} />
+      </Group>}
+      {start.type === 'container' && <Group title="Volumes" text="Folders that survive redeploying and stopping, and go when the environment does. Allows one copy only.">
+        <Volumes room={4 - disks({ ...spec, services: others })} {...bind('volumes')} />
+      </Group>}
       {runs && waits.length > 0 && <Group title="Waits for" text="It starts once these are ready."><Picks label="Waits for" options={waits} {...bind('waits')} /></Group>}
       <Group title="Limits" text="Empty uses the policy's.">
         <Pair><Text label="CPU" optional placeholder="500m" {...bind('cpu')} /><Text label="Memory" optional placeholder="512Mi" {...bind('memory')} /></Pair>
@@ -120,7 +158,7 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
 function New({ blueprint }: { blueprint: Blueprint }) {
   // What was on screen when this opened, so that a later save by someone else is noticed.
   const [b] = useState(blueprint)
-  const offered = kinds.filter(([k]) => !(k in engines) || b.draft.services.filter((s) => s.type === 'database').length < 4)
+  const offered = kinds.filter(([k]) => !(k in engines) || disks(b.draft) < 4)
   const [kind, setKind] = useState<(typeof kinds)[number][0]>('container')
   return <div className="flex min-h-0 flex-1 flex-col"><div className="border-b border-line px-6 py-3"><Segments label="Kind of service" value={kind} onChange={setKind} options={offered} /></div><ServiceForm key={kind} blueprint={b} old={null} start={blank(b.draft, kind)} /></div>
 }

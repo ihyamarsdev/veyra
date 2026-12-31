@@ -83,7 +83,7 @@ Changing the chart's values or version calls for a new verification. Veyra runs 
 | `workloads.allowedImages` | none | `registry/repository` that may run, without a tag |
 | `workloads.nodeSelector` | none | Set `kubernetes.io/arch` if nodes mix amd64 and arm64 |
 | `workloads.maxReplicas`, `maxCpu`, `maxMemory` | 2, 1, 1Gi | Limits per container |
-| `databases.storageClasses` | none | None means no databases |
+| `databases.storageClasses` | none | Also for the volumes of containers. None means no databases and no volumes |
 | `databases.runAsUser` | 999 | The user of PostgreSQL: 70 for Alpine images. Redis is always 999 |
 | `network.egressCidrs` | none | Destinations previews may reach. Everything else is blocked, the internet included |
 | `network.ingressPeers` | the Gateway's Pods | Who may reach previews. By default Pods labelled `gateway.networking.k8s.io/gateway-name: <gateway.name>` in the Gateway's namespace. Set it if your proxy's Pods lack that label, or if a load balancer outside the cluster connects to previews directly |

@@ -2633,6 +2633,8 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
              "command": ["sh", "-ec", "echo checking; test \"$FAIL\" != yes"], "variables": [{"key": "FAIL", "value": "no"}]},
             {"name": "web", "type": "container", "image": {"repository": "storefront", "tag": "none"}, "port": 8080, "exposure": "public", "depends_on": ["migrate"],
              "health": {"readiness": {"type": "http", "path": "/"}},
+             "files": [{"path": "/etc/nginx/veyra.txt", "content": "n=${{ deployment.number }} ${{ variables.PASSPHRASE }} ${{ services.db.host }}\n"}],
+             "volumes": [{"name": "uploads", "path": "/uploads", "size": "64Mi"}],
              "variables": [url, {"key": "PUBLIC", "alias": "environment.public_url"}, {"key": "SALT", "generated": 24}, {"key": "MODE", "value": "blueprint"},
                 {"key": "PASSPHRASE", "secret_ref": {"connection": "doppler-preview", "name": "PASSPHRASE"}},
                 {"key": "APP_KEY", "secret_ref": {"connection": "application", "name": "APP_KEY"}}]}],
@@ -2677,11 +2679,17 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     assert_eq!(owner.get(&format!("/environments/{e}/services")).await, json!({"db": "ready", "web": "ready"}));
     assert!(owner.get(&format!("/environments/{e}/logs?service=web")).await.as_array().unwrap().iter().all(|x| x["pod"].as_str().unwrap().starts_with("web-")));
 
+    let web = |ns: &str, run: &str| { let (ok, out) = kubectl(&format!("-n {ns} exec deploy/web -- {run}")); assert!(ok, "{run}: {out}"); out.trim().to_owned() };
+    assert_eq!(web(r, "cat /etc/nginx/veyra.txt"), "n=1 from-doppler db");
+    assert!(web(r, "ls /etc/nginx").contains("nginx.conf"), "the image's own files are still there");
+    web(r, "touch /uploads/kept");
+
     // Again: the data stays. A missing secret is said before the cluster is touched.
     owner.post(&format!("/environments/{e}/deploy"), json!({})).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     owner.until(&e, "ready").await;
     assert_eq!((own(r, "select count(*) from notes"), own(r, "select count(*) from seeds")), ("2".into(), "1".into()), "test data is made once");
+    assert_eq!((web(r, "cat /etc/nginx/veyra.txt"), web(r, "ls -A /uploads")), ("n=2 from-doppler db".into(), "kept".into()), "a new file, the same volume");
     assert_eq!(owner.status(Method::DELETE, &format!("{connections}/doppler-preview"), Value::Null).await, 204);
     owner.post(&format!("/environments/{e}/deploy"), json!({})).await;
     let mut failed = Value::Null;

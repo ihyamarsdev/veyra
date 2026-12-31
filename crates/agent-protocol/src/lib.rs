@@ -125,11 +125,14 @@ pub enum Action {
 
 impl Action {
     /// Takes out what only Veyra needs, once the values are resolved: the blueprint's parameters
-    /// with the expressions that name them, and which jobs run once. Agents of older versions would refuse them.
+    /// with the expressions that name them, which jobs run once, and what files contain, which the values have. Agents of older versions would refuse them.
     pub fn for_agent(mut self) -> Self {
         if let Self::Apply { plan, .. } | Self::Start { plan, .. } | Self::RunJob { plan, .. } | Self::Cleanup { plan: Some(plan), .. } = &mut self {
             plan.spec.forget_parameters();
             for s in &mut plan.spec.services {
+                for f in s.files_mut() {
+                    f.content.clear();
+                }
                 if let Service::Job(j) = s {
                     j.once = false;
                 }
@@ -164,7 +167,7 @@ impl Action {
     /// The oldest protocol whose agents understand it.
     pub fn since(&self) -> u32 {
         match self {
-            Self::Apply { plan, .. } | Self::Start { plan, .. } | Self::RunJob { plan, .. } | Self::Cleanup { plan: Some(plan), .. } if plan.several_databases() => 4,
+            Self::Apply { plan, .. } | Self::Start { plan, .. } | Self::RunJob { plan, .. } | Self::Cleanup { plan: Some(plan), .. } if plan.needs_protocol_4() => 4,
             Self::Pool { .. } => 3,
             Self::Apply { .. } | Self::Start { .. } | Self::Stop { .. } | Self::Cancel { .. } | Self::RunJob { .. } => 2,
             _ => 1,
@@ -220,9 +223,11 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether it has more than the one PostgreSQL that agents before protocol 4 know.
-    fn several_databases(&self) -> bool {
-        self.spec.databases().count() > 1 || self.spec.databases().any(|d| d.engine != Engine::Postgresql)
+    /// Whether it has more than agents before know: one PostgreSQL, no files and no volumes.
+    fn needs_protocol_4(&self) -> bool {
+        self.spec.databases().count() > 1
+            || self.spec.databases().any(|d| d.engine != Engine::Postgresql)
+            || self.spec.services.iter().any(|s| !s.files().is_empty() || !s.volumes().is_empty())
     }
 }
 
@@ -231,6 +236,9 @@ impl Plan {
 pub struct Values {
     pub variables: BTreeMap<String, String>,
     pub secrets: BTreeMap<String, String>,
+    /// Contents of the service's files, in the order of the spec, where they are empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +437,10 @@ mod tests {
         };
         assert_eq!(since(serde_json::json!([db("a", "postgresql", "17")])), 2);
         assert_eq!(since(serde_json::json!([db("a", "redis", "8")])), 4);
+        let web = |more: &str, value: Value| { let mut w = serde_json::json!({"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80}); w[more] = value; w };
+        assert_eq!(since(serde_json::json!([web("replicas", 1.into())])), 2);
+        assert_eq!(since(serde_json::json!([web("files", serde_json::json!([{"path": "/a", "content": ""}]))])), 4);
+        assert_eq!(since(serde_json::json!([web("volumes", serde_json::json!([{"name": "a", "path": "/a", "size": "1Gi"}]))])), 4);
         assert_eq!(since(serde_json::json!([db("a", "postgresql", "17"), db("b", "postgresql", "17")])), 4);
     }
 

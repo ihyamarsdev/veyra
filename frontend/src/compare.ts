@@ -1,5 +1,5 @@
 import { line } from './edit.ts'
-import { variablesOf, type Service, type Spec, type Variable } from './spec.ts'
+import { filesOf, variablesOf, volumesOf, type Service, type Spec, type Variable } from './spec.ts'
 
 export type Change = { what: string; from?: string; to?: string }
 /** A service, or what belongs to the whole blueprint. */
@@ -20,10 +20,12 @@ function settings(value: unknown, path: string[], out: Map<string, string>) {
 }
 
 const ofService = (s: Service) => {
-  const { name: _, ...rest } = s as Service & { variables?: unknown }
-  delete rest.variables
+  const { name: _, ...rest } = s as Service & { variables?: unknown; files?: unknown; volumes?: unknown }
+  delete rest.variables; delete rest.files; delete rest.volumes
   const out = settings(rest, [], new Map())
   for (const v of variablesOf(s)) out.set(`variable ${v.key}`, source(v))
+  for (const f of filesOf(s)) out.set(`file ${f.path}`, f.content || '(empty)')
+  for (const v of volumesOf(s)) out.set(`volume ${v.name}`, [v.path, v.size, v.class].filter(Boolean).join(', '))
   return out
 }
 

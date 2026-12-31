@@ -250,7 +250,7 @@ impl Cluster {
         use veyra_agent_protocol::{MAX_LOG_BYTES, MAX_LOG_LINES};
         let pods = veyra_kubernetes::logs(&self.client, ns, selector, lines.clamp(1, MAX_LOG_LINES), MAX_LOG_BYTES).await?;
         let secret = self.api::<Secret>(ns).get_opt(APP).await?.and_then(|s| s.data).unwrap_or_default();
-        let mut values: Vec<String> = secret.into_values().filter_map(|v| String::from_utf8(v.0).ok()).collect();
+        let mut values: Vec<String> = secret.into_iter().filter(|(k, _)| !k.contains(crate::plan::FILE)).filter_map(|(_, v)| String::from_utf8(v.0).ok()).collect();
         Ok(pods.into_iter().map(|(pod, log)| (pod, redact(log, &mut values))).collect())
     }
 

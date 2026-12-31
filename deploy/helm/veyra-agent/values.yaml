@@ -30,7 +30,7 @@ pool:
     limits.cpu: "3"
     limits.memory: 4Gi
     pods: "10"
-    # One volume per database, of which a preview has at most four.
+    # One for each database and volume, of which a preview has at most four together.
     persistentvolumeclaims: "4"
     requests.storage: 20Gi
   containerDefaults:
@@ -64,7 +64,8 @@ workloads:
   maxMemory: 1Gi
 
 databases:
-  # Storage classes with reclaimPolicy Delete, the default first. Empty: no databases.
+  # For the volumes of containers too. Storage classes with reclaimPolicy Delete, the default first.
+  # Empty: no databases and no volumes.
   storageClasses: []
   maxStorage: 10Gi
   runAsUser: 999              # postgres in the Debian image; 70 in the Alpine one. Redis is always 999

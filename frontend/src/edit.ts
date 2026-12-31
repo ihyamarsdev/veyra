@@ -1,4 +1,4 @@
-import { engines, type Container, type Database, type Engine, type Job, type Probe, type Service, type Spec, type Variable } from './spec.ts'
+import { engines, filesOf, volumesOf, type Container, type Database, type Engine, type File, type Job, type Probe, type Service, type Spec, type Variable, type Volume } from './spec.ts'
 
 /* Changes to a blueprint as the forms make them. Whatever a form does not show is kept as it was. */
 
@@ -7,7 +7,7 @@ export type Source = 'value' | 'alias' | 'secret_ref' | 'generated'
 export type VariableFields = { key: string; source: Source; text: string; connection: string }
 export type Fields = {
   name: string; stage: string; from: string; repository: string; tag: string; command: string; user: string; cpu: string; memory: string
-  variables: VariableFields[]; waits: string[]
+  variables: VariableFields[]; files: File[]; volumes: Volume[]; waits: string[]
   port: string; open: boolean; replicas: string; check: '' | Probe['type']; path: string; required: boolean
   version: string; size: string
   hooks: string[]; exclusive: string; timeout: string; retries: string; goOn: boolean; once: boolean
@@ -79,7 +79,7 @@ export function toFields(spec: Spec, s: Service): Fields {
   return {
     name: s.name, stage: stageOf(spec, s.name) || usual[s.type], cpu: s.resources?.limits?.cpu ?? '', memory: s.resources?.limits?.memory ?? '',
     from: runs?.image.from ?? '', repository: runs?.image.repository ?? '', tag: runs?.image.digest ?? (runs?.image.tag === COMMIT ? '' : runs?.image.tag ?? ''),
-    command: line(runs?.command), user: String(runs?.run_as_user ?? ''), variables: (runs?.variables ?? []).map(open), waits: runs?.depends_on ?? [],
+    command: line(runs?.command), user: String(runs?.run_as_user ?? ''), variables: (runs?.variables ?? []).map(open), files: filesOf(s), volumes: volumesOf(s), waits: runs?.depends_on ?? [],
     port: String(c?.port ?? ''), open: c?.exposure === 'public', replicas: String(c?.replicas ?? 1), check: ready?.type ?? '', path: ready?.path ?? '', required: c?.required ?? true,
     version: d?.version ?? '', size: d?.storage.size ?? '',
     hooks: j?.hooks ?? [], exclusive: j?.exclusive ?? '', timeout: j?.timeout ?? '10m', retries: String(j?.retries ?? 0), goOn: j?.on_failure === 'continue', once: j?.once ?? false,
@@ -93,11 +93,12 @@ export function fromFields(old: Service, f: Fields): Service {
   const tag = f.tag.trim()
   const runs = {
     ...common, command: words(f.command), run_as_user: f.user ? Number(f.user) : undefined, variables: f.variables.map(close), depends_on: f.waits,
+    files: f.files.length ? f.files.map((x) => ({ ...x, path: x.path.trim() })) : undefined,
     image: f.from ? { from: f.from } : { repository: f.repository.trim(), ...(tag.startsWith('sha256:') ? { digest: tag } : { tag: tag || (old.image.tag === COMMIT ? COMMIT : undefined) }) },
   }
   if (old.type === 'job') return { ...old, ...runs, hooks: f.hooks, once: f.once || undefined, exclusive: f.exclusive || undefined, timeout: f.timeout.trim(), retries: Number(f.retries), on_failure: f.goOn ? 'continue' : 'stop' } satisfies Job
   const readiness = f.check ? { ...old.health?.readiness, type: f.check, path: f.check === 'tcp' ? undefined : f.path.trim() } : undefined
-  return { ...old, ...runs, port: Number(f.port), exposure: f.open ? 'public' : 'internal', replicas: Number(f.replicas), required: f.required, health: { ...old.health, readiness } } satisfies Container
+  return { ...old, ...runs, port: Number(f.port), exposure: f.open ? 'public' : 'internal', replicas: Number(f.replicas), required: f.required, volumes: f.volumes.length ? f.volumes.map((v) => ({ ...v, name: v.name.trim(), path: v.path.trim(), size: v.size.trim() })) : undefined, health: { ...old.health, readiness } } satisfies Container
 }
 
 /** Follows a service to its new name wherever others mention it. */
@@ -105,10 +106,11 @@ function renamed(s: Service, from: string, to: string): Service {
   const swap = (n?: string | null) => (n === from ? to : n ?? undefined)
   if (s.type === 'database') return s
   const at = from.replaceAll('-', '\\-')
+  const within = (text: string) => text.replace(new RegExp(`(?<!\\$)(\\$\\{\\{\\s*services\\.)${at}(?=\\.)`, 'g'), `$1${to}`)
   const variables = s.variables?.map((v) => ({ ...v,
     ...(v.alias !== undefined && { alias: v.alias.replace(new RegExp(`^(\\s*services\\.)${at}(?=\\.)`), `$1${to}`) }),
-    ...(v.value !== undefined && { value: v.value.replace(new RegExp(`(?<!\\$)(\\$\\{\\{\\s*services\\.)${at}(?=\\.)`, 'g'), `$1${to}`) }) }))
-  const both = { variables, depends_on: s.depends_on?.map((d) => swap(d)!), image: s.image.from ? { ...s.image, from: swap(s.image.from) } : s.image }
+    ...(v.value !== undefined && { value: within(v.value) }) }))
+  const both = { variables, ...(s.files && { files: s.files.map((f) => ({ ...f, content: within(f.content) })) }), depends_on: s.depends_on?.map((d) => swap(d)!), image: s.image.from ? { ...s.image, from: swap(s.image.from) } : s.image }
   return s.type === 'job' ? { ...s, ...both, exclusive: swap(s.exclusive) } : { ...s, ...both }
 }
 
@@ -142,9 +144,9 @@ export function drop(spec: Spec, name: string): Spec {
   }
 }
 
-/** Who would miss a service: by variable or by taking its image. */
+/** Who would miss a service: by variable, by file or by taking its image. */
 export const users = (spec: Spec, name: string) => spec.services.filter((s) => s.type !== 'database' && s.name !== name
-  && (s.image.from === name || s.variables?.some((v) => `${v.alias ?? ''} ${v.value ?? ''}`.includes(`services.${name}.`)))).map((s) => s.name)
+  && (s.image.from === name || s.variables?.some((v) => `${v.alias ?? ''} ${v.value ?? ''}`.includes(`services.${name}.`)) || s.files?.some((f) => f.content.includes(`services.${name}.`)))).map((s) => s.name)
 
 /** A browser and its system in a few words, from what it calls itself. */
 export function browser(agent: string) {

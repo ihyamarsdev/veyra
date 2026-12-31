@@ -4,7 +4,8 @@ use crate::{cluster::{SERVICE_ACCOUNT, admissible}, config::Config};
 use veyra_agent_protocol::{AFTER_DEPLOY, Plan, Values};
 use veyra_core::{
     crypto::sha256_hex,
-    spec::{self, Container, Database, Engine, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec},
+    policy::Memory,
+    spec::{self, Container, Database, Engine, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec, Volume},
 };
 use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, MANAGER};
 use serde_json::{Value, json};
@@ -47,6 +48,12 @@ pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
         };
         let limits = &resources.limits;
         admissible(c, image, replicas, user, limits.cpu, limits.memory).map_err(fail)?;
+        if p.values.get(name).map_or(0, |v| v.files.len()) != s.files().len() {
+            return Err(fail("the contents of its files are missing".into()));
+        }
+        for v in s.volumes() {
+            storable(c, v.class.as_ref(), v.size).map_err(fail)?;
+        }
         match s {
             Service::Container(s) if s.exposure == Exposure::Public => {
                 let host = p.hostnames.get(name).ok_or_else(|| fail("no hostname was given".into()))?;
@@ -60,14 +67,7 @@ pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
                 }
             }
             Service::Database(d) => {
-                let default = c.storage_classes.first().ok_or_else(|| fail("this cluster offers no storage for databases".into()))?;
-                let class = d.storage.class.as_ref().unwrap_or(default);
-                if !c.storage_classes.contains(class) {
-                    return Err(fail(format!("storage class {class} is not allowed on this cluster")));
-                }
-                if d.storage.size > c.max_storage {
-                    return Err(fail(format!("this cluster allows up to {} storage", c.max_storage)));
-                }
+                storable(c, d.storage.class.as_ref(), d.storage.size).map_err(fail)?;
                 let given = p.values.get(name).map(|v| &v.secrets);
                 if credentials(d.engine).iter().any(|k| given.and_then(|v| v.get(*k)).is_none_or(String::is_empty)) {
                     return Err(fail("its credentials are missing".into()));
@@ -79,8 +79,20 @@ pub fn check(c: &Config, p: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-pub fn storage_class<'a>(c: &'a Config, d: &'a Database) -> &'a str {
-    d.storage.class.as_ref().or(c.storage_classes.first()).map_or("", String::as_str)
+fn storable(c: &Config, class: Option<&String>, size: Memory) -> Result<(), String> {
+    let default = c.storage_classes.first().ok_or("this cluster offers no storage")?;
+    let class = class.unwrap_or(default);
+    if !c.storage_classes.contains(class) {
+        return Err(format!("storage class {class} is not allowed on this cluster"));
+    }
+    if size > c.max_storage {
+        return Err(format!("this cluster allows up to {} storage", c.max_storage));
+    }
+    Ok(())
+}
+
+pub fn storage_class<'a>(c: &'a Config, asked: Option<&'a String>) -> &'a str {
+    asked.or(c.storage_classes.first()).map_or("", String::as_str)
 }
 
 pub fn jobs(spec: &Spec, hook: Hook) -> impl Iterator<Item = &Job> {
@@ -168,10 +180,21 @@ pub const PLAN_KEY: &str = "plan";
 pub fn keepsake(p: &Plan) -> Option<String> {
     jobs(&p.spec, Hook::BeforeDelete).next()?;
     let mut p = p.clone();
-    for v in p.values.values_mut().flat_map(|v| v.variables.values_mut().chain(v.secrets.values_mut())) {
+    for v in p.values.values_mut().flat_map(|v| v.variables.values_mut().chain(v.secrets.values_mut()).chain(&mut v.files)) {
         v.clear();
     }
     serde_json::to_string(&p).ok()
+}
+
+/// Where a file is kept in the namespace's Secret. No variable has a dash in its name.
+pub fn file_key(service: &str, index: usize) -> String {
+    format!("{service}{FILE}{index}")
+}
+pub const FILE: &str = ".file-";
+
+/// With a dot, which no service has in its name, so that no two volumes share one.
+pub fn claim_name(service: &str, v: &Volume) -> String {
+    format!("{service}.{}", v.name)
 }
 
 /// Turns services into objects.
@@ -194,6 +217,8 @@ impl Objects<'_> {
         for (service, v) in self.plan.values.iter().filter(|(s, _)| self.plan.spec.service(s).is_some()) {
             all.variables.extend(v.variables.iter().map(|(k, v)| (format!("{service}.{k}"), v.clone())));
             all.secrets.extend(v.secrets.iter().map(|(k, v)| (format!("{service}.{k}"), v.clone())));
+            // Among the secrets, as a file may well contain one.
+            all.secrets.extend(v.files.iter().enumerate().map(|(i, content)| (file_key(service, i), content.clone())));
         }
         all
     }
@@ -238,6 +263,7 @@ impl Objects<'_> {
             "securityContext": security, "containers": [container],
         });
         self.config.place(&mut pod);
+        self.mount(name, user, &mut pod);
         if !targets.is_empty() {
             pod["initContainers"] = json!([{
                 "name": "veyra-wait", "image": self.config.canary_image, "imagePullPolicy": "IfNotPresent",
@@ -249,9 +275,39 @@ impl Objects<'_> {
         pod
     }
 
+    /// Files one by one, so that the rest of their folder stays as the image has it.
+    fn mount(&self, name: &str, user: Option<i64>, pod: &mut Value) {
+        let Some(s) = self.plan.spec.service(name) else { return };
+        let (mut volumes, mut mounts) = (Vec::new(), Vec::new());
+        if !s.files().is_empty() {
+            let items: Vec<Value> = (0..s.files().len()).map(|i| json!({"key": file_key(name, i), "path": i.to_string()})).collect();
+            volumes.push(json!({"name": "files", "secret": {"secretName": APP, "defaultMode": 0o444, "items": items}}));
+            mounts.extend(s.files().iter().enumerate().map(|(i, f)| json!({"name": "files", "mountPath": f.path, "subPath": i.to_string(), "readOnly": true})));
+        }
+        for v in s.volumes() {
+            let volume = format!("volume-{}", v.name);
+            volumes.push(json!({"name": volume, "persistentVolumeClaim": {"claimName": claim_name(name, v)}}));
+            mounts.push(json!({"name": volume, "mountPath": v.path}));
+        }
+        if !s.volumes().is_empty() {
+            // The process is given this group whoever it runs as, and the disk belongs to it.
+            pod["securityContext"]["fsGroup"] = user.unwrap_or(1000).into();
+        }
+        if !volumes.is_empty() {
+            pod["volumes"] = volumes.into();
+            pod["containers"][0]["volumeMounts"] = mounts.into();
+        }
+    }
+
+    pub fn claim(&self, service: &str, v: &Volume) -> Value {
+        json!({"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": claim_name(service, v), "labels": self.labels(service)}, "spec": {
+            "accessModes": ["ReadWriteOnce"], "storageClassName": storage_class(self.config, v.class.as_ref()), "resources": {"requests": {"storage": v.size}},
+        }})
+    }
+
     /// A pod template labelled with its version: unchanged input gives an unchanged template, and no rollout.
     fn template(&self, name: &str, pod: Value) -> Value {
-        let values = self.plan.values.get(name).map(|v| json!([v.variables, v.secrets]));
+        let values = self.plan.values.get(name).map(|v| if v.files.is_empty() { json!([v.variables, v.secrets]) } else { json!([v.variables, v.secrets, v.files]) });
         let version = &sha256_hex(&format!("{}\n{pod}\n{}", self.key, json!(values)))[..16];
         json!({"metadata": {"labels": {"app": name, DEPLOYMENT_LABEL: version}}, "spec": pod})
     }
@@ -279,8 +335,10 @@ impl Objects<'_> {
         if !c.required {
             labels[OPTIONAL_LABEL] = "true".into();
         }
+        // The old pod has to let go of a disk first. Explicitly without the other kind's settings, which Kubernetes filled in.
+        let strategy = if c.volumes.is_empty() { json!({"type": "RollingUpdate"}) } else { json!({"type": "Recreate", "rollingUpdate": null}) };
         json!({"metadata": {"labels": labels}, "spec": {
-            "replicas": c.replicas, "progressDeadlineSeconds": 300, "revisionHistoryLimit": 2,
+            "strategy": strategy, "replicas": c.replicas, "progressDeadlineSeconds": 300, "revisionHistoryLimit": 2,
             "selector": {"matchLabels": {"app": c.name}}, "template": self.template(&c.name, pod),
         }})
     }
@@ -292,7 +350,7 @@ impl Objects<'_> {
 
     /// Compared before a database is applied again.
     pub fn database_shape(&self, d: &Database) -> String {
-        let shape = format!("{} {} {}", d.version, d.storage.size, storage_class(self.config, d));
+        let shape = format!("{} {} {}", d.version, d.storage.size, storage_class(self.config, d.storage.class.as_ref()));
         // PostgreSQL goes without its name, as in databases from before there were others.
         if d.engine == Engine::Postgresql { shape } else { format!("{} {shape}", d.engine.repository()) }
     }
@@ -330,7 +388,7 @@ impl Objects<'_> {
             "selector": {"matchLabels": {"app": d.name}}, "template": self.template(&d.name, pod),
             "volumeClaimTemplates": [{
                 "metadata": {"name": "data", "labels": self.labels(&d.name)},
-                "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": storage_class(self.config, d), "resources": {"requests": {"storage": d.storage.size}}},
+                "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": storage_class(self.config, d.storage.class.as_ref()), "resources": {"requests": {"storage": d.storage.size}}},
             }],
         }})
     }
@@ -463,6 +521,34 @@ pub mod tests {
         let start = tasks(&p.spec, Hook::BeforeStart);
         assert_eq!(start[2][0].needs, [0]);
         assert!(start[0][1].lenient && !start[0][1].required);
+    }
+
+    #[test]
+    fn files_and_volumes_are_mounted() {
+        let mut v = plan();
+        let web = v["spec"]["services"].as_array_mut().unwrap().iter_mut().find(|s| s["name"] == "web").unwrap();
+        web["files"] = json!([{"path": "/etc/app/a.conf", "content": ""}, {"path": "/b", "content": ""}]);
+        web["volumes"] = json!([{"name": "uploads", "path": "/uploads", "size": "1Gi"}]);
+        assert!(check(&config(), &serde_json::from_value(v.clone()).unwrap()).unwrap_err().contains("contents of its files"));
+        v["values"]["web"]["files"] = json!(["hush", "b"]);
+        let mut big = v.clone();
+        big["spec"]["services"][3]["volumes"][0]["size"] = "11Gi".into();
+        assert!(check(&config(), &serde_json::from_value(big).unwrap()).unwrap_err().contains("up to 10Gi"));
+        let (p, c) = (serde_json::from_value::<Plan>(v).unwrap(), config());
+        assert_eq!(check(&c, &p), Ok(()));
+        let o = Objects { config: &c, plan: &p, environment: Uuid::nil(), key: "k" };
+        let Some(Service::Container(web)) = p.spec.service("web") else { unreachable!() };
+        let object = o.container(web);
+        assert!(!object.to_string().contains("hush"));
+        assert_eq!(object["spec"]["strategy"]["type"], "Recreate");
+        let d: Deployment = serde_json::from_value(object).unwrap();
+        let pod = d.spec.template.spec.unwrap();
+        let mounts: Vec<_> = pod.containers[0].volume_mounts.iter().flatten().map(|m| (m.mount_path.as_str(), m.sub_path.as_deref(), m.read_only)).collect();
+        assert_eq!(mounts, [("/etc/app/a.conf", Some("0"), Some(true)), ("/b", Some("1"), Some(true)), ("/uploads", None, None)]);
+        assert_eq!(pod.volumes.unwrap()[1].persistent_volume_claim.as_ref().unwrap().claim_name, "web.uploads");
+        assert_eq!(o.values().secrets["web.file-0"], "hush");
+        let claim: k8s_openapi::api::core::v1::PersistentVolumeClaim = serde_json::from_value(o.claim("web", &web.volumes[0])).unwrap();
+        assert_eq!((claim.metadata.name.as_deref(), claim.spec.unwrap().storage_class_name.as_deref()), (Some("web.uploads"), Some("gp3")));
     }
 
     #[test]

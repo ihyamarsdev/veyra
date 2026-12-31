@@ -202,7 +202,7 @@ fn needs_commit(spec: &Spec) -> bool {
         Service::Database(_) => false,
     };
     let variable = |v: &Variable| [&v.value, &v.alias].into_iter().flatten().any(|t| t.contains("deployment.commit_sha"));
-    spec.services.iter().any(|s| tag(s) || s.variables().iter().any(variable))
+    spec.services.iter().any(|s| tag(s) || s.variables().iter().any(variable) || s.files().iter().any(|f| f.content.contains("deployment.commit_sha")))
 }
 
 impl Engine {
@@ -483,7 +483,8 @@ impl Engine {
         }
         context.external = self.external(&env, spec).await?;
         let all = resolve::resolve(spec, &context).map_err(|e| anyhow!(e))?;
-        Ok(all.into_iter().map(|(service, (variables, secrets))| (service, Values { variables, secrets })).collect())
+        let mut files = resolve::files(spec, &context).map_err(|e| anyhow!(e))?;
+        Ok(all.into_iter().map(|(service, (variables, secrets))| { let files = files.remove(&service).unwrap_or_default(); (service, Values { variables, secrets, files }) }).collect())
     }
 
     async fn external(&self, env: &Environment, spec: &Spec) -> Result<Pairs> {

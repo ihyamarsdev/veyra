@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { blank, browser, drop, fromFields, line, put, references, reorder, stageOf, toFields, users, words } from './edit.ts'
 import { compare } from './compare.ts'
-import { graph, starter } from './spec.ts'
+import { disks, graph, starter } from './spec.ts'
 
 const plain = (v) => JSON.parse(JSON.stringify(v))
 const find = (spec, name) => spec.services.find((s) => s.name === name)
@@ -56,6 +56,22 @@ test('a job is set to run once, and back', () => {
   const once = fromFields(job, { ...toFields(s, job), once: true })
   assert.equal(once.once, true)
   assert.equal('once' in plain(fromFields(once, { ...toFields(s, once), once: false })), false)
+})
+
+test('files and volumes are kept, renamed and compared', () => {
+  const s = starter('shop'), web = find(s, 'shop')
+  assert.deepEqual(['files', 'volumes'].filter((k) => k in plain(fromFields(web, toFields(s, web)))), [], 'nothing is written where there is none')
+  const files = [{ path: ' /etc/a ', content: 'host=${{ services.postgres.host }} $${{ services.postgres.host }}\n' }], volumes = [{ name: 'data', path: '/data', size: '1Gi', class: 'gp3' }]
+  const full = put(s, 'shop', fromFields(web, { ...toFields(s, web), files, volumes }), 'Application')
+  assert.deepEqual([find(full, 'shop').files[0].path, find(full, 'shop').volumes], ['/etc/a', volumes])
+  assert.equal(disks(full), 2)
+  const db = find(full, 'postgres'), moved = put(full, 'postgres', { ...db, name: 'pg' }, 'Infrastructure')
+  assert.equal(find(moved, 'shop').files[0].content, 'host=${{ services.pg.host }} $${{ services.postgres.host }}\n')
+  find(full, 'shop').variables = []; find(full, 'shop').depends_on = []
+  assert.ok(users(full, 'postgres').includes('shop'))
+  assert.ok(graph(full).edges.some((e) => e.from === 'shop' && e.to === 'postgres'))
+  const later = plain(full); find(later, 'shop').files[0].content = 'x'; find(later, 'shop').volumes[0].size = '2Gi'
+  assert.deepEqual(compare(full, later)[0].changes, [{ what: 'file /etc/a', from: files[0].content, to: 'x' }, { what: 'volume data', from: '/data, 1Gi, gp3', to: '/data, 2Gi, gp3' }])
 })
 
 test('services find their stage, and leave it', () => {

@@ -1,6 +1,6 @@
 //! Turns the variables of a spec into values for one environment. Whatever contains
 //! a secret, directly or through another variable, is a secret itself.
-use crate::spec::{Database, Engine, Part, Service, Spec};
+use crate::spec::{Database, Engine, Part, Service, Spec, parse};
 use std::collections::BTreeMap;
 
 /// Name of a PostgreSQL database and of its user. Every environment has servers of its own.
@@ -49,6 +49,16 @@ pub fn resolve(spec: &Spec, c: &Context) -> Result<BTreeMap<String, Values>, Str
     Ok(all)
 }
 
+/// The files of each service that has any, in the order of the spec.
+pub fn files(spec: &Spec, c: &Context) -> Result<BTreeMap<String, Vec<String>>, String> {
+    spec.services.iter().filter(|s| !s.files().is_empty()).map(|s| {
+        let contents = s.files().iter().map(|f| {
+            parse(&f.content).and_then(|parts| render(spec, c, s, parts, 0)).map(|(text, _)| text).map_err(|e| format!("{} in {}: {e}", f.path, s.name()))
+        });
+        Ok((s.name().to_owned(), contents.collect::<Result<_, String>>()?))
+    }).collect()
+}
+
 fn password(d: &Database, c: &Context) -> Result<String, String> {
     c.own.get(&(d.name.clone(), d.engine.password_key().to_owned())).cloned().ok_or(format!("the password of {} is missing", d.name))
 }
@@ -68,8 +78,13 @@ fn variable(spec: &Spec, c: &Context, s: &Service, key: &str, depth: usize) -> R
     if v.generated.is_some() {
         return Err("its generated value is missing".into());
     }
+    render(spec, c, s, v.parts()?, depth)
+}
+
+/// Puts the pieces together, and tells whether any of them is a secret.
+fn render(spec: &Spec, c: &Context, s: &Service, parts: Vec<Part>, depth: usize) -> Result<(String, bool), String> {
     let (mut out, mut secret) = (String::new(), false);
-    for part in v.parts()? {
+    for part in parts {
         match part {
             Part::Text(t) => out.push_str(&t),
             Part::Reference(path) => {
@@ -151,6 +166,18 @@ mod tests {
         assert_eq!(json!(all["cache"].1), json!({"REDIS_PASSWORD": "rw"}));
         c.external.clear();
         assert_eq!(resolve(&spec, &c).unwrap_err(), "web.KEY: vault has no secret K");
+    }
+
+    #[test]
+    fn files_are_filled_in() {
+        let spec: Spec = serde_json::from_value(json!({"services": [
+            {"name": "db", "type": "database", "engine": "postgresql", "version": "16", "storage": {"size": "1Gi"}},
+            {"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80, "variables": [{"key": "MODE", "value": "a"}],
+             "files": [{"path": "/a", "content": "url=${{ services.db.connection_url }}\nmode=${{ variables.MODE }}\n"}, {"path": "/b", "content": "plain"}]}]})).unwrap();
+        let mut c = Context { own: [(("db".to_owned(), "POSTGRES_PASSWORD".to_owned()), "pw".to_owned())].into(), ..Default::default() };
+        assert_eq!(json!(files(&spec, &c).unwrap()), json!({"web": ["url=postgres://app:pw@db:5432/app\nmode=a\n", "plain"]}));
+        c.own.clear();
+        assert_eq!(files(&spec, &c).unwrap_err(), "/a in web: the password of db is missing");
     }
 
     #[test]

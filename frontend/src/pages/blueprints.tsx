@@ -10,7 +10,7 @@ import { CloneForm } from './clone'
 import { Parameters } from './parameters'
 import { Changes, CompareVersions } from './compare'
 import { AddService, ServiceActions, SettingsForm, StageForm, saving } from './service'
-import { dependsOn, engines, graph, hookName, imageName, starter, variablesOf, type Service, type Spec } from '../spec'
+import { dependsOn, engines, graph, hookName, imageName, starter, filesOf, variablesOf, volumesOf, type Service, type Spec } from '../spec'
 import { Act, Ago, Button, Chip, Choice, Confirm, Empty, Form, Loaded, Page, Problem, Row, Rows, Sheet, Skeleton, Text, Unavailable, cx, person, slugify, useFields, useShell } from '../ui'
 
 const target = (b: Blueprint) => ({ organization_id: b.organization_id, project_id: b.project_id, application_id: b.application_id })
@@ -74,6 +74,7 @@ function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; e
       ...(s.type === 'job' ? [['Runs', s.hooks.map(hookName).join(', ')], ['Command', <code className="text-xs">{s.command?.join(' ') || 'From the image'}</code>], ['Time limit', s.timeout ?? '10m'], ['Retries', s.retries ?? 0]] as [string, ReactNode][] : []),
       ['Limits', limits?.cpu || limits?.memory ? [limits.cpu, limits.memory].filter(Boolean).join(', ') : 'From the policy'], ['Waits for', dependsOn(s).join(', ') || 'Nothing']]
   const variables = gateway ? [] : variablesOf(s as Service)
+  const mounts = gateway ? [] : [...filesOf(s).map((f) => [f.path, 'File']), ...volumesOf(s).map((v) => [v.path, `Volume ${v.name}, ${v.size}`])]
   return (
     <aside aria-label={`Details of ${name}`} onKeyDown={(e) => { if (e.key === 'Escape') close() }} className="sheet absolute inset-y-0 right-0 z-20 w-full overflow-auto border-l border-line bg-panel shadow-2xl sm:w-96">
       <div className="flex items-center justify-between border-b border-line px-5 py-3.5"><h2 className="truncate">{gateway ? 'Preview gateway' : name}</h2><Button autoFocus look="ghost" small icon={X} aria-label="Close" onClick={close} /></div>
@@ -81,6 +82,7 @@ function Inspector({ blueprint, editable, id, close }: { blueprint: Blueprint; e
       <dl className="divide-y divide-line px-5 py-2">{facts.map(([k, v]) => <Fact key={k} label={k}>{v}</Fact>)}</dl>
       {variables.length > 0 && <div className="border-t border-line px-5 py-4"><h3 className="mb-2 font-medium">Variables</h3><ul className="space-y-2.5">{variables.map((v) => (
         <li key={v.key}><code className="block text-xs break-all">{v.key}</code><span className="text-xs break-all text-quiet">{v.alias ? <>Reference to <code>{v.alias}</code></> : v.secret_ref ? `Secret ${v.secret_ref.name} in ${v.secret_ref.connection}` : v.generated ? `Random secret of ${v.generated} characters` : <code>{v.value || '(empty)'}</code>}</span></li>))}</ul></div>}
+      {mounts.length > 0 && <div className="border-t border-line px-5 py-4"><h3 className="mb-2 font-medium">Files and volumes</h3><ul className="space-y-2.5">{mounts.map(([path, what]) => <li key={path}><code className="block text-xs break-all">{path}</code><span className="text-xs text-quiet">{what}</span></li>)}</ul></div>}
     </aside>
   )
 }

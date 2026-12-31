@@ -25,6 +25,7 @@ Also new:
 - Replicas, CPU and memory for one environment, without a new blueprint version: under **Size** in **New environment**, with `veyra … --replicas web=2 --cpu web=250m/1 --memory web=256Mi/1Gi`, or as `sizes` in the API
 - Redis 7 and 8 in blueprints, next to PostgreSQL, and up to four databases in one environment. Copy the official image to a repository called `redis`, and update the agent's chart: it now allows a namespace four volumes and 20Gi of storage, unless your values say otherwise
 - Test data for new environments: a job with `once` runs until it has succeeded, and later deployments skip it
+- Files and volumes in blueprints: configuration files put into containers and jobs, and folders that survive a redeployment. Update the agent's chart first, which lets the agent make volumes
 
 ## 0.3.0
 

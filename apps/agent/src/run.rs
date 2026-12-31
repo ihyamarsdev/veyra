@@ -1,17 +1,17 @@
 //! Carries out plans: services in order, jobs once, and the way back to an empty namespace.
 use crate::{
     cluster::{Cluster, routes},
-    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, jobs, keepsake, storage_class, tasks},
+    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, claim_name, jobs, keepsake, storage_class, tasks},
 };
 use chrono::Utc;
 use veyra_agent_protocol::{Plan, Step, StepStatus};
-use veyra_core::spec::{Container, Database, Exposure, Hook, Job, ProbeKind, Service as SpecService};
+use veyra_core::spec::{Container, Database, Exposure, Hook, Job, ProbeKind, Service as SpecService, Volume};
 use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, Rollout, apply, opaque, restarted, rollout, waiting};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},
     batch::v1::Job as KubeJob,
-    core::v1::{ConfigMap, Event, Pod, Secret, Service},
+    core::v1::{ConfigMap, Event, PersistentVolumeClaim, Pod, Secret, Service},
     storage::v1::StorageClass,
 };
 use kube::{
@@ -179,8 +179,9 @@ impl Run<'_> {
     /// Refuses what would lose a database, or leave its disk behind later.
     async fn keeps_data(&self) -> Result<(), String> {
         let c = self.cluster;
-        for d in self.plan().spec.databases() {
-            let class = storage_class(&c.config, d);
+        let asked = self.plan().spec.databases().map(|d| d.storage.class.as_ref());
+        let asked = asked.chain(self.plan().spec.services.iter().flat_map(|s| s.volumes()).map(|v| v.class.as_ref()));
+        for class in asked.map(|a| storage_class(&c.config, a)).collect::<std::collections::BTreeSet<_>>() {
             let found = persist(|| async { Ok(Api::<StorageClass>::all(c.client.clone()).get(class).await?) }).await?;
             if found.reclaim_policy.is_some_and(|p| p != "Delete") {
                 return Err(format!("storage class {class} keeps volumes after they are deleted"));
@@ -201,12 +202,35 @@ impl Run<'_> {
 
     async fn container(&self, c: &Container) -> Result<(), String> {
         let (k, ns) = (self.cluster, self.namespace);
+        for v in &c.volumes {
+            self.volume(&c.name, v).await?;
+        }
         let (service, deployment) = (self.objects.service(&c.name, c.port), self.objects.container(c));
         persist(|| async { apply(&k.api::<Service>(ns), &c.name, service.clone()).await }).await?;
         persist(|| async { apply(&k.api::<Deployment>(ns), &c.name, deployment.clone()).await }).await?;
         self.ready(&c.name, || async { rollout(&k.client, ns, &c.name).await }).await?;
         if let Some(host) = self.plan().hostnames.get(&c.name).filter(|_| c.exposure == Exposure::Public) {
             persist(|| async { k.apply_route(ns, &c.name, self.objects.labels(&c.name), host, c.port).await }).await?;
+        }
+        Ok(())
+    }
+
+    /// Makes a disk once. One that no blueprint names any more stays until the environment goes, as it may hold data.
+    async fn volume(&self, service: &str, v: &Volume) -> Result<(), String> {
+        let name = claim_name(service, v);
+        let api = self.cluster.api::<PersistentVolumeClaim>(self.namespace);
+        let wanted: PersistentVolumeClaim = serde_json::from_value(self.objects.claim(service, v)).map_err(|e| e.to_string())?;
+        // The agent may list claims, not read one.
+        let all = persist(|| async { self.cluster.owned_by::<PersistentVolumeClaim>(self.namespace, self.objects.environment).await }).await?;
+        let Some(found) = all.into_iter().find(|c| c.name_any() == name) else {
+            return persist(|| async { match api.create(&PostParams::default(), &wanted).await {
+                Err(kube::Error::Api(s)) if s.code == 409 => Ok(()),
+                r => Ok(r.map(drop)?),
+            } }).await;
+        };
+        let shape = |c: PersistentVolumeClaim| c.spec.map(|s| (s.storage_class_name, s.resources.and_then(|r| r.requests)));
+        if shape(found) != shape(wanted) {
+            return Err(format!("the size and storage class of volume {} cannot change once it exists; create a new environment", v.name));
         }
         Ok(())
     }

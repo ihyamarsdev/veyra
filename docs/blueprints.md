@@ -63,7 +63,7 @@ One environment can run with other replicas, CPU or memory than its blueprint sa
 
 ## Services
 
-For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, up to four of which may be databases.
+For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, with up to four databases and volumes together.
 
 ### Container
 
@@ -78,6 +78,7 @@ For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starti
 | `health` | a TCP connection | `startup`, `readiness`, `liveness` and `verify` |
 | `resources` | from the cluster | `requests` and `limits` for `cpu` and `memory`. Their sum decides [which namespace is large enough](clusters.md#cpu-and-memory-quota) |
 | `variables` | none | See [Variables](#variables) |
+| `files`, `volumes` | none | See [Files and volumes](#files-and-volumes) |
 | `depends_on` | none | Services that must be ready first |
 | `required` | `true` | `false`: its failure is only a warning |
 
@@ -92,7 +93,7 @@ Probes take `type` (`http`, `https` or `tcp`), `path`, `port`, `initial_delay`, 
 
 Both take `storage.size` and optionally `storage.class`. Every environment gets empty databases, each with a random password. Engine, version and size cannot be changed for an environment that exists. Redis writes every change to its disk.
 
-An environment can have up to four databases, such as PostgreSQL and Redis. Their storage together must fit the `requests.storage` of the [namespace's quota](clusters.md#cpu-and-memory-quota). Redis, or more than one database, needs an agent that speaks protocol 4; an older one refuses the deployment and says so.
+An environment can have up to four databases, such as PostgreSQL and Redis, less one for each [volume](#files-and-volumes). Their storage together must fit the `requests.storage` of the [namespace's quota](clusters.md#cpu-and-memory-quota). Redis, or more than one database, needs an agent that speaks protocol 4; an older one refuses the deployment and says so.
 
 Its data survives redeploying, restarting and stopping, and goes when the environment does.
 
@@ -104,6 +105,7 @@ The image is tagged with the version, for example `postgres:17` or `redis:8`. Co
 |---|---|---|
 | `hooks` | required | When it runs, see below |
 | `once` | `false` | `true`: not run again in an environment where it succeeded, see [Test data](#test-data) |
+| `files` | none | See [Files and volumes](#files-and-volumes) |
 | `timeout` | `10m` | 1 second to 30 minutes |
 | `retries` | `0` | At most 10 |
 | `on_failure` | `stop` | `continue`: the deployment goes on even if the job fails |
@@ -133,6 +135,28 @@ A job with `"once": true` fills a new environment's database and leaves it alone
 - Until it has succeeded, every deployment tries it again. It should therefore clean up, or do its work in one transaction.
 - Afterwards it is skipped, also when its command or image has changed. Run it by hand from the environment to have it again.
 - If the environment's data was lost in the cluster, the next deployment runs it again.
+
+### Files and volumes
+
+A container or job can be given text files, and a container also folders that keep their contents:
+
+```json
+{
+  "files": [{"path": "/etc/app/config.yaml", "content": "database: ${{ services.postgres.host }}\nlevel: ${{ parameters.LOG_LEVEL }}\n"}],
+  "volumes": [{"name": "uploads", "path": "/app/uploads", "size": "1Gi"}]
+}
+```
+
+**Files** may hold the same [references](#references) as a variable. The container can read them but not change them, and the rest of their folder stays as the image has it. A changed file restarts the container on the next deployment. At most 10 files per service with 32 KiB each, and 256 KiB in the whole blueprint. Anyone who can see the blueprint can read `content`, so put a secret in a variable and refer to it with `${{ variables.NAME }}`; Veyra then also hides it in the logs.
+
+**Volumes** start empty, and hide what the image has in that folder. They survive redeploying, restarting and stopping, and go when the environment does.
+
+- A container with a volume has one replica. A redeployment stops the old one before it starts the new one, so it is out of reach for a moment.
+- Size and `class` cannot be changed for an environment that exists. The cluster's `databases.storageClasses` and `databases.maxStorage` apply, and the size counts towards the namespace's `requests.storage`.
+- A volume that a new version leaves out stays until the environment is deleted.
+- The folder belongs to the group of `run_as_user`, or 1000 without one. Some storage, such as `local-path`, ignores this and lets everyone write.
+
+Both need an agent that speaks protocol 4 and the chart that came with it, as the agent needs permission to make volumes.
 
 ### Images
 
