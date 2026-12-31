@@ -145,7 +145,10 @@ impl Login {
             .error_for_status()?;
         let token: IdToken = self.issuer.verify(&r.json::<Tokens>().await?.id_token, &self.client_id).await?;
         ensure!(token.nonce.as_deref() == Some(&saved.nonce), "nonce mismatch");
-        let mfa = token.amr.iter().any(|m| matches!(m.as_str(), "mfa" | "otp" | "hwk" | "swk" | "fido" | "sc"));
+        // A key or one-time code can be the only factor in a passwordless login.
+        let mfa = token.amr.iter().any(|m| m == "mfa")
+            || (token.amr.iter().any(|m| m == "pwd")
+                && token.amr.iter().any(|m| matches!(m.as_str(), "otp" | "hwk" | "swk" | "fido" | "sc")));
         Ok((link_user(db, &self.issuer.url, token).await?, mfa))
     }
 }

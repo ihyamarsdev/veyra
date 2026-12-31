@@ -76,12 +76,18 @@ async fn main() -> Result<()> {
     if password_login && password::needs_setup(&mut *db.acquire().await?).await? {
         tracing::info!("create the first account at {public_url}/#setup={setup_code}");
     }
+    let cluster_admin_mfa = match config::or("CLUSTER_ADMIN_MFA", "true").as_str() {
+        "true" => true,
+        "false" => false,
+        _ => bail!("CLUSTER_ADMIN_MFA must be true or false"),
+    };
     let app = App::new(Inner {
         engine,
         login,
-        cluster_admin_mfa: config::or("CLUSTER_ADMIN_MFA", "false") == "true",
+        cluster_admin_mfa,
         password_login,
         setup_code,
+        github_client_secret: config::optional("GITHUB_APP_ID").map(|_| config::required("GITHUB_APP_CLIENT_SECRET")).transpose()?,
         github_oidc: Issuer::new(config::or("GITHUB_OIDC_ISSUER", "https://token.actions.githubusercontent.com"))?,
         ci_audience: config::or("CI_OIDC_AUDIENCE", &public_url),
         public_url,

@@ -142,18 +142,20 @@ impl Cluster {
             return checks.push(check);
         }
         checks.push(Check::new("Image pull and start", Pass, "a node pulled the canary and it runs under restricted Pod Security", ""));
+        let own = [service(a)];
         let mut closed = vec![service(b), "kubernetes.default.svc.cluster.local:443".into(), "169.254.169.254:80".into()];
         closed.extend(c.staging.iter().cloned());
-        if let Err(check) = self.up(a, run, 1, &workload(&c.canary_image, &[service(a)], &closed), "Isolation").await {
+        if let Err(check) = self.up(a, run, 1, &workload(&c.canary_image, &own, &closed), "Isolation").await {
             return checks.push(check);
         }
-        checks.push(self.probes(a, "Outgoing isolation").await);
+        checks.push(self.probes(a, "Outgoing isolation", &own[0], &closed).await);
         // Routed before it is replaced below, which would interrupt it.
         self.route(run, checks).await;
-        if let Err(check) = self.up(b, run, 2, &workload(&c.canary_image, &[service(b)], &[service(a)]), "Isolation").await {
+        let other = [service(b)];
+        if let Err(check) = self.up(b, run, 2, &workload(&c.canary_image, &other, &own), "Isolation").await {
             return checks.push(check);
         }
-        checks.push(self.probes(b, "Isolation between previews").await);
+        checks.push(self.probes(b, "Isolation between previews", &other[0], &own).await);
         const POLICY: &str = "Check that the network plugin enforces NetworkPolicy, and look for other policies that allow more.";
         // This pod stands for anything in the cluster that is not the gateway.
         checks.push(match probe(&service(a)).await {
@@ -185,7 +187,7 @@ impl Cluster {
         }
     }
 
-    async fn probes(&self, slot: &Slot, name: &str) -> Check {
+    async fn probes(&self, slot: &Slot, name: &str, own: &str, blocked: &[String]) -> Check {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(90) {
             let logs = veyra_kubernetes::logs(&self.client, &slot.namespace, "app=app", 100, 65536).await.unwrap_or_default();
@@ -195,7 +197,7 @@ impl Cluster {
                 if lines.len() < 2 || lines.last().is_none_or(|l| l["probe"] != "done") {
                     continue;
                 }
-                return judge(name, &lines);
+                return judge(name, &lines, own, blocked);
             }
             sleep(Duration::from_secs(1)).await;
         }
@@ -235,7 +237,7 @@ impl Cluster {
     }
 }
 
-fn judge(name: &str, lines: &[Value]) -> Check {
+fn judge(name: &str, lines: &[Value], own: &str, blocked: &[String]) -> Check {
     const POLICY: &str = "Check that the network plugin enforces NetworkPolicy, and look for other policies that allow more.";
     let of = |expected: &str, results: &[&str]| -> Vec<String> {
         lines.iter().filter(|l| l["expected"] == expected && results.contains(&l["result"].as_str().unwrap_or_default()))
@@ -251,7 +253,14 @@ fn judge(name: &str, lines: &[Value]) -> Check {
     } else if !unresolved.is_empty() {
         Check::new(name, Unknown, format!("{} did not resolve, so nothing was proved", unresolved.join(", ")), "Correct the address in verification.stagingEndpoints.")
     } else {
-        Check::new(name, Pass, format!("{} are out of reach", of("closed", &["closed"]).join(", ")), "")
+        // The end marker can survive a truncated log. Only credit targets actually tested.
+        let closed = of("closed", &["closed"]);
+        if !lines.iter().any(|l| l["expected"] == "open" && l["probe"] == own && l["result"] == "open")
+            || blocked.iter().any(|target| !closed.contains(target))
+        {
+            return Check::new(name, Unknown, "the canary did not report every target", "Check the canary logs and run verification again.");
+        }
+        Check::new(name, Pass, format!("{} are out of reach", closed.join(", ")), "")
     }
 }
 
@@ -262,10 +271,13 @@ mod tests {
     #[test]
     fn an_unresolved_name_is_not_isolation() {
         let line = |e: &str, r: &str| json!({"probe": "x", "expected": e, "result": r});
-        let verdict = |l: &[Value]| judge("n", l).verdict;
+        let verdict = |l: &[Value]| judge("n", l, "x", &["x".into()]).verdict;
         assert_eq!(verdict(&[line("open", "open"), line("closed", "closed")]), Pass);
         assert_eq!(verdict(&[line("open", "open"), line("closed", "unresolved")]), Unknown);
         assert_eq!(verdict(&[line("open", "closed"), line("closed", "closed")]), Fail);
         assert_eq!(verdict(&[line("open", "open"), line("closed", "open")]), Fail);
+        assert_eq!(verdict(&[line("closed", "closed"), json!({"probe": "done"})]), Unknown);
+        let truncated = [line("open", "open"), line("closed", "closed"), json!({"probe": "done"})];
+        assert_eq!(judge("n", &truncated, "x", &["x".into(), "api.staging:80".into()]).verdict, Unknown);
     }
 }

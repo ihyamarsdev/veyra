@@ -48,9 +48,11 @@ async fn stand_in(calls: Calls) -> String {
     let token = move |body: String| async move {
         let form: Vec<(String, String)> = Url::parse(&format!("http://x/?{body}")).unwrap().query_pairs().into_owned().collect();
         let code = &form.iter().find(|f| f.0 == "code").unwrap().1;
-        let (email, nonce) = code.split_once('|').unwrap();
+        let (email, rest) = code.split_once('|').unwrap();
+        let (nonce, methods) = rest.split_once('|').unwrap();
+        let amr: Vec<_> = methods.split_whitespace().collect();
         Json(json!({"id_token": sign(json!({"iss": issuer, "aud": "platform", "sub": email, "email": email,
-            "email_verified": !email.starts_with("unverified"), "nonce": nonce, "exp": Utc::now().timestamp() + 60}))}))
+            "email_verified": !email.starts_with("unverified"), "nonce": nonce, "amr": amr, "exp": Utc::now().timestamp() + 60}))}))
     };
     let app = Router::new()
         .route("/.well-known/openid-configuration", get(move || async move { Json(discovery) }))
@@ -159,6 +161,14 @@ impl Platform {
 
     /// With `cluster`, every job runs. With `github`, code comes from the real one.
     async fn start_with(cluster: bool, github: bool) -> Self {
+        Self::start_configured(cluster, github, false).await
+    }
+
+    async fn start_admin_mfa(enabled: bool) -> Self {
+        Self::start_configured(false, false, enabled).await
+    }
+
+    async fn start_configured(cluster: bool, github: bool, cluster_admin_mfa: bool) -> Self {
         let server = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
         let admin = PgPool::connect(&server).await.unwrap();
         let name = format!("t_{}", Uuid::new_v4().simple());
@@ -178,7 +188,7 @@ impl Platform {
             api_url: idp.clone(),
             web_url: idp.clone(),
             app: Some(GitHubAppConfig {
-                id: "1".into(), slug: "eph".into(), private_key: KEY.clone(), client_id: "c".into(), client_secret: "s".into(),
+                id: "1".into(), slug: "eph".into(), private_key: KEY.clone(), client_id: "c".into(),
             }),
         };
         if real {
@@ -205,7 +215,8 @@ impl Platform {
             }),
             password_login: true,
             setup_code: "from-the-log".into(),
-            cluster_admin_mfa: false,
+            cluster_admin_mfa,
+            github_client_secret: (!real).then(|| "s".into()),
             github_oidc: Issuer::new(idp.clone()).unwrap(),
             ci_audience: "eph".into(),
             public_url: url.clone(),
@@ -236,7 +247,7 @@ impl Platform {
         Client { http, base: self.url.clone(), auth: (header, value) }
     }
 
-    async fn try_login(&self, email: &str) -> Result<Client, u16> {
+    async fn try_login(&self, email: &str, methods: &str) -> Result<Client, u16> {
         let c = self.client("x-none", "1".into());
         let r = c.http.get(format!("{}/api/v1/auth/login", self.url)).send().await.unwrap();
         let cookie = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
@@ -244,7 +255,7 @@ impl Platform {
         let q = |k: &str| to.query_pairs().find(|p| p.0 == k).unwrap().1.into_owned();
         assert_eq!(q("code_challenge_method"), "S256");
         let r = c.http.get(format!("{}/api/v1/auth/callback", self.url))
-            .query(&[("code", format!("{email}|{}", q("nonce"))), ("state", q("state"))])
+            .query(&[("code", format!("{email}|{}|{methods}", q("nonce"))), ("state", q("state"))])
             .header("cookie", cookie).send().await.unwrap();
         if r.status() != 303 {
             return Err(r.status().as_u16());
@@ -255,7 +266,7 @@ impl Platform {
     }
 
     async fn login(&self, email: &str) -> Client {
-        self.try_login(email).await.unwrap()
+        self.try_login(email, "").await.unwrap()
     }
 
     /// Organization with a cluster, a project and an application, owned by `owner@acme.test`.
@@ -385,7 +396,7 @@ impl Seed {
 async fn login_and_tenant_isolation() {
     let p = Platform::start().await;
     let s = p.seed().await;
-    assert_eq!(p.try_login("unverified@acme.test").await.err(), Some(403));
+    assert_eq!(p.try_login("unverified@acme.test", "").await.err(), Some(403));
     assert_eq!(p.client("cookie", "session=nope".into()).status(Method::GET, "/me", Value::Null).await, 401);
 
     // A page on another origin cannot use the session.
@@ -695,6 +706,62 @@ async fn guesses_are_counted_per_account() {
     assert_eq!(enter("/auth/password", json!({"email": "ann@acme.test", "password": pass})).await.0, 204);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_admin_requires_mfa_when_enabled() {
+    let p = Platform::start_admin_mfa(true).await;
+    let owner = p.login("owner@acme.test").await;
+    let org = id(&owner.post("/organizations", json!({"slug": "acme", "name": "Acme"})).await);
+
+    // An authenticated owner without a second factor cannot create a direct cluster.
+    let new_cluster = json!({"organization_id": org, "name": "dev", "api_server": "https://127.0.0.1:1",
+        "ca_certificate": format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----", BASE64_STANDARD.encode("x")),
+        "token": "t", "preview_domain": "preview.test"});
+    assert_eq!(owner.status(Method::POST, "/clusters", new_cluster.clone()).await, 403);
+
+    // A session with the second-factor assertion can administer direct and agent-backed clusters.
+    let mfa_owner = p.try_login("owner@acme.test", "pwd otp").await.unwrap();
+    let (status, created) = mfa_owner.send(Method::POST, "/clusters", new_cluster.clone()).await;
+    assert_eq!(status, 201, "{created}");
+    let cluster = id(&created);
+    let path = format!("/clusters/{cluster}");
+
+    let non_mfa = p.try_login("owner@acme.test", "otp").await.unwrap();
+    assert_eq!(non_mfa.status(Method::GET, &path, Value::Null).await, 200);
+    assert_eq!(non_mfa.status(Method::DELETE, &path, Value::Null).await, 403);
+    assert_eq!(non_mfa.status(Method::POST, &format!("{path}/check"), Value::Null).await, 403);
+    assert_eq!(non_mfa.status(Method::PATCH, &path, json!({"name": "blocked"})).await, 403);
+
+    assert_eq!(mfa_owner.status(Method::POST, &format!("{path}/check"), Value::Null).await, 202);
+    assert_eq!(mfa_owner.status(Method::PATCH, &path, json!({"name": "updated"})).await, 200);
+    assert_eq!(mfa_owner.status(Method::DELETE, &path, Value::Null).await, 204);
+
+    let mfa_owner = p.try_login("owner@acme.test", "mfa").await.unwrap();
+    let registry = json!({"organization_id": org, "role_arn": "arn:aws:iam::123456789012:role/veyra-ecr",
+        "region": "ap-southeast-3", "repositories": ["storefront"]});
+    assert_eq!(non_mfa.status(Method::POST, "/registries/ecr", registry.clone()).await, 403);
+    let registry = id(&mfa_owner.post("/registries/ecr", registry).await);
+    sqlx::query("update registry_connections set status = 'verified' where id = $1::uuid").bind(&registry).execute(&p.db).await.unwrap();
+    let agent = json!({"organization_id": org, "name": "agent", "region": "ap-southeast-3", "registry_id": registry, "preview_domain": "agent.test"});
+    assert_eq!(non_mfa.status(Method::POST, "/clusters/register", agent.clone()).await, 403);
+    let registered = mfa_owner.post("/clusters/register", agent).await;
+    let agent_path = format!("/clusters/{}", id(&registered["cluster"]));
+    assert_eq!(non_mfa.status(Method::POST, &format!("{agent_path}/enrollment-tokens"), Value::Null).await, 403);
+    assert_eq!(mfa_owner.status(Method::POST, &format!("{agent_path}/enrollment-tokens"), Value::Null).await, 201);
+    assert_eq!(mfa_owner.status(Method::DELETE, &agent_path, Value::Null).await, 409);
+    assert_eq!(mfa_owner.status(Method::POST, &format!("{agent_path}/check"), Value::Null).await, 409);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_admin_mfa_can_be_disabled_for_local_demo() {
+    let p = Platform::start_admin_mfa(false).await;
+    let s = p.seed().await;
+    let cluster: String = sqlx::query_scalar("select id::text from clusters where organization_id = $1 and deleted_at is null")
+        .bind(s.org.parse::<Uuid>().unwrap()).fetch_one(&p.db).await.unwrap();
+    let path = format!("/clusters/{cluster}");
+    assert_eq!(s.owner.status(Method::POST, &format!("{path}/check"), Value::Null).await, 202);
+    assert_eq!(s.owner.status(Method::PATCH, &path, json!({"name": "updated"})).await, 200);
+    assert_eq!(s.owner.status(Method::DELETE, &path, Value::Null).await, 204);
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn rbac() {
     let p = Platform::start().await;
@@ -1199,18 +1266,20 @@ async fn on_a_cluster() {
 
     // Someone deletes a namespace behind the platform's back, and an orphan appears.
     assert!(kubectl(&format!("delete namespace {ns2} --wait=true")).0);
-    assert!(kubectl("create namespace orphan").0);
-    assert!(kubectl(&format!("label namespace orphan veyra.dev/installation={} veyra.dev/environment={}", p.engine.platform, Uuid::new_v4())).0);
+    let orphan = Uuid::new_v4();
+    let orphan_ns = format!("org-orphan-{}", veyra_core::naming::short_id(orphan));
+    assert!(kubectl(&format!("create namespace {orphan_ns}")).0);
+    assert!(kubectl(&format!("label namespace {orphan_ns} app.kubernetes.io/managed-by=veyra pod-security.kubernetes.io/enforce=restricted veyra.dev/installation={} veyra.dev/environment={orphan}", p.engine.platform)).0);
     assert!(kubectl("create namespace foreign").0);
     assert!(kubectl(&format!("label namespace foreign veyra.dev/installation={0} veyra.dev/environment={0}", Uuid::new_v4())).0);
     sqlx::query("update environments set updated_at = now() - interval '1 hour' where id = $1::uuid").bind(&two).execute(&p.db).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     owner.post(&format!("/clusters/{cluster}/check"), Value::Null).await;
     for _ in 0..60 {
-        if !kubectl("get namespace orphan").0 && kubectl(&format!("get namespace {ns2}")).0 { break; }
+        if !kubectl(&format!("get namespace {orphan_ns}")).0 && kubectl(&format!("get namespace {ns2}")).0 { break; }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    assert!(!kubectl("get namespace orphan").0, "orphan kept");
+    assert!(!kubectl(&format!("get namespace {orphan_ns}")).0, "orphan kept");
     assert!(kubectl("get namespace foreign").0, "another installation's namespace was deleted");
     owner.until(&two, "ready").await;
     assert!(owner.get(&format!("/clusters/{cluster}")).await["kubernetes_version"].as_str().unwrap().starts_with("v1."));
@@ -2437,6 +2506,10 @@ async fn on_an_agent_cluster() {
     state("connected", 90).await;
     assert_eq!(enroll(cluster.clone(), token.clone(), 'b').await, 403, "a used token");
 
+    // Positive control: the synthetic service exists and answers outside the restricted pool.
+    let (ok, why) = kubectl("-n staging exec deploy/api -- wget -T 5 -O /dev/null http://api.staging.svc.cluster.local");
+    assert!(ok, "{why}");
+
     // Nothing runs before verification, nor before assignment.
     let project = id(&owner.post("/projects", json!({"organization_id": org, "slug": "shop", "name": "Shop"})).await);
     let assignments = format!("/clusters/{cluster}/assignments");
@@ -2447,6 +2520,14 @@ async fn on_an_agent_cluster() {
     let checked = owner.get(&health).await;
     for c in checked["cluster"]["checks"].as_array().unwrap() { println!("{} {}: {}", c["verdict"], c["name"], c["message"]); }
     assert_eq!(checked["cluster"]["status"], "deployed");
+    let checks = checked["cluster"]["checks"].as_array().unwrap();
+    for name in ["Incoming isolation", "Outgoing isolation", "Isolation between previews"] {
+        let check = checks.iter().find(|c| c["name"] == name).unwrap();
+        assert_eq!(check["verdict"], "PASS", "{check}");
+        if name == "Outgoing isolation" {
+            assert!(check["message"].as_str().unwrap().contains("api.staging.svc.cluster.local:80"), "{check}");
+        }
+    }
     several_services(&p.db, cluster.parse().unwrap(), &ecr).await;
 
     let app = |slug: &str, image: String| json!({"slug": slug, "name": slug, "repository": "acme/web", "build": {"type": "image", "image": image}, "deploy": {"port": 8080, "health_path": "/"}});

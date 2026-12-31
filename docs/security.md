@@ -53,7 +53,8 @@ How to report a vulnerability is in [SECURITY.md](../SECURITY.md).
 - **Whoever can change an application** can point it at any repository connected to the organization, and read its code through a build.
 - **Cluster admins** can read the secrets of running environments.
 - **Dockerfile builds** in direct clusters have network access and can read the build's own credentials: a read-only GitHub token for its repository that lasts an hour, and the application's registry login. Use a login limited to that image. Build Pods need seccomp and AppArmor `unconfined`; for code you do not trust, use a separate cluster.
-- **2FA cannot be required** of everyone. Use SSO if you need that, or `CLUSTER_ADMIN_MFA` for managing clusters.
+- **2FA is required by default for cluster administration**, not for every account. Use SSO to require it for everyone. The local demo explicitly opts out.
+- **Direct clusters need broad read access**, including Pod logs. Use an isolated preview cluster and verify both admission policies before registering the access token.
 - **An account with a password does not prove who owns the email address.** If organizations that do not trust each other share an installation, use SSO.
 - **Anyone who knows someone's email address** can block their password sign-in by guessing over and over. Open sessions, terminals and SSO are not affected.
 - **The request limit per address** is counted per API replica. The limit per account covers them all.

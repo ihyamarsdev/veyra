@@ -1,6 +1,97 @@
-# Apply this to every cluster the platform should deploy to, then register the
-# cluster with the token from the `veyra-access-token` secret.
-# It cannot read secrets, cannot exec into pods and cannot touch RBAC.
+# Direct mode only. Requires ValidatingAdmissionPolicy v1 and an isolated preview cluster.
+# Check admission enforcement before handing the veyra-access-token to Veyra.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: veyra-direct-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [namespaces]
+  matchConditions:
+    - name: direct
+      expression: request.userInfo.username == 'system:serviceaccount:veyra-access:veyra-access'
+  variables:
+    - name: ns
+      expression: 'object == null ? oldObject : object'
+    - name: labels
+      expression: variables.ns.metadata.labels
+  validations:
+    - expression: >-
+        variables.ns.metadata.name.matches('^org-[a-z0-9-]+-[0-9a-f]{8}$') &&
+        variables.labels['app.kubernetes.io/managed-by'] == 'veyra' &&
+        variables.labels['pod-security.kubernetes.io/enforce'] == 'restricted' &&
+        variables.labels['veyra.dev/installation'].matches('^[0-9a-f-]{36}$') &&
+        variables.labels['veyra.dev/environment'].matches('^[0-9a-f-]{36}$')
+      message: Only restricted Veyra preview namespaces are allowed
+    - expression: >-
+        oldObject == null ||
+        (oldObject.metadata.labels['app.kubernetes.io/managed-by'] == 'veyra' &&
+         oldObject.metadata.labels['veyra.dev/installation'] == variables.labels['veyra.dev/installation'] &&
+         oldObject.metadata.labels['veyra.dev/environment'] == variables.labels['veyra.dev/environment'])
+      message: Veyra cannot adopt a namespace or change its owner
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: veyra-direct-namespaces
+spec:
+  policyName: veyra-direct-namespaces
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: veyra-direct-writes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["", apps, networking.k8s.io, batch]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        scope: Namespaced
+        resources: [secrets, configmaps, services, serviceaccounts, resourcequotas, limitranges, networkpolicies, deployments, ingresses, jobs]
+  matchConditions:
+    - name: direct
+      expression: request.userInfo.username == 'system:serviceaccount:veyra-access:veyra-access'
+  variables:
+    - name: labels
+      expression: namespaceObject.metadata.labels
+    - name: resource
+      expression: request.resource.resource
+    - name: name
+      expression: '(object == null ? oldObject : object).metadata.name'
+  validations:
+    - expression: >-
+        variables.labels['app.kubernetes.io/managed-by'] == 'veyra' &&
+        (request.namespace == 'veyra-builds' ||
+         (request.namespace.matches('^org-[a-z0-9-]+-[0-9a-f]{8}$') &&
+          variables.labels['pod-security.kubernetes.io/enforce'] == 'restricted' &&
+          'veyra.dev/installation' in variables.labels && 'veyra.dev/environment' in variables.labels))
+      message: Veyra may write only in managed preview and build namespaces
+    - expression: >-
+        request.namespace == 'veyra-builds' ?
+          ((variables.resource in ['jobs', 'secrets'] && variables.name.matches('^build-[0-9a-f-]{36}$')) ||
+           (variables.resource == 'networkpolicies' && variables.name == 'builds')) :
+          ((variables.resource in ['resourcequotas', 'limitranges'] && variables.name == 'environment') ||
+           (variables.resource == 'networkpolicies' && variables.name in ['default-deny', 'allow-preview']) ||
+           (variables.resource == 'secrets' && variables.name in ['app', 'registry']) ||
+           (variables.resource in ['configmaps', 'services', 'serviceaccounts', 'deployments', 'ingresses'] && variables.name == 'app'))
+      message: Only Veyra workload resources are allowed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: veyra-direct-writes
+spec:
+  policyName: veyra-direct-writes
+  validationActions: [Deny]
+---
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -12,14 +103,34 @@ metadata:
   name: veyra-access
   namespace: veyra-access
 ---
+# The platform never needs to change or delete the build namespace itself.
 apiVersion: v1
-kind: Secret
+kind: Namespace
 metadata:
-  name: veyra-access-token
-  namespace: veyra-access
-  annotations:
-    kubernetes.io/service-account.name: veyra-access
-type: kubernetes.io/service-account-token
+  name: veyra-builds
+  labels: {app.kubernetes.io/managed-by: veyra}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: veyra-builds
+  namespace: veyra-builds
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: veyra-builds
+  namespace: veyra-builds
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: veyra-builds}
+subjects:
+  - {kind: ServiceAccount, name: veyra-access, namespace: veyra-access}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -33,33 +144,39 @@ rules:
     resources: [nodes, pods]
     verbs: [list]
   - apiGroups: [""]
-    resources: [pods/log, resourcequotas]
+    resources: [pods/log]
     verbs: [get]
   - apiGroups: [""]
-    resources: [serviceaccounts, resourcequotas, limitranges, configmaps, services]
-    verbs: [create, patch]
+    resources: [resourcequotas]
+    resourceNames: [environment]
+    verbs: [get]
   - apiGroups: [""]
-    resources: [secrets]
-    verbs: [create, patch, delete]
+    resources: [serviceaccounts, resourcequotas, limitranges, configmaps, services, secrets]
+    verbs: [create, patch]
   - apiGroups: [apps]
     resources: [deployments]
-    verbs: [get, create, patch]
+    resourceNames: [app]
+    verbs: [get, patch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [create]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses, networkpolicies]
     verbs: [create, patch]
-  - apiGroups: [batch]
-    resources: [jobs]
-    verbs: [get, create, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: veyra-access
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: veyra-access
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: veyra-access}
 subjects:
-  - kind: ServiceAccount
-    name: veyra-access
-    namespace: veyra-access
+  - {kind: ServiceAccount, name: veyra-access, namespace: veyra-access}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: veyra-access-token
+  namespace: veyra-access
+  annotations:
+    kubernetes.io/service-account.name: veyra-access
+type: kubernetes.io/service-account-token

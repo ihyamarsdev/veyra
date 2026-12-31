@@ -17,11 +17,17 @@ jobs:
     needs: cli
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
     env:
       REGISTRY: ghcr.io/${{ github.repository_owner }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: {cosign-release: v3.1.5}
       - name: Check the version
         run: |
           version=${GITHUB_REF_NAME#v}
@@ -45,10 +51,19 @@ jobs:
           }
           publish "$REGISTRY/veyra:$VERSION"
           publish "$REGISTRY/veyra-agent:$AGENT" --target agent
+          digest=$(docker buildx imagetools inspect "$REGISTRY/veyra:$VERSION" --format '{{.Manifest.Digest}}')
+          agent_digest=$(docker buildx imagetools inspect "$REGISTRY/veyra-agent:$AGENT" --format '{{.Manifest.Digest}}')
+          echo "WEB_IMAGE=$REGISTRY/veyra@$digest" >> "$GITHUB_ENV"
+          echo "AGENT_IMAGE=$REGISTRY/veyra-agent@$agent_digest" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
         with: {pattern: cli-*, merge-multiple: true, path: cli}
-      - name: Release
+      - name: Sign and publish release
         run: |
-          (cd cli && sha256sum veyra-* >SHA256SUMS)
+          printf '%s\n' "$VERSION" >cli/VERSION
+          printf '%s\n' "$WEB_IMAGE" >cli/WEB_IMAGE
+          printf '%s\n' "$AGENT_IMAGE" >cli/AGENT_IMAGE
+          cp install.sh cli/install.sh
+          (cd cli && sha256sum veyra-* install.sh VERSION WEB_IMAGE AGENT_IMAGE >SHA256SUMS)
+          cosign sign-blob --yes --bundle cli/SHA256SUMS.bundle cli/SHA256SUMS
           early=(); case "$VERSION" in 0.*|*-*) early=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Veyra $VERSION" --notes-file notes.md "${early[@]}" cli/*

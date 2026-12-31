@@ -2,7 +2,8 @@
 system:serviceaccount:{{ .Release.Namespace }}:veyra-agent
 {{- end }}
 {{- define "agent.image" -}}
-{{ required "image.repository is required" .Values.image.repository }}@{{ required "image.digest is required" .Values.image.digest }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest) }}{{ fail "image.digest must be a sha256 digest" }}{{ end -}}
+{{ required "image.repository is required" .Values.image.repository }}@{{ .Values.image.digest }}
 {{- end }}
 {{- /* The four numbers of a namespace's quota that Veyra may change, as installed and at most. */}}
 {{- define "agent.quota" -}}

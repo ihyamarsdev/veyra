@@ -4,28 +4,43 @@ There are three ways to run Veyra on your own computer:
 
 | | Starts | Needs | Suits |
 |---|---|---|---|
-| [Installer](#installer) | Empty | Docker | Using Veyra |
+| [Installer](#installer) | Empty | Docker and Cosign | Using Veyra |
 | [Demo](#demo) | Filled, with an emulated EKS cluster | Linux and [a few tools](#demo) | Clicking around |
 | [From source](#from-source) | Empty | Rust, Node and Docker | Working on Veyra itself |
 
 ## Installer
 
-For macOS and Linux with Docker:
+Install Cosign 3 first. Choose a [release](https://github.com/ihyamarsdev/veyra/releases) with `SHA256SUMS.bundle`. Older unsigned releases cannot be installed this way. In a new empty directory, verify the installer **before** running it. Use the same terminal for the following steps.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web
+printf 'Release version without v: '
+read -r VEYRA_VERSION
+export VEYRA_VERSION
+(
+  set -eu
+  url="https://github.com/ihyamarsdev/veyra/releases/download/v$VEYRA_VERSION"
+  for file in install.sh SHA256SUMS SHA256SUMS.bundle; do
+    curl -fsSL "$url/$file" -o "$file"
+  done
+  cosign verify-blob --bundle SHA256SUMS.bundle \
+    --certificate-identity "https://github.com/ihyamarsdev/veyra/.github/workflows/release.yml@refs/tags/v$VEYRA_VERSION" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+  awk '$2 == "install.sh" {print $1 "  install.sh"}' SHA256SUMS | shasum -a 256 -c -
+)
 ```
+
+Stop if either check fails. For the server, start Docker and run `sh install.sh web`. For a new version repeat the verification with the new version number. The installer verifies the release signature again and pins the server image by digest.
 
 1. Open the link it prints and create the first account. Whoever has that link can take over, so do not share it.
 2. Create an organization. You become its Owner.
-3. The Overview walks you through the next steps: add a [cluster](clusters.md), create a project, and add an application.
+3. Turn on two-step sign-in under **Security** and sign in again before adding a [cluster](clusters.md). Then create a project and add an application.
 
-If port 8080 is taken, choose another with `| VEYRA_PORT=8090 sh -s -- web`. How to upgrade, stop or remove it is in [Installation and settings](configuration.md#on-one-computer-with-docker).
+If port 8080 is taken, choose another with `VEYRA_PORT=8090 sh install.sh web`. How to upgrade, stop or remove it is in [Installation and settings](configuration.md#on-one-computer-with-docker).
 
 The `veyra` command is installed separately:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh
+sh install.sh
 veyra --api-url http://localhost:8080 auth login
 ```
 

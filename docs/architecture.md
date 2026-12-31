@@ -77,6 +77,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 1. Raise the version in `Cargo.toml`, and `version` and `appVersion` in `deploy/helm/veyra/Chart.yaml`. If the agent or its chart changed, raise theirs in `deploy/helm/veyra-agent/Chart.yaml` and `apps/agent/Cargo.toml`.
 2. Describe the release in `CHANGELOG.md` under a heading with the bare version.
 3. Once CI has passed on `main`, tag that commit, for example `git tag v0.1.0 && git push origin v0.1.0`. The workflow publishes the images and the release. Images that are already published are never replaced.
+4. The release workflow resolves the web and agent images to immutable registry digests, writes them with the exact version and CLI assets into `SHA256SUMS`, signs that manifest with Sigstore keyless signing, and publishes `SHA256SUMS.bundle` with the release. The signature identity is the release workflow at the pushed version tag, issued by GitHub Actions OIDC. No unsigned release is supported.
+5. CLI and web installs verify the signature, exact version and their manifest checksums before installing/upgrading. Web installs store the signed immutable `VEYRA_IMAGE` in `.env` and use it for Compose, so later tags cannot change the image. To pin the same release in Helm, use `install.sh digest` for the verified `sha256:...` value of `image.digest`, with the chart's repository. `AGENT_IMAGE` is also a signed, immutable image reference for operators.
+6. For offline CI, `scripts/sign-local.sh` creates a test-only key in `RUNNER_TEMP` and signs local release assets without contacting Sigstore. The installer accepts that key only when `VEYRA_RELEASES` is `file://`; remote sources always use the pinned keyless identity.
 
 ## Habits in this code
 

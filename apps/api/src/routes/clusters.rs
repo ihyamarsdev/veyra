@@ -83,7 +83,7 @@ fn check_cidrs(cidrs: &[String]) -> Result<()> {
 /// Registers a cluster and queues a connectivity check.
 #[utoipa::path(post, path = "/clusters", responses((status = 201, body = Cluster)))]
 async fn create(State(app): State<App>, caller: Caller, Json(b): Json<NewCluster>) -> Result<(StatusCode, Json<Cluster>)> {
-    caller.require(rbac::CLUSTER_MANAGE, &Target::organization(b.organization_id))?;
+    super::cluster_admin(&app, &caller, b.organization_id, rbac::CLUSTER_MANAGE)?;
     check_server(&b.api_server)?;
     check_ca(&b.ca_certificate)?;
     check_domain(&b.preview_domain)?;
@@ -156,6 +156,7 @@ struct ClusterPatch {
 #[utoipa::path(patch, path = "/clusters/{id}", responses((status = 200, body = Cluster)))]
 async fn update(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Json(b): Json<ClusterPatch>) -> Result<Json<Cluster>> {
     let old = direct(load(&app, &caller, id, rbac::CLUSTER_MANAGE).await?)?;
+    super::cluster_admin(&app, &caller, old.organization_id, rbac::CLUSTER_MANAGE)?;
     b.api_server.as_deref().map(check_server).transpose()?;
     b.ca_certificate.as_deref().map(check_ca).transpose()?;
     b.preview_domain.as_deref().map(check_domain).transpose()?;
@@ -197,6 +198,7 @@ async fn update(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Js
 #[utoipa::path(delete, path = "/clusters/{id}", responses((status = 204)))]
 async fn remove(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<StatusCode> {
     let c = direct(load(&app, &caller, id, rbac::CLUSTER_MANAGE).await?)?;
+    super::cluster_admin(&app, &caller, c.organization_id, rbac::CLUSTER_MANAGE)?;
     let mut tx = app.db().begin().await?;
     // Conflicts with the share lock an environment insert takes through its foreign key.
     sqlx::query("select 1 from clusters where id = $1 for update").bind(id).execute(&mut *tx).await?;
@@ -216,7 +218,8 @@ async fn remove(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
 /// Queues a connectivity check and reconciliation now.
 #[utoipa::path(post, path = "/clusters/{id}/check", responses((status = 202)))]
 async fn check(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<StatusCode> {
-    load(&app, &caller, id, rbac::CLUSTER_MANAGE).await?;
+    let c = direct(load(&app, &caller, id, rbac::CLUSTER_MANAGE).await?)?;
+    super::cluster_admin(&app, &caller, c.organization_id, rbac::CLUSTER_MANAGE)?;
     queue_check(&mut *app.db().acquire().await?, id, caller.request_id).await?;
     Ok(StatusCode::ACCEPTED)
 }

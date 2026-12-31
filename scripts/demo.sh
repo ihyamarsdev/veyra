@@ -52,6 +52,7 @@ PUBLIC_URL=http://localhost:18090
 STATIC_DIR=$PWD/frontend/dist
 LISTEN_ADDR=127.0.0.1:18090
 REQUESTS_PER_MINUTE=6000
+CLUSTER_ADMIN_MFA=false
 V
     } | sed -E "s/=(.*)/='\1'/" >"$state/env")
     serve

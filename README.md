@@ -24,15 +24,9 @@ A few minutes later, open http://localhost:18090 and sign in as `demo@example.co
 
 ## Install
 
-```sh
-# The server with its dashboard, on a computer with Docker
-curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web
+[Verify the release with Cosign](docs/getting-started.md#installer) before running its installer. Use `sh install.sh web` for the server with Docker, or `sh install.sh` for the CLI on macOS and Linux.
 
-# The veyra command, for macOS and Linux
-curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh
-```
-
-Run the same command again to upgrade. [For a team, install Veyra on Kubernetes](docs/configuration.md#installing).
+[For a team, install Veyra on Kubernetes](docs/configuration.md#installing).
 
 ## Where to go
 

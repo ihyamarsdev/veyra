@@ -5,7 +5,7 @@ use anyhow::Result;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use k8s_openapi::api::{
     batch::v1::Job,
-    core::v1::{Namespace, Pod, Secret},
+    core::v1::{Pod, Secret},
     networking::v1::NetworkPolicy,
 };
 use kube::{
@@ -97,12 +97,6 @@ fn job(b: &BuildSpec) -> Value {
 
 /// Starts the build, or does nothing if this deployment's build already exists.
 pub async fn start(client: &Client, b: &BuildSpec<'_>) -> Result<()> {
-    apply(
-        &Api::<Namespace>::all(client.clone()),
-        NAMESPACE,
-        json!({"metadata": {"labels": {"app.kubernetes.io/managed-by": MANAGER}}}),
-    )
-    .await?;
     apply(
         &Api::<NetworkPolicy>::namespaced(client.clone(), NAMESPACE),
         "builds",

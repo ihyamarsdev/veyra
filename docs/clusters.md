@@ -25,13 +25,21 @@ Use the agent unless you have a reason not to.
 - **The agent's image** in your registry, and the chart `deploy/helm/veyra-agent`.
 - For databases: a **StorageClass** with the reclaim policy `Delete`, and a copy of the `postgres` image in ECR.
 
-To copy the published image of the agent, which is for amd64, to your registry:
+To copy the published amd64 agent, [verify the release](getting-started.md#installer) first. In that directory, check `AGENT_IMAGE` against the verified manifest before pulling it. Set `DEST` to your ECR repository and tag:
 
 ```sh
-docker pull ghcr.io/ihyamarsdev/veyra-agent:0.3.2
-docker tag ghcr.io/ihyamarsdev/veyra-agent:0.3.2 ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2
-docker push ACCOUNT.dkr.ecr.REGION.amazonaws.com/veyra-agent:0.3.2
+(
+  set -eu
+  curl -fsSL "https://github.com/ihyamarsdev/veyra/releases/download/v$VEYRA_VERSION/AGENT_IMAGE" -o AGENT_IMAGE
+  awk '$2 == "AGENT_IMAGE" {print $1 "  AGENT_IMAGE"}' SHA256SUMS | shasum -a 256 -c -
+  image=$(cat AGENT_IMAGE)
+  docker pull "$image"
+  docker tag "$image" "${DEST:?set DEST to your tagged ECR image}"
+  docker push "$DEST"
+)
 ```
+
+Use the digest reported by the destination registry for `image.digest`.
 
 For arm64 nodes, build it on an arm64 computer with `docker build --target agent .`.
 
@@ -143,6 +151,10 @@ kubectl -n veyra-access get secret veyra-access-token -o jsonpath='{.data.ca\.cr
 ```
 
 First make sure that your `kubectl` context points at the right cluster. Fill in the token and certificate under **Clusters → Add cluster**, with the API server's address and a preview domain whose wildcard DNS points at the ingress controller. For HTTPS, name a cert-manager ClusterIssuer.
+
+Use a dedicated preview cluster with `ValidatingAdmissionPolicy` v1 enabled. Direct mode still needs cluster-wide Pod and node listings and Pod logs. Reserve `veyra-builds` for Veyra. Apply the complete manifest **before upgrading the worker**: it creates that namespace and limits build Jobs and credential cleanup to it. The worker no longer creates it.
+
+Both `veyra-direct-*` policies and their `Deny` bindings must be active before you register the token. Check that a server-side dry run to create a ConfigMap named `app` outside the pool as `system:serviceaccount:veyra-access:veyra-access` is denied by `veyra-direct-writes`. If the cluster does not enforce admission, do not use direct mode. RBAC alone cannot restrict writes to dynamically created namespaces.
 
 Applications in such a cluster are built and run by their own settings:
 

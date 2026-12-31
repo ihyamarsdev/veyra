@@ -1,5 +1,15 @@
 {{- $root := . }}
-{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .Values.image.digest) }}
+{{- fail "image.digest must be the sha256 digest from a verified release" }}
+{{- end }}
+{{- $image := printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- $shared := list "DATABASE_URL" "MASTER_KEY" "MASTER_KEY_PREVIOUS" }}
+{{- $api := list "OIDC_CLIENT_SECRET" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET" }}
+{{- $worker := list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" }}
+{{- $confidential := concat $shared $api $worker (list "GITHUB_APP_PRIVATE_KEY") }}
+{{- if and (hasKey .Values.config "CLUSTER_ADMIN_MFA") (ne (toString .Values.config.CLUSTER_ADMIN_MFA) "true") }}
+{{- fail "cluster administration requires MFA" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -10,7 +20,9 @@ data:
   # Client addresses for rate limiting come from the ingress controller.
   TRUST_PROXY: "true"
   WORKER_CONCURRENCY: {{ .Values.worker.concurrency | quote }}
-  {{- range $k, $v := .Values.config }}
+  CLUSTER_ADMIN_MFA: "true"
+  {{- range $k, $v := omit .Values.config "CLUSTER_ADMIN_MFA" "GITHUB_APP_ID" }}
+  {{- if has $k $confidential }}{{ fail (printf "%s belongs in a Secret, not config" $k) }}{{ end }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}
 ---
@@ -51,7 +63,25 @@ spec:
           command: [veyra-{{ $name }}]
           envFrom:
             - configMapRef: {name: {{ $root.Release.Name }}}
-            - secretRef: {name: {{ $root.Values.existingSecret }}}
+          env:
+            {{- range $key := $shared }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef: {name: {{ $root.Values.existingSecret | quote }}, key: {{ $key }}, optional: {{ eq $key "MASTER_KEY_PREVIOUS" }}}
+            {{- end }}
+            {{- if and (ne $name "scheduler") $root.Values.config.GITHUB_APP_ID }}
+            - {name: GITHUB_APP_ID, value: {{ $root.Values.config.GITHUB_APP_ID | quote }}}
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $root.Values.githubSecret | quote }}, key: GITHUB_APP_PRIVATE_KEY}
+            {{- end }}
+            {{- if ne $name "scheduler" }}
+            {{- range $key := ternary $api $worker (eq $name "api") }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef: {name: {{ (index $root.Values $name).existingSecret | quote }}, key: {{ $key }}, optional: true}
+            {{- end }}
+            {{- end }}
           {{- if eq $name "api" }}
           ports:
             - {name: http, containerPort: 8080}

@@ -1,5 +1,9 @@
 # Changelog
 
+- Cluster administration now requires two-step sign-in by default. For direct clusters, apply the new access manifest on a dedicated cluster with admission policies before upgrading.
+- The platform chart takes separate integration Secrets and requires `image.digest`. The CLI and Docker installer verify signed releases with Cosign. See [upgrade steps](docs/operations.md#upgrading).
+- Cluster verification no longer accepts a partial report as proof of network isolation.
+
 ## 0.3.0
 
 - A new token of an organization comes with everything Terraform needs, the ID of the organization included

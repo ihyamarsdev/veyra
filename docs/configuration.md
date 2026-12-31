@@ -8,19 +8,15 @@
 
 ## On one computer, with Docker
 
-For trying Veyra, or for yourself:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web
-```
+For trying Veyra, or for yourself, [verify the installer](getting-started.md#installer) and run `sh install.sh web`.
 
 It starts PostgreSQL and Veyra with Docker Compose, makes the keys, and prints the link for the first account. Run it again to upgrade; settings and data stay.
 
 | | |
 |---|---|
 | Settings | `~/.veyra/.env`. Add any of the [settings](#settings) below, then run the command again |
-| Another port | `… \| VEYRA_PORT=8090 sh -s -- web` |
-| Another address | `… \| VEYRA_PUBLIC_URL=https://veyra.example.com sh -s -- web`, behind a proxy with HTTPS |
+| Another port | `VEYRA_PORT=8090 sh install.sh web` |
+| Another address | `VEYRA_PUBLIC_URL=https://veyra.example.com sh install.sh web`, behind a proxy with HTTPS |
 | Stop | `docker compose -f ~/.veyra/compose.yaml down`. The data stays |
 | Remove everything, **data included** | `docker compose -f ~/.veyra/compose.yaml down --volumes`, then delete `~/.veyra` |
 
@@ -37,23 +33,33 @@ Only this computer can reach it. The image is for amd64; Docker Desktop on a Mac
      --from-literal=DATABASE_URL='postgres://USER:PASSWORD@HOST:5432/DATABASE' \
      --from-literal=MASTER_KEY="$(openssl rand -base64 32)"
    ```
-3. Install the chart:
+3. From the trusted checkout of the release, get the signed image digest with Cosign 3 and install the chart:
    ```sh
-   helm install veyra deploy/helm/veyra --set ingress.host=veyra.example.com
+   digest=$(VEYRA_VERSION="$(awk '/^appVersion:/ {gsub(/"/,"",$2); print $2}' deploy/helm/veyra/Chart.yaml)" sh install.sh digest) &&
+     helm install veyra deploy/helm/veyra --set ingress.host=veyra.example.com --set-string image.digest="$digest"
    ```
-   It uses the published image, which is for amd64. To use your own, run `docker build -t REGISTRY/veyra:0.3.0 .`, push it, and add `--set image.repository=REGISTRY/veyra`.
+   The published image is for amd64. For your own build, supply `image.repository` and its registry `image.digest` (`sha256:` and 64 lowercase hex digits). Tags alone are not accepted.
 4. Take the link for the first account from the log, and open it:
    ```sh
    kubectl logs deploy/veyra-api | grep 'create the first account'
    ```
    The link carries a setup code, so that nobody who finds the address first can take over. `veyra-api setup-code` in the API's container prints the code again.
-5. Create an organization. You become its Owner.
+5. Create an organization. You become its Owner. Enable two-step sign-in under **Security**, then sign in again before managing clusters. With SSO, require MFA at your identity provider and check that the session reports it.
 
 Every process runs the database migrations by itself when it starts.
 
 ## Settings
 
-Confidential settings go into the Secret, the others into `config` in the chart's values. The chart already sets `PUBLIC_URL` and `TRUST_PROXY`.
+Put non-confidential settings in `config` in the chart's values. The chart sets `PUBLIC_URL`, `TRUST_PROXY` and `CLUSTER_ADMIN_MFA`. Only the following Secret keys are passed to each component:
+
+| Default Secret | Chart setting | Keys | Used by |
+|---|---|---|---|
+| `veyra` | `existingSecret` | `DATABASE_URL`, `MASTER_KEY`, optionally `MASTER_KEY_PREVIOUS` | All three |
+| `veyra-api` | `api.existingSecret` | `OIDC_CLIENT_SECRET`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` | API only |
+| `veyra-github` | `githubSecret` | `GITHUB_APP_PRIVATE_KEY` | API and worker, when `GITHUB_APP_ID` is set |
+| `veyra-worker` | `worker.existingSecret` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Worker only |
+
+Only create the last three Secrets for integrations you use. **Before upgrading from the single Secret**, copy the integration keys to their destinations and move non-secret settings such as `GITHUB_APP_ID` to `config`. After all Pods have rolled out, remove the redundant keys from the old Secret. Restart affected Deployments after rotating values. The Docker installer keeps a single `.env` on disk but passes only selected keys to each service.
 
 ### Required
 
@@ -69,14 +75,15 @@ Confidential settings go into the Secret, the others into `config` in the chart'
 |---|---|---|
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | api | Single sign-on. Set all or none |
 | `PASSWORD_LOGIN` | api | `true` without SSO, `false` with it, unless set |
-| `CLUSTER_ADMIN_MFA` | api | `true`: managing clusters needs a session with a second factor |
+| `CLUSTER_ADMIN_MFA` | api | Defaults to `true` for direct and agent clusters. Helm requires it. `false` is for a local demo only |
 | `CI_OIDC_AUDIENCE` | api | `PUBLIC_URL` unless set |
 
 ### GitHub
 
 | Variable | Used by | Notes |
 |---|---|---|
-| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | all | Set all or none |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_CLIENT_ID` | api, worker | Set together with the API's client secret |
+| `GITHUB_APP_CLIENT_SECRET` | api | Needed for GitHub App installation |
 | `GITHUB_WEBHOOK_SECRET` | api | Without it, webhooks get a 404 |
 | `GITHUB_URL`, `GITHUB_API_URL`, `GITHUB_OIDC_ISSUER` | all | For GitHub Enterprise Server |
 
@@ -111,7 +118,7 @@ Needed with an EKS cluster, so that the worker can use the [ECR role](clusters.m
    - **EKS Pod Identity:** create an association for that ServiceAccount. It needs no annotation.
 3. Click **Test** under **Clusters → Registries**. The result names the identity the worker uses; put it in `trusted_principal_arn` in the Terraform of the ECR role.
 
-If Veyra runs outside AWS, give it credentials through `AWS_*` variables in the Secret.
+If Veyra runs outside AWS and needs static credentials, put them in `veyra-worker` only.
 
 ## Accounts and permissions
 
@@ -157,7 +164,7 @@ Create an OIDC client with the redirect URI `https://<host>/api/v1/auth/callback
 
 - Signing in with a password is off, unless `PASSWORD_LOGIN=true`.
 - Someone who signs in through SSO for the first time keeps their roles, and their old password is removed.
-- The SSO provider handles the second factor, not Veyra.
+- The SSO provider handles the second factor. For cluster administration the ID token's `amr` must contain `mfa`, or `pwd` together with `otp`, `hwk`, `swk`, `fido` or `sc`. A key or one-time code alone is not proof of two factors.
 - Anyone the provider lets through can create an organization of their own. Limit access there.
 
 ## GitHub App

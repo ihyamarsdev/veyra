@@ -1,14 +1,11 @@
 image:
   repository: ghcr.io/ihyamarsdev/veyra
-  tag: ""          # defaults to the chart's appVersion
+  digest: ""       # required: sha256:... from the signed release
 
-# Name of an existing Secret whose keys are environment variables. Required keys:
-#   DATABASE_URL, MASTER_KEY
-# with single sign-on also:
-#   OIDC_CLIENT_SECRET
-# and with the GitHub App also:
-#   GITHUB_APP_PRIVATE_KEY, GITHUB_APP_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET
+# Only DATABASE_URL, MASTER_KEY and (during rotation) MASTER_KEY_PREVIOUS.
 existingSecret: veyra
+# GITHUB_APP_PRIVATE_KEY, used by API and worker when config.GITHUB_APP_ID is set.
+githubSecret: veyra-github
 
 # Non-secret configuration, see docs/configuration.md. PUBLIC_URL is derived from the host.
 # For single sign-on set OIDC_ISSUER and OIDC_CLIENT_ID.
@@ -16,8 +13,12 @@ config: {}
 
 api:
   replicas: 2
+  # OIDC_CLIENT_SECRET, GITHUB_APP_CLIENT_SECRET and GITHUB_WEBHOOK_SECRET, if used.
+  existingSecret: veyra-api
 worker:
   replicas: 2
+  # Only for static AWS credentials outside AWS. Prefer workload identity.
+  existingSecret: veyra-worker
   concurrency: 8
   # The worker alone talks to AWS, to assume the ECR roles added in Veyra. For EKS with IRSA:
   #   eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT:role/veyra-worker

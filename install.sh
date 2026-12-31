@@ -1,13 +1,13 @@
 #!/bin/sh
 # Installs Veyra.
-#   curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh             the veyra command, for macOS and Linux
-#   curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web   the server with its dashboard, in Docker
+
 # Run it again to upgrade. Settings, as environment variables of sh:
 #   VEYRA_VERSION      such as 0.3.0; the newest release without it
 #   VEYRA_BIN_DIR      where the command goes, ~/.local/bin without it
 #   VEYRA_HOME         where the server keeps its settings, ~/.veyra without it
 #   VEYRA_PORT         the server's port on this computer, 8080 without it
 #   VEYRA_PUBLIC_URL   the address people open, http://localhost:<port> without it
+#   VEYRA_COSIGN_PUBLIC_KEY  trusted key for a file:// release used in offline tests
 set -eu
 
 releases=${VEYRA_RELEASES:-https://github.com/ihyamarsdev/veyra/releases/download}
@@ -37,11 +37,10 @@ install_cli() {
   version=$(version); name=veyra-$os-$arch; dir=${VEYRA_BIN_DIR:-$HOME/.local/bin}
   work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
   echo "Downloading veyra $version for $os $arch"
-  curl -fsSL -o "$work/$name" "$releases/v$version/$name" || fail "release $version has no $name"
-  curl -fsSL -o "$work/SHA256SUMS" "$releases/v$version/SHA256SUMS" || fail "release $version has no checksums"
-  want=$(awk -v n="$name" '$2 == n {print $1}' "$work/SHA256SUMS")
-  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$work/$name"); else got=$(shasum -a 256 "$work/$name"); fi
-  if [ -z "$want" ] || [ "${got%% *}" != "$want" ]; then fail "the download does not match its checksum, nothing was installed"; fi
+  release="$releases/v$version"
+  download_release "$release" "$work" "$version"
+  curl -fsSL -o "$work/$name" "$release/$name" || fail "release $version has no $name"
+  check_hash "$work" "$name" || fail "the download does not match its signed checksum"
   chmod +x "$work/$name"
   "$work/$name" --version >/dev/null || fail "this computer cannot run $name"
   mkdir -p "$dir"
@@ -53,6 +52,56 @@ install_cli() {
     *) echo "Your PATH does not have $dir yet. Add this to ~/.zshrc or ~/.bashrc:"; echo "  export PATH=\"$dir:\$PATH\"" ;;
   esac
   echo "Next: veyra --api-url https://veyra.example.com auth login"
+}
+
+# Downloads and verifies the release metadata before using any release asset.
+download_release() {
+  release=$1; work=$2; expected_version=$3
+  need cosign "Install cosign v3.1.5 first."
+  for file in SHA256SUMS SHA256SUMS.bundle VERSION WEB_IMAGE install.sh; do
+    curl -fsSL -o "$work/$file" "$release/$file" || fail "release $expected_version has no $file"
+  done
+  case "$releases" in
+    file://*)
+      [ -n "${VEYRA_COSIGN_PUBLIC_KEY:-}" ] || fail "file:// releases require VEYRA_COSIGN_PUBLIC_KEY"
+      cosign verify-blob --key "$VEYRA_COSIGN_PUBLIC_KEY" --bundle "$work/SHA256SUMS.bundle" --insecure-ignore-tlog "$work/SHA256SUMS" >/dev/null || fail "release signature is not trusted"
+      ;;
+    *)
+      [ -z "${VEYRA_COSIGN_PUBLIC_KEY:-}" ] || fail "VEYRA_COSIGN_PUBLIC_KEY is only allowed with file:// releases"
+      cosign verify-blob --bundle "$work/SHA256SUMS.bundle" \
+        --certificate-identity "https://github.com/ihyamarsdev/veyra/.github/workflows/release.yml@refs/tags/v$expected_version" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com "$work/SHA256SUMS" >/dev/null || fail "release signature is not trusted"
+      ;;
+  esac
+  [ "$(cat "$work/VERSION")" = "$expected_version" ] || fail "signed release version does not match v$expected_version"
+  for file in VERSION WEB_IMAGE install.sh; do
+    check_hash "$work" "$file" || fail "$file is missing from or differs from the signed checksums"
+  done
+  image=$(cat "$work/WEB_IMAGE")
+  case "$releases:$image" in
+    file://*:ghcr.io/ihyamarsdev/veyra@sha256:*|file://*:127.0.0.1:5000/veyra@sha256:*) ;;
+    *:ghcr.io/ihyamarsdev/veyra@sha256:*) ;;
+    *) fail "signed WEB_IMAGE has an untrusted registry or is not immutable" ;;
+  esac
+  digest=${image##*@}
+  case "$digest" in sha256:*) ;; *) fail "signed WEB_IMAGE has an invalid digest" ;; esac
+  hash=${digest#sha256:}
+  case "$hash" in *[!0-9a-f]*|'') fail "signed WEB_IMAGE has an invalid digest" ;; esac
+  [ "${#hash}" -eq 64 ] || fail "signed WEB_IMAGE has an invalid digest"
+}
+
+check_hash() {
+  file=$2
+  want=$(awk -v n="$file" '$2 == n {print $1; count++} END {if (count != 1) exit 1}' "$1/SHA256SUMS") || return 1
+  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$1/$file"); else got=$(shasum -a 256 "$1/$file"); fi
+  [ "$want" = "${got%% *}" ]
+}
+
+verified_digest() {
+  work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+  version=$(version); release="$releases/v$version"
+  download_release "$release" "$work" "$version"
+  printf '%s\n' "$digest"
 }
 
 # keep <name> <value>: sets it in .env, replacing what was there.
@@ -70,6 +119,10 @@ install_web() {
   docker info >/dev/null 2>&1 || fail "Docker is not running, or you may not use it"
   if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then echo "The image is for amd64. On this computer it needs QEMU, or an image you build yourself." >&2; fi
   version=$(version); home=${VEYRA_HOME:-$HOME/.veyra}
+  work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+  release="$releases/v$version"
+  download_release "$release" "$work" "$version"
+  web_image=$(cat "$work/WEB_IMAGE")
   umask 077
   mkdir -p "$home"; cd "$home"
   if [ ! -f .env ]; then
@@ -99,17 +152,34 @@ X
     if [ -n "${VEYRA_PUBLIC_URL:-}" ]; then keep PUBLIC_URL "$VEYRA_PUBLIC_URL"; fi
   fi
   keep VEYRA_VERSION "$version"
+  keep VEYRA_IMAGE "$web_image"
   # The shell's own values would win over those in .env.
-  unset VEYRA_PORT VEYRA_VERSION POSTGRES_PASSWORD
+  unset VEYRA_PORT VEYRA_VERSION VEYRA_IMAGE POSTGRES_PASSWORD
   cat >compose.yaml <<'X'
 # Made by install.sh, which writes it anew on every upgrade. Your settings go into .env.
 name: veyra
 x-veyra: &veyra
-  image: ghcr.io/ihyamarsdev/veyra:${VEYRA_VERSION}
+  image: ${VEYRA_IMAGE}
   platform: linux/amd64
-  env_file: .env
+  environment: &common
+    DATABASE_URL: "${DATABASE_URL:?missing DATABASE_URL}"
+    MASTER_KEY: "${MASTER_KEY:?missing MASTER_KEY}"
+    MASTER_KEY_PREVIOUS:
+    RUST_LOG:
+    OTEL_EXPORTER_OTLP_ENDPOINT:
   restart: unless-stopped
   depends_on: {postgres: {condition: service_healthy}}
+x-connected: &connected
+  <<: *common
+  PUBLIC_URL:
+  GITHUB_APP_ID:
+  GITHUB_APP_SLUG:
+  GITHUB_APP_PRIVATE_KEY:
+  GITHUB_APP_CLIENT_ID:
+  GITHUB_URL:
+  GITHUB_API_URL:
+  PRIVATE_WEBHOOKS:
+  DOPPLER_API_URL:
 services:
   postgres:
     image: postgres:17-alpine
@@ -120,17 +190,48 @@ services:
   api:
     <<: *veyra
     command: [veyra-api]
+    environment:
+      <<: *connected
+      OIDC_ISSUER:
+      OIDC_CLIENT_ID:
+      OIDC_CLIENT_SECRET:
+      PASSWORD_LOGIN:
+      CLUSTER_ADMIN_MFA:
+      CI_OIDC_AUDIENCE:
+      GITHUB_APP_CLIENT_SECRET:
+      GITHUB_WEBHOOK_SECRET:
+      GITHUB_OIDC_ISSUER:
+      TRUST_PROXY:
+      REQUESTS_PER_MINUTE:
+      LISTEN_ADDR:
+      METRICS_ADDR:
+      STATIC_DIR: "${STATIC_DIR:-/srv/frontend}"
     # Only from this computer. For others, put a proxy with HTTPS in front.
     ports: ["127.0.0.1:${VEYRA_PORT}:8080"]
   worker:
     <<: *veyra
     command: [veyra-worker]
+    environment:
+      <<: *connected
+      WORKER_CONCURRENCY:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+      AWS_REGION:
+      AWS_DEFAULT_REGION:
   scheduler:
     <<: *veyra
     command: [veyra-scheduler]
 volumes:
   postgres:
 X
+  # Compose resolves bare keys from the calling shell before .env. Never import host credentials.
+  unset DATABASE_URL MASTER_KEY MASTER_KEY_PREVIOUS RUST_LOG OTEL_EXPORTER_OTLP_ENDPOINT PUBLIC_URL \
+    GITHUB_APP_ID GITHUB_APP_SLUG GITHUB_APP_PRIVATE_KEY GITHUB_APP_CLIENT_ID GITHUB_URL GITHUB_API_URL \
+    PRIVATE_WEBHOOKS DOPPLER_API_URL OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET PASSWORD_LOGIN \
+    CLUSTER_ADMIN_MFA CI_OIDC_AUDIENCE GITHUB_APP_CLIENT_SECRET GITHUB_WEBHOOK_SECRET GITHUB_OIDC_ISSUER \
+    TRUST_PROXY REQUESTS_PER_MINUTE LISTEN_ADDR METRICS_ADDR STATIC_DIR WORKER_CONCURRENCY \
+    AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION AWS_DEFAULT_REGION
   echo "Starting Veyra $version from $home"
   docker compose up -d --quiet-pull || fail "Docker could not start it. If the port is taken, choose another: VEYRA_PORT=8090"
   here=http://127.0.0.1:$(setting VEYRA_PORT); url=$(setting PUBLIC_URL)
@@ -155,7 +256,8 @@ main() {
   case "${1:-cli}" in
     cli) install_cli ;;
     web) install_web ;;
-    *) fail "usage: install.sh [cli|web]" ;;
+    digest) verified_digest ;;
+    *) fail "usage: install.sh [cli|web|digest]" ;;
   esac
 }
 main "$@"

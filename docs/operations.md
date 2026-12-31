@@ -132,7 +132,7 @@ Replacing the key does not take back secrets that someone already read. If the k
 ## Upgrading
 
 1. Back up the database.
-2. Upgrade Veyra with `helm upgrade`. Migrations run by themselves when the processes start.
+2. Prepare the [component Secrets and verified image digest](configuration.md#installing). For direct mode, apply the new [cluster access manifest](clusters.md#direct-clusters) first. Ensure an administrator can sign in with MFA. Run `helm upgrade` with the new `image.digest`; migrations run automatically.
 3. Then upgrade the [agents](clusters.md#upgrading-the-agent).
 
 There are no migrations backwards. To return to an older version, restore the backup.

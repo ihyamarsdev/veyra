@@ -84,7 +84,8 @@ async fn callback(State(app): State<App>, caller: Caller, headers: HeaderMap, Qu
         .ok_or_else(|| Error::invalid("the installation was not started from this browser"))?;
     caller.require(rbac::ORG_UPDATE, &Target::organization(organization))?;
     // Anyone can type an installation id into this URL; GitHub says which ones this person has.
-    let theirs = app.engine.github.user_installations(&q.code).await?;
+    let secret = app.github_client_secret.as_deref().ok_or_else(|| Error::conflict("no GitHub App is configured on this platform"))?;
+    let theirs = app.engine.github.user_installations(&q.code, secret).await?;
     let found = theirs
         .into_iter()
         .find(|i| i.id == q.installation_id)

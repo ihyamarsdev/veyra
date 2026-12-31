@@ -31,7 +31,6 @@ pub struct GitHubAppConfig {
     pub slug: String,
     pub private_key: String,
     pub client_id: String,
-    pub client_secret: String,
 }
 
 impl GitHubConfig {
@@ -43,7 +42,6 @@ impl GitHubConfig {
                 slug: required("GITHUB_APP_SLUG")?,
                 private_key: required("GITHUB_APP_PRIVATE_KEY")?,
                 client_id: required("GITHUB_APP_CLIENT_ID")?,
-                client_secret: required("GITHUB_APP_CLIENT_SECRET")?,
             }),
         };
         Ok(Self {

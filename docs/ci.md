@@ -38,15 +38,30 @@ Good to know:
 
 ## CLI
 
-For macOS and Linux, on Intel, AMD and ARM:
+For macOS and Linux, on Intel, AMD and ARM, follow the [verified installer steps](getting-started.md#installer). The installer verifies the signed `SHA256SUMS` manifest before installing. The manifest is bound to the exact release tag by a Sigstore keyless signature from this repository's release workflow, and checksums the CLI assets and installer. Install [cosign v3.1.5](https://docs.sigstore.dev/cosign/system_config/installation/) first. `VEYRA_BIN_DIR` chooses the install folder and `VEYRA_VERSION` chooses a release; run the installer again to upgrade. On Windows, use WSL.
+
+For the verified web image digest used by Helm, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh
+digest=$(sh install.sh digest)
+helm upgrade --install veyra deploy/helm/veyra --set image.digest="$digest"
 ```
 
-It checks the download and puts `veyra` in `~/.local/bin`; `VEYRA_BIN_DIR` chooses another folder and `VEYRA_VERSION` another release. Run it again to upgrade. On Windows, use WSL.
+The CLI and installer are also on the [releases page](https://github.com/ihyamarsdev/veyra/releases), from 0.3.0 on. A server offers the command for Linux that fits it, at `/cli/veyra-linux-amd64`.
 
-The files are also on the [releases page](https://github.com/ihyamarsdev/veyra/releases), from 0.3.0 on. A server offers the command for Linux that fits it, at `/cli/veyra-linux-amd64`.
+### Checking a release locally
+
+CI exercises the CLI installer with a real local signing key and no Sigstore network calls. To reproduce it, install cosign v3.1.5, put the release assets (including `install.sh`, `VERSION`, and `WEB_IMAGE`) in a versioned directory, then run:
+
+```sh
+RUNNER_TEMP=$(mktemp -d)
+export RUNNER_TEMP COSIGN_PASSWORD=
+sh scripts/sign-local.sh "$PWD/releases/v0.0.0"
+VEYRA_RELEASES="file://$PWD/releases" VEYRA_VERSION=0.0.0 \
+  VEYRA_COSIGN_PUBLIC_KEY="$RUNNER_TEMP/cosign.pub" sh install.sh
+```
+
+This local key is only accepted for `file://` release sources. Remote installs always require the pinned GitHub Actions identity and Sigstore issuer; there is no unsigned or checksum-only fallback. The web image in `WEB_IMAGE` must be the exact registry digest, not a version tag. Releases also sign `AGENT_IMAGE` for operators; neither CLI nor web install depends on it. `scripts/sign-local.sh` keeps its test-only private key in `RUNNER_TEMP`.
 
 ```sh
 export VEYRA_API_URL=https://veyra.example.com VEYRA_PROJECT=shop

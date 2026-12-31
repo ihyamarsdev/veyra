@@ -151,7 +151,7 @@ impl GitHub {
 
     /// Installations the user behind an OAuth `code` can access. An installation id in a
     /// callback URL proves nothing by itself.
-    pub async fn user_installations(&self, code: &str) -> Result<Vec<Installation>> {
+    pub async fn user_installations(&self, code: &str, client_secret: &str) -> Result<Vec<Installation>> {
         #[derive(Deserialize)]
         struct Page {
             installations: Vec<Installation>,
@@ -161,7 +161,7 @@ impl GitHub {
             .http
             .post(format!("{}/login/oauth/access_token", self.config.web_url))
             .header("accept", "application/json")
-            .form(&[("client_id", &*app.client_id), ("client_secret", &app.client_secret), ("code", code)])
+            .form(&[("client_id", &*app.client_id), ("client_secret", client_secret), ("code", code)])
             .send()
             .await?;
         let v: Value = ok(r).await?.json().await?;

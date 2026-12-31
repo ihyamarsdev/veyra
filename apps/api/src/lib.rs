@@ -28,6 +28,8 @@ pub struct Inner {
     pub setup_code: String,
     /// Managing clusters needs a session that began with a second factor.
     pub cluster_admin_mfa: bool,
+    /// Only the API exchanges the installer's OAuth code.
+    pub github_client_secret: Option<String>,
     pub github_oidc: Issuer,
     /// Audience GitHub workflows must request.
     pub ci_audience: String,

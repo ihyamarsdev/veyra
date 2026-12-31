@@ -61,12 +61,7 @@ pub fn connection() -> Router<App> {
 
 /// Checks a permission for work on shared clusters, which may also demand a second factor.
 fn admin(app: &App, caller: &Caller, organization: Uuid, permission: &str) -> Result<()> {
-    caller.require(permission, &Target::organization(organization))?;
-    caller.user_id()?;
-    if app.cluster_admin_mfa && !caller.mfa {
-        return Err(Error::forbidden("managing clusters takes a second factor: turn it on under Security, or sign in through single sign-on that asks for one").into());
-    }
-    Ok(())
+    super::cluster_admin(app, caller, organization, permission)
 }
 
 #[utoipa::path(get, path = "/registries", params(InOrganization), responses((status = 200, body = Vec<RegistryConnection>)))]

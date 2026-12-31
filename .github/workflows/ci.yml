@@ -46,7 +46,36 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - run: helm template veyra deploy/helm/veyra >/dev/null
+      - name: Check platform credentials, MFA and image pinning
+        run: |
+          chart=deploy/helm/veyra
+          digest=sha256:$(printf '%064d' 0)
+          for flag in image.digest= image.digest=latest config.CLUSTER_ADMIN_MFA=false config.MASTER_KEY=invalid; do
+            if helm template veyra "$chart" --set "image.digest=$digest,$flag" >/dev/null; then
+              echo "::error::Accepted $flag"; exit 1
+            fi
+          done
+          helm template veyra "$chart" --set "image.digest=$digest,config.GITHUB_APP_ID=1" > platform.yaml
+          python3 - <<'PY'
+          import yaml
+          with open("platform.yaml") as f:
+              containers = {c["name"]: c for d in yaml.safe_load_all(f) if d["kind"] == "Deployment"
+                            for c in d["spec"]["template"]["spec"]["containers"]}
+          common = {"DATABASE_URL", "MASTER_KEY", "MASTER_KEY_PREVIOUS"}
+          for name, extra in {
+              "api": {"OIDC_CLIENT_SECRET", "GITHUB_APP_CLIENT_SECRET", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_PRIVATE_KEY"},
+              "worker": {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GITHUB_APP_PRIVATE_KEY"},
+              "scheduler": set(),
+          }.items():
+              c = containers[name]
+              assert c["image"].endswith("@sha256:" + "0"*64)
+              assert all("secretRef" not in ref for ref in c["envFrom"])
+              refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in c["env"] if "valueFrom" in e}
+              assert refs.keys() == common | extra, name
+              for key, ref in refs.items():
+                  source = "veyra" if key in common else "veyra-github" if key == "GITHUB_APP_PRIVATE_KEY" else "veyra-"+name
+                  assert (ref["name"], ref["key"]) == (source, key)
+          PY
       - run: |
           helm template veyra-agent deploy/helm/veyra-agent -n veyra --kube-version 1.33.0 \
             --set veyra.url=https://veyra.example.com,veyra.clusterId=00000000-0000-0000-0000-000000000000 \
@@ -62,12 +91,29 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t ghcr.io/ihyamarsdev/veyra:ci .
-      - name: The server installs with one command
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: {cosign-release: v3.1.5}
+      - run: docker build -t 127.0.0.1:5000/veyra:ci .
+      - name: Install and upgrade a signed local release
+        env:
+          COSIGN_PASSWORD: ""
+          VEYRA_VERSION: 0.0.0
         run: |
-          VEYRA_VERSION=ci VEYRA_PORT=8099 sh install.sh web | tee first
-          grep -q 'http://localhost:8099/#setup=' first
-          grep '^MASTER_KEY=' ~/.veyra/.env >key
-          VEYRA_VERSION=ci sh install.sh web
-          grep -qxFf key ~/.veyra/.env
+          docker run -d -p 127.0.0.1:5000:5000 registry:2
+          docker push 127.0.0.1:5000/veyra:ci
+          dir="$RUNNER_TEMP/releases/v$VEYRA_VERSION"
+          mkdir -p "$dir"
+          cp install.sh "$dir/"
+          echo "$VEYRA_VERSION" >"$dir/VERSION"
+          docker image inspect 127.0.0.1:5000/veyra:ci --format '{{index .RepoDigests 0}}' >"$dir/WEB_IMAGE"
+          sh scripts/sign-local.sh "$dir"
+          export VEYRA_RELEASES="file://$RUNNER_TEMP/releases" VEYRA_COSIGN_PUBLIC_KEY="$RUNNER_TEMP/cosign.pub"
+          test "127.0.0.1:5000/veyra@$(sh install.sh digest)" = "$(cat "$dir/WEB_IMAGE")"
+          VEYRA_PORT=8099 sh install.sh web >"$RUNNER_TEMP/first"
+          grep -q 'http://localhost:8099/#setup=' "$RUNNER_TEMP/first"
+          grep '^MASTER_KEY=' ~/.veyra/.env >"$RUNNER_TEMP/key"
+          sh install.sh web >/dev/null
+          grep -qxFf "$RUNNER_TEMP/key" ~/.veyra/.env
           curl -fsS -o /dev/null http://localhost:8099/cli/veyra-linux-amd64
+          echo x >>"$dir/SHA256SUMS"
+          if sh install.sh web; then echo "::error::Accepted an invalid signature"; exit 1; fi

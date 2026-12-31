@@ -44,6 +44,26 @@ docker run -d --name $name-relay --network k3d-$name -p 127.0.0.1:57001:7001 \
 relay=$(docker inspect -f "{{(index .NetworkSettings.Networks \"k3d-$name\").IPAddress}}" $name-relay)
 
 k apply -f deploy/kubernetes/cluster-access.yaml -f scripts/e2e-gateway.yaml
+direct_sa=system:serviceaccount:veyra-access:veyra-access
+for permission in 'get secrets' 'create roles.rbac.authorization.k8s.io' 'create jobs.batch' 'delete secrets'; do
+  # A connection error is not proof of a denial.
+  [ "$(k auth can-i $permission -n staging --as="$direct_sa")" = no ] || exit 1
+done
+k auth can-i create jobs.batch -n veyra-builds --as="$direct_sa" >/dev/null
+denied() {
+  local why
+  if why=$(k --as="$direct_sa" "$@" --dry-run=server 2>&1) || [[ $why != *"veyra-direct-"* ]]; then
+    echo "expected Veyra admission denial: $why" >&2; exit 1
+  fi
+}
+denied -n staging create secret generic app --from-literal=x=y
+denied -n staging create -f - <<'Y'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-preview}
+spec: {podSelector: {}}
+Y
+denied create namespace veyra-rbac-probe
 until k get crd httproutes.gateway.networking.k8s.io gatewayclass/traefik >/dev/null 2>&1 || k get gatewayclass traefik >/dev/null 2>&1; do sleep 2; done
 k apply -f - <<'Y'
 apiVersion: gateway.networking.k8s.io/v1
@@ -56,7 +76,7 @@ spec:
 Y
 k -n staging rollout status deploy/api --timeout=90s
 until docker exec $name-pg pg_isready -U postgres -q; do sleep 1; done
-k delete namespace orphan foreign --ignore-not-found
+k delete namespace foreign --ignore-not-found
 
 export TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55433/postgres
 export E2E_API_SERVER=https://127.0.0.1:56444 E2E_REGISTRY=k3d-$name-reg:5000 E2E_INGRESS=http://127.0.0.1:58080 E2E_ECR=$ecr

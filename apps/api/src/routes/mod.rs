@@ -12,10 +12,18 @@ pub mod password;
 pub mod projects;
 pub mod rbac;
 pub mod security;
+pub fn cluster_admin(app: &App, caller: &Caller, organization: uuid::Uuid, permission: &str) -> Result<()> {
+    caller.require(permission, &veyra_rbac::Target::organization(organization))?;
+    caller.user_id()?;
+    if app.cluster_admin_mfa && !caller.mfa {
+        return Err(veyra_core::Error::forbidden("managing clusters takes a second factor: turn it on under Security, or sign in through single sign-on that asks for one").into());
+    }
+    Ok(())
+}
 pub mod shared;
 pub mod tokens;
 
-use crate::{App, error::Result};
+use crate::{App, error::Result, extract::Caller};
 use axum::extract::State;
 use veyra_core::Error;
 use veyra_database::{Application, Environment, Project, fetch};

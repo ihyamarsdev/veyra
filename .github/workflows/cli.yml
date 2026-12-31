@@ -25,16 +25,24 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: {cosign-release: v3.1.5}
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with: {key: "${{ matrix.target }}"}
       - run: cargo build --release --locked -p veyra --target ${{ matrix.target }}
       - run: mv target/${{ matrix.target }}/release/veyra veyra-${{ matrix.name }}
       - name: It installs
+        env:
+          COSIGN_PASSWORD: ""
         run: |
           mkdir -p releases/v0.0.0 && cp veyra-${{ matrix.name }} releases/v0.0.0/
-          (cd releases/v0.0.0 && shasum -a 256 veyra-* >SHA256SUMS)
-          export VEYRA_RELEASES="file://$PWD/releases" VEYRA_VERSION=0.0.0 VEYRA_BIN_DIR="$PWD/bin"
+          printf '0.0.0\n' >releases/v0.0.0/VERSION
+          printf 'ghcr.io/ihyamarsdev/veyra@sha256:%064d\n' 0 >releases/v0.0.0/WEB_IMAGE
+          printf 'ghcr.io/ihyamarsdev/veyra-agent@sha256:%064d\n' 0 >releases/v0.0.0/AGENT_IMAGE
+          cp install.sh releases/v0.0.0/install.sh
+          export RUNNER_TEMP="$RUNNER_TEMP" COSIGN_PASSWORD="" VEYRA_RELEASES="file://$PWD/releases" VEYRA_VERSION=0.0.0 VEYRA_BIN_DIR="$PWD/bin" VEYRA_COSIGN_PUBLIC_KEY="$RUNNER_TEMP/cosign.pub"
+          sh scripts/sign-local.sh "$PWD/releases/v0.0.0"
           sh install.sh
           test "$(bin/veyra --version)" = "veyra $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           # Anything but what was released is refused, and what is there stays.
