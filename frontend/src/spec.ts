@@ -10,7 +10,7 @@ export type Container = Common & {
 }
 export type Engine = 'postgresql' | 'redis'
 export type Database = Common & { type: 'database'; engine: Engine; version: string; storage: { size: string; class?: string | null } }
-export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
+export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; once?: boolean; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; depends_on?: string[] }
 export type Service = Container | Database | Job
 /** Asked when an environment is made. In an environment's own spec, `default` is what was chosen. */
 export type Parameter = { name: string; description?: string; default?: string; choices?: string[]; secret?: boolean }

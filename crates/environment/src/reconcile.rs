@@ -90,6 +90,12 @@ impl Engine {
         Ok(())
     }
 
+    /// What jobs that run once had made is lost, so the next deployment runs them again.
+    async fn forget_jobs(&self, db: &mut sqlx::PgConnection, env: Uuid) -> Result<()> {
+        sqlx::query("update namespace_leases set jobs_done = '{}' where environment_id = $1 and released_at is null").bind(env).execute(db).await?;
+        Ok(())
+    }
+
     async fn reconcile_environment(&self, cluster: &Cluster, client: Option<&Client>, env: &Environment) -> Result<()> {
         let correlation = Uuid::new_v4();
         let mut db = self.db.acquire().await?;
@@ -109,6 +115,7 @@ impl Engine {
                             // Deleted after the backup that Veyra was restored from, most likely. Whoever did that meant it.
                             Err(Error::Conflict(why)) if why == NOT_HERE => {
                                 let why = "it is no longer in the cluster; deploying again starts it anew, with an empty database";
+                                self.forget_jobs(&mut db, env.id).await?;
                                 transition(&mut db, env.id, "health_check_failed", why, correlation).await?;
                                 return Ok(());
                             }
@@ -116,6 +123,9 @@ impl Engine {
                         };
                         // Made again it would be empty, which nobody should have to find out by accident.
                         let lost = env.spec.iter().flat_map(|s| &s.services).find(|s| matches!(s, Service::Database(_)) && status["services"].get(s.name()).is_none());
+                        if lost.is_some() {
+                            self.forget_jobs(&mut db, env.id).await?;
+                        }
                         match lost {
                             Some(s) => Rollout::Failed(format!("the database {} is gone; deploying again starts with an empty one", s.name())),
                             None => serde_json::from_value(status["rollout"].clone())?,

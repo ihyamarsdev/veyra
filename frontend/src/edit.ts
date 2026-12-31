@@ -10,7 +10,7 @@ export type Fields = {
   variables: VariableFields[]; waits: string[]
   port: string; open: boolean; replicas: string; check: '' | Probe['type']; path: string; required: boolean
   version: string; size: string
-  hooks: string[]; exclusive: string; timeout: string; retries: string; goOn: boolean
+  hooks: string[]; exclusive: string; timeout: string; retries: string; goOn: boolean; once: boolean
 }
 
 const COMMIT = '${{ deployment.commit_sha }}'
@@ -82,7 +82,7 @@ export function toFields(spec: Spec, s: Service): Fields {
     command: line(runs?.command), user: String(runs?.run_as_user ?? ''), variables: (runs?.variables ?? []).map(open), waits: runs?.depends_on ?? [],
     port: String(c?.port ?? ''), open: c?.exposure === 'public', replicas: String(c?.replicas ?? 1), check: ready?.type ?? '', path: ready?.path ?? '', required: c?.required ?? true,
     version: d?.version ?? '', size: d?.storage.size ?? '',
-    hooks: j?.hooks ?? [], exclusive: j?.exclusive ?? '', timeout: j?.timeout ?? '10m', retries: String(j?.retries ?? 0), goOn: j?.on_failure === 'continue',
+    hooks: j?.hooks ?? [], exclusive: j?.exclusive ?? '', timeout: j?.timeout ?? '10m', retries: String(j?.retries ?? 0), goOn: j?.on_failure === 'continue', once: j?.once ?? false,
   }
 }
 
@@ -95,7 +95,7 @@ export function fromFields(old: Service, f: Fields): Service {
     ...common, command: words(f.command), run_as_user: f.user ? Number(f.user) : undefined, variables: f.variables.map(close), depends_on: f.waits,
     image: f.from ? { from: f.from } : { repository: f.repository.trim(), ...(tag.startsWith('sha256:') ? { digest: tag } : { tag: tag || (old.image.tag === COMMIT ? COMMIT : undefined) }) },
   }
-  if (old.type === 'job') return { ...old, ...runs, hooks: f.hooks, exclusive: f.exclusive || undefined, timeout: f.timeout.trim(), retries: Number(f.retries), on_failure: f.goOn ? 'continue' : 'stop' } satisfies Job
+  if (old.type === 'job') return { ...old, ...runs, hooks: f.hooks, once: f.once || undefined, exclusive: f.exclusive || undefined, timeout: f.timeout.trim(), retries: Number(f.retries), on_failure: f.goOn ? 'continue' : 'stop' } satisfies Job
   const readiness = f.check ? { ...old.health?.readiness, type: f.check, path: f.check === 'tcp' ? undefined : f.path.trim() } : undefined
   return { ...old, ...runs, port: Number(f.port), exposure: f.open ? 'public' : 'internal', replicas: Number(f.replicas), required: f.required, health: { ...old.health, readiness } } satisfies Container
 }

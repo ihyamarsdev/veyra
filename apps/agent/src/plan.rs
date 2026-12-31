@@ -1,7 +1,7 @@
 //! What a plan becomes: the local rules it must pass, the order of its steps and the objects for
 //! each service. Nothing here talks to the cluster.
 use crate::{cluster::{SERVICE_ACCOUNT, admissible}, config::Config};
-use veyra_agent_protocol::{Plan, Values};
+use veyra_agent_protocol::{AFTER_DEPLOY, Plan, Values};
 use veyra_core::{
     crypto::sha256_hex,
     spec::{self, Container, Database, Engine, Exposure, Hook, Job, OnFailure, ProbeKind, Service, Severity, Spec},
@@ -144,7 +144,7 @@ pub fn tasks(spec: &Spec, hook: Hook) -> Vec<Vec<Task<'_>>> {
         _ => None,
     }).collect());
     if hook == Hook::BeforeDeploy {
-        out.push(jobs(spec, Hook::AfterDeploy).map(|j| alone("After deploy", &j.name, Work::Job(j, Hook::AfterDeploy), j.on_failure == OnFailure::Stop)).collect());
+        out.push(jobs(spec, Hook::AfterDeploy).map(|j| alone(AFTER_DEPLOY, &j.name, Work::Job(j, Hook::AfterDeploy), j.on_failure == OnFailure::Stop)).collect());
     }
     out
 }

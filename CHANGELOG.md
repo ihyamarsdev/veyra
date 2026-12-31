@@ -9,6 +9,7 @@
 - Parameters in blueprints: values such as a log level or a test account that are asked whenever an environment is made, with a default, a list of choices, or kept secret. Set under **Blueprints → Parameters**, given in **New environment**, with `veyra … --param`, or as `parameters` in the API
 - Replicas, CPU and memory for one environment, without a new blueprint version: under **Size** in **New environment**, with `veyra … --replicas web=2 --cpu web=250m/1 --memory web=256Mi/1Gi`, or as `sizes` in the API
 - Redis 7 and 8 in blueprints, next to PostgreSQL, and up to four databases in one environment. Copy the official image to a repository called `redis`, and update the agent's chart: it now allows a namespace four volumes and 20Gi of storage, unless your values say otherwise
+- Test data for new environments: a job with `once` runs until it has succeeded, and later deployments skip it
 
 ## 0.3.0
 

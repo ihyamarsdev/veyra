@@ -51,6 +51,13 @@ test('databases of each kind are offered under their own name', () => {
   assert.equal(graph(s).nodes.find((n) => n.id === 'redis').note, 'TCP · 6379')
 })
 
+test('a job is set to run once, and back', () => {
+  const s = starter('shop'), job = find(s, 'migrate')
+  const once = fromFields(job, { ...toFields(s, job), once: true })
+  assert.equal(once.once, true)
+  assert.equal('once' in plain(fromFields(once, { ...toFields(s, once), once: false })), false)
+})
+
 test('services find their stage, and leave it', () => {
   let s = { services: [], stages: [] }
   for (const kind of ['container', 'job', 'postgresql']) { const x = blank(s, kind); s = put(s, null, x, toFields(s, x).stage) }

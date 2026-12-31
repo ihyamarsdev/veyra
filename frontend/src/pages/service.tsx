@@ -82,6 +82,7 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
       </>}
       {start.type === 'job' && <Group title="When it runs">
         <Picks label="When it runs" options={hooks.map((h) => [h, hookName(h)])} {...bind('hooks')} />
+        {(f.once || (f.hooks.length === 1 && ['before_deploy', 'after_deploy'].includes(f.hooks[0]))) && <Toggle label="Only once" hint="For test data: after it has succeeded, later deployments of that environment skip it." {...bind('once')} />}
         <Text area label="Command" optional placeholder="/app/migrate up" hint="Quotes keep words together. Empty uses the image's own." {...bind('command')} />
         <Pair>
           <Text label="Time limit" placeholder="10m" hint="Up to 30m." {...bind('timeout')} />

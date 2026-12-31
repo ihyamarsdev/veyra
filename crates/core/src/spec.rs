@@ -192,6 +192,10 @@ pub struct Job {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_as_user: Option<i64>,
     pub hooks: Vec<Hook>,
+    /// Not run again in an environment where it ended well, such as one that fills a database.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     /// Database that no two jobs may change at the same time.
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -737,6 +741,9 @@ impl Spec {
                 if j.hooks.is_empty() {
                     r.error(format!("{at}.hooks"), "choose when the job runs");
                 }
+                if j.once && !matches!(j.hooks[..], [Hook::BeforeDeploy | Hook::AfterDeploy]) {
+                    r.error(format!("{at}.once"), "a job that runs once does so either before or after a deployment");
+                }
                 if !(1..=1800).contains(&j.timeout.0) {
                     r.error(format!("{at}.timeout"), "a timeout is 1s to 30m");
                 }
@@ -1017,6 +1024,16 @@ mod tests {
             ["'services.cache.username': 'cache' has host, port, password, connection_url"]);
         let many: Vec<_> = (0..5).map(|i| db(&format!("db{i}"), "redis", "8")).collect();
         assert_eq!(errors(many.into()), ["an environment can hold at most 4 databases"]);
+    }
+
+    #[test]
+    fn a_job_runs_once_in_a_deployment_only() {
+        let refused = |hooks: &[&str]| {
+            let spec: Spec = serde_json::from_value(serde_json::json!({"services": [{"type": "job", "name": "seed", "image": {"repository": "a"}, "hooks": hooks, "once": true}]})).unwrap();
+            spec.check().iter().any(|f| f.path == "services.seed.once")
+        };
+        assert!(!refused(&["before_deploy"]) && !refused(&["after_deploy"]));
+        assert!(refused(&["before_deploy", "after_deploy"]) && refused(&["before_start"]) && refused(&["before_delete"]));
     }
 
     #[test]

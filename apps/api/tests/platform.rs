@@ -1418,6 +1418,46 @@ async fn an_older_agent_keeps_working() {
     }
     socket.send(Message::Text(json!({"type": "result", "operation_id": known, "outcome": {"outcome": "done"}}).to_string().into())).await.unwrap();
     assert_eq!(hand.until(known, |o, _| !o.is_null()).await.0["outcome"], "done");
+
+    // Jobs that run once are remembered as soon as they succeed, also if the deployment then fails.
+    drop(socket);
+    let mut socket = connect().await;
+    socket.send(hello(2)).await.unwrap();
+    sqlx::query("insert into namespace_slots (cluster_id, namespace, uid, usable) values ($1, 'p1', 'u', true)").bind(cluster).execute(&p.db).await.unwrap();
+    sqlx::query("insert into namespace_leases (cluster_id, namespace, uid, environment_id) values ($1, 'p1', 'u', $2)").bind(cluster).bind(hand.environment).execute(&p.db).await.unwrap();
+    let job = |name: &str, more: Value| { let mut j = json!({"name": name, "type": "job", "image": {"repository": "a"}, "hooks": ["after_deploy"], "once": true}); j.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); j };
+    let plan = json!({"expires_at": Utc::now(), "plan": {"images": {}, "values": {"one": {}}, "spec": {"services": [job("one", json!({})), job("two", json!({})), job("lenient", json!({"on_failure": "continue"})), job("often", json!({"once": false}))]}}});
+    let environment = hand.environment;
+    let remembered = async || -> Vec<String> { sqlx::query_scalar("select array(select unnest(jobs_done) order by 1) from namespace_leases where environment_id = $1").bind(environment).fetch_one(&p.db).await.unwrap() };
+    let mut turn = async |hand: &mut Hand, steps: Value, outcome: &str| {
+        let op = hand.give("apply", plan.clone()).await;
+        loop {
+            let Some(Ok(Message::Text(text))) = socket.next().await else { panic!("closed") };
+            let m: Value = serde_json::from_str(&text).unwrap();
+            if m["type"] == "operation" && m["operation_id"] == json!(op) {
+                assert!(!text.contains("once"), "older agents would refuse it");
+                break;
+            }
+        }
+        for m in [json!({"type": "progress", "operation_id": op, "steps": steps}), json!({"type": "result", "operation_id": op, "outcome": {"outcome": outcome, "reason": "x"}})] {
+            socket.send(Message::Text(m.to_string().into())).await.unwrap();
+        }
+        hand.until(op, |o, _| !o.is_null()).await;
+    };
+    let told = |service: &str, status: &str| json!({"stage": "After deploy", "service": service, "status": status, "message": "", "started_at": null, "finished_at": null});
+    turn(&mut hand, json!([told("one", "succeeded"), told("two", "failed"), told("often", "succeeded")]), "failed").await;
+    until_jobs(&remembered, &["one"]).await;
+    turn(&mut hand, json!([told("lenient", "failed")]), "done").await;
+    until_jobs(&remembered, &["one", "two"]).await;
+}
+
+/// The outcome is stored a moment before what follows from it.
+async fn until_jobs(now: &impl AsyncFn() -> Vec<String>, want: &[&str]) {
+    for _ in 0..20 {
+        if now().await == want { return; }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(now().await, want);
 }
 
 /// Parameters are asked once per environment, checked, and kept: plain ones in its spec, secret ones apart.
@@ -2413,6 +2453,8 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
         "services": [
             {"name": "db", "type": "database", "engine": "postgresql", "version": "17", "storage": {"size": "128Mi"}},
             job("migrate", "before_deploy"), job("bye", "before_delete"),
+            {"name": "seed", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "hooks": ["before_deploy"], "once": true, "timeout": "1m", "exclusive": "db", "depends_on": ["migrate"],
+             "command": ["sh", "-ec", "psql \"$DATABASE_URL\" -qc \"create table if not exists seeds (n int); insert into seeds values (1)\""], "variables": [url]},
             {"name": "check", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "hooks": ["after_deploy"], "timeout": "1m",
              "command": ["sh", "-ec", "echo checking; test \"$FAIL\" != yes"], "variables": [{"key": "FAIL", "value": "no"}]},
             {"name": "web", "type": "container", "image": {"repository": "storefront", "tag": "none"}, "port": 8080, "exposure": "public", "depends_on": ["migrate"],
@@ -2420,7 +2462,7 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
              "variables": [url, {"key": "PUBLIC", "alias": "environment.public_url"}, {"key": "SALT", "generated": 24}, {"key": "MODE", "value": "blueprint"},
                 {"key": "PASSPHRASE", "secret_ref": {"connection": "doppler-preview", "name": "PASSPHRASE"}},
                 {"key": "APP_KEY", "secret_ref": {"connection": "application", "name": "APP_KEY"}}]}],
-        "stages": [{"name": "Data", "services": ["db"]}, {"name": "Init", "services": ["migrate"]}, {"name": "App", "services": ["web"]}]});
+        "stages": [{"name": "Data", "services": ["db"]}, {"name": "Init", "services": ["migrate", "seed"]}, {"name": "App", "services": ["web"]}]});
     let b = id(&owner.post(&format!("/projects/{project}/blueprints"), json!({"slug": "full", "name": "Full", "application_id": app, "spec": spec})).await);
     owner.post(&format!("/blueprints/{b}/publish"), json!({"draft_revision": 1})).await;
     let clone = async |name: &str, more: Value| {
@@ -2465,7 +2507,7 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     owner.post(&format!("/environments/{e}/deploy"), json!({})).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     owner.until(&e, "ready").await;
-    assert_eq!(own(r, "select count(*) from notes"), "2");
+    assert_eq!((own(r, "select count(*) from notes"), own(r, "select count(*) from seeds")), ("2".into(), "1".into()), "test data is made once");
     assert_eq!(owner.status(Method::DELETE, &format!("{connections}/doppler-preview"), Value::Null).await, 204);
     owner.post(&format!("/environments/{e}/deploy"), json!({})).await;
     let mut failed = Value::Null;
@@ -2484,6 +2526,7 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     assert_eq!(kept, 0);
     let again = owner.until(clone("red", json!({})).await["id"].as_str().unwrap(), "ready").await;
     assert_eq!((&again["preview_url"], own(again["namespace"].as_str().unwrap(), "select count(*) from notes")), (&red["preview_url"], "1".into()));
+    assert_eq!(own(again["namespace"].as_str().unwrap(), "select count(*) from seeds"), "1", "a new environment gets its own");
     for gone in [id(&again), id(&blue), id(&idle)] {
         assert_eq!(owner.status(Method::DELETE, &format!("/environments/{gone}"), Value::Null).await, 202);
         owner.until(&gone, "deleted").await;

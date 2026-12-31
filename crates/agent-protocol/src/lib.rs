@@ -4,7 +4,7 @@
 //! a manifest, a command for the cluster or a change of permissions, and the agent checks every
 //! field against its own configuration before acting.
 use chrono::{DateTime, Utc};
-use veyra_core::{policy::Quota, spec::{Engine, Resources, Spec}};
+use veyra_core::{policy::Quota, spec::{Engine, Resources, Service, Spec}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -18,6 +18,8 @@ pub const HEARTBEAT_SECS: u64 = 30;
 pub const OFFLINE_SECS: i64 = 90;
 pub const MAX_LOG_LINES: i64 = 1000;
 pub const MAX_LOG_BYTES: i64 = 256 * 1024;
+/// The stage of the jobs that run after all others.
+pub const AFTER_DEPLOY: &str = "After deploy";
 /// Why an agent refuses to read or change an environment it does not have.
 pub const NOT_HERE: &str = "the environment is not here";
 
@@ -122,11 +124,16 @@ pub enum Action {
 }
 
 impl Action {
-    /// Takes out what only Veyra needs, once the values are resolved: the blueprint's parameters,
-    /// which agents of older versions would refuse, and the expressions that name them.
+    /// Takes out what only Veyra needs, once the values are resolved: the blueprint's parameters
+    /// with the expressions that name them, and which jobs run once. Agents of older versions would refuse them.
     pub fn for_agent(mut self) -> Self {
         if let Self::Apply { plan, .. } | Self::Start { plan, .. } | Self::RunJob { plan, .. } | Self::Cleanup { plan: Some(plan), .. } = &mut self {
             plan.spec.forget_parameters();
+            for s in &mut plan.spec.services {
+                if let Service::Job(j) = s {
+                    j.once = false;
+                }
+            }
         }
         self
     }
@@ -403,6 +410,14 @@ mod tests {
             assert!(!passed(&[c(Verdict::Pass), c(v)]));
         }
         assert!(!passed(&[]));
+    }
+
+    #[test]
+    fn agents_never_see_once() {
+        let action: Action = serde_json::from_value(serde_json::json!({"kind": "run_job", "job": "seed", "slot": {"namespace": "p1", "uid": "u"}, "plan": {"images": {},
+            "spec": {"services": [{"name": "seed", "type": "job", "image": {"repository": "a"}, "hooks": ["after_deploy"], "once": true}]}}})).unwrap();
+        assert_eq!(serde_json::to_value(&action).unwrap()["plan"]["spec"]["services"][0]["once"], true);
+        assert!(serde_json::to_value(action.for_agent()).unwrap()["plan"]["spec"]["services"][0].get("once").is_none());
     }
 
     #[test]

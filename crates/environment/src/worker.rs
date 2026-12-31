@@ -2,7 +2,7 @@
 use crate::{DeployRequest, Engine, Scope, Trigger, agents::workload, blocked, is_online, renewing, shared_context, status::event, transition, variable_context};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use veyra_agent_protocol::{Action, Outcome, Plan, Slot, Source, Step, StepStatus};
+use veyra_agent_protocol::{AFTER_DEPLOY, Action, Outcome, Plan, Slot, Source, Step, StepStatus};
 use veyra_core::{
     Error,
     crypto::sha256_hex,
@@ -314,12 +314,30 @@ impl Engine {
         }
         self.advance(w, "deploying").await?;
         let expires_at = self.expiry(w).await?;
+        let mut done = self.done_once(w.env.id, spec).await.stage(FAILED)?;
         let action = match w.deployment.trigger.as_str() {
             "start" => Action::Start { slot, plan, expires_at },
-            "retry" => Action::Apply { done: self.done_before(w, &plan).await.stage(FAILED)?, slot, plan, expires_at },
-            _ => Action::Apply { slot, plan, expires_at, done: Vec::new() },
+            "retry" => {
+                done.extend(self.done_before(w, &plan).await.stage(FAILED)?);
+                Action::Apply { slot, plan, expires_at, done }
+            }
+            _ => Action::Apply { slot, plan, expires_at, done },
         };
         self.carried_out(w, &action, 1800).await
+    }
+
+    /// Jobs to run once that have ended well here, whatever has become of their definition since.
+    async fn done_once(&self, env: Uuid, spec: &Spec) -> Result<Vec<(String, String)>> {
+        let done: Option<Vec<String>> = sqlx::query_scalar("select jobs_done from namespace_leases where environment_id = $1 and released_at is null")
+            .bind(env).fetch_optional(&self.db).await?;
+        let done = done.unwrap_or_default();
+        Ok(spec.services.iter().filter_map(|s| match s {
+            Service::Job(j) if j.once && done.contains(&j.name) => {
+                let stage = spec.stages.iter().find(|s| s.services.contains(&j.name)).map_or(AFTER_DEPLOY, |s| &s.name);
+                Some((stage.to_owned(), j.name.clone()))
+            }
+            _ => None,
+        }).collect())
     }
 
     /// Jobs that ended well in the deployment before this one, and would do the same now.

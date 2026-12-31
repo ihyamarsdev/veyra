@@ -148,7 +148,7 @@ impl Run<'_> {
         let skip = |t: &Task| matches!(t.work, Work::Job(..)) && done.iter().any(|(stage, service)| stage == t.stage && service == t.service);
         let told = |mut steps: Vec<Step>| {
             for s in steps.iter_mut().filter(|s| s.status == StepStatus::Succeeded && done.iter().any(|(stage, service)| *stage == s.stage && *service == s.service)) {
-                s.message = "Not run again, as it succeeded in the deployment before.".into();
+                s.message = "Not run again, as it already succeeded.".into();
             }
             note(steps)
         };

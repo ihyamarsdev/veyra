@@ -103,6 +103,7 @@ The image is tagged with the version, for example `postgres:17` or `redis:8`. Co
 | Field | Default | Notes |
 |---|---|---|
 | `hooks` | required | When it runs, see below |
+| `once` | `false` | `true`: not run again in an environment where it succeeded, see [Test data](#test-data) |
 | `timeout` | `10m` | 1 second to 30 minutes |
 | `retries` | `0` | At most 10 |
 | `on_failure` | `stop` | `continue`: the deployment goes on even if the job fails |
@@ -116,6 +117,22 @@ The image is tagged with the version, for example `postgres:17` or `redis:8`. Co
 | `before_delete` | Before the environment is deleted, also when its time is up |
 
 **A migration must be safe to run twice.** Every deployment runs `before_deploy` again. Only **Retry** skips jobs that succeeded, as long as their image and definition are the same.
+
+### Test data
+
+A job with `"once": true` fills a new environment's database and leaves it alone afterwards. Give it `before_deploy` or `after_deploy` as its only hook, and let it wait for the migration:
+
+```json
+{
+  "type": "job", "name": "seed", "image": {"from": "web"}, "command": ["/app/seed"],
+  "hooks": ["before_deploy"], "once": true, "exclusive": "postgres", "depends_on": ["migrate"],
+  "variables": [{"key": "DATABASE_URL", "alias": "services.postgres.connection_url"}]
+}
+```
+
+- Until it has succeeded, every deployment tries it again. It should therefore clean up, or do its work in one transaction.
+- Afterwards it is skipped, also when its command or image has changed. Run it by hand from the environment to have it again.
+- If the environment's data was lost in the cluster, the next deployment runs it again.
 
 ### Images
 

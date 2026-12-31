@@ -400,6 +400,7 @@ async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid
                     FromAgent::Progress { operation_id, steps } => {
                         sqlx::query("update agent_operations set progress = $3 where id = $1 and cluster_id = $2 and status in ('sent', 'acknowledged')")
                             .bind(operation_id).bind(cluster).bind(Db(&steps)).execute(app.db()).await?;
+                        done_once(app, cluster, operation_id).await?;
                     }
                     FromAgent::Result { operation_id, outcome } => settle(app, cluster, operation_id, &outcome).await?,
                 }
@@ -424,6 +425,26 @@ async fn settle(app: &App, cluster: Uuid, id: Uuid, outcome: &Outcome) -> anyhow
     .bind(id)
     .bind(cluster)
     .bind(Db(outcome))
+    .execute(app.db())
+    .await?;
+    done_once(app, cluster, id).await
+}
+
+/// Remembers which jobs that run once have done so. Progress may get lost, but a deployment that
+/// ended well also ran every job whose failure would have stopped it.
+async fn done_once(app: &App, cluster: Uuid, operation: Uuid) -> anyhow::Result<()> {
+    sqlx::query(
+        "with ran as (
+             select o.environment_id, s ->> 'name' as job from agent_operations o cross join jsonb_array_elements(o.payload -> 'plan' -> 'spec' -> 'services') s
+             where o.id = $1 and o.cluster_id = $2 and (s ->> 'once')::boolean and (
+                 o.progress @> jsonb_build_array(jsonb_build_object('service', s ->> 'name', 'status', 'succeeded'))
+                 or o.outcome ->> 'outcome' = 'done' and (o.action = 'run_job' and o.payload ->> 'job' = s ->> 'name'
+                     or o.action = 'apply' and s ->> 'on_failure' is distinct from 'continue')))
+         update namespace_leases l set jobs_done = array(select unnest(l.jobs_done) union select job from ran)
+         where l.released_at is null and l.environment_id in (select environment_id from ran) and not l.jobs_done @> array(select job from ran)",
+    )
+    .bind(operation)
+    .bind(cluster)
     .execute(app.db())
     .await?;
     Ok(())
