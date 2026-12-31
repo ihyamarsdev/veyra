@@ -1460,6 +1460,35 @@ async fn parameters_of_a_blueprint() {
     assert!(sent["plan"]["spec"].get("parameters").is_none(), "{}", sent["plan"]["spec"]);
 }
 
+/// Replicas and resources of one environment, checked like the blueprint's and kept in its spec.
+#[tokio::test(flavor = "multi_thread")]
+async fn sizes_of_an_environment() {
+    let p = Platform::start().await;
+    let s = p.seed().await;
+    let spec = json!({"services": [
+        {"name": "db", "type": "database", "engine": "postgresql", "version": "17", "storage": {"size": "1Gi"}},
+        {"name": "web", "type": "container", "image": {"repository": "web", "tag": "v1"}, "port": 80, "exposure": "public", "resources": {"limits": {"cpu": "500m"}}}],
+        "stages": [{"name": "All", "services": ["db", "web"]}]});
+    let b = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": "sized", "name": "Sized", "application_id": s.app, "spec": spec})).await);
+    s.owner.post(&format!("/blueprints/{b}/publish"), json!({"draft_revision": 1})).await;
+    behind_an_agent(&p, &s).await;
+    let path = format!("/blueprints/{b}/clone");
+    let send = async |body: Value| { let (code, v) = s.owner.send(Method::POST, &path, body).await; (code, v["error"]["message"].as_str().unwrap_or_default().to_owned(), v) };
+    for (sizes, says) in [
+        (json!({"db": {"replicas": 2}}), "only a container has replicas"),
+        (json!({"web": {"replicas": 0}}), "replicas are 1 to 50"),
+        (json!({"web": {"resources": {"requests": {"cpu": "2"}}}}), "larger than its limit"),
+        (json!({"api": {"replicas": 2}}), "no service api"),
+    ] {
+        let (code, why, _) = send(json!({"name": "a", "deploy": false, "sizes": sizes})).await;
+        assert!(code == 422 && why.contains(says), "{sizes}: {code} {why}");
+    }
+    let (code, why, one) = send(json!({"name": "one", "deploy": false, "sizes": {"web": {"replicas": 2, "resources": {"requests": {"memory": "256Mi"}}}}})).await;
+    assert_eq!(code, 201, "{why}");
+    let kept: Value = sqlx::query_scalar("select spec::jsonb -> 'services' -> 1 from environments where id = $1::uuid").bind(id(&one)).fetch_one(&p.db).await.unwrap();
+    assert_eq!((&kept["replicas"], &kept["resources"]), (&json!(2), &json!({"requests": {"memory": "256Mi"}, "limits": {"cpu": "500m"}})));
+}
+
 /// What a clone gets, and what is refused, without anything running.
 #[tokio::test(flavor = "multi_thread")]
 async fn cloning_a_blueprint() {

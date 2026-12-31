@@ -112,6 +112,9 @@ veyra cluster list
 | `--secret-from-env` | `API_TOKEN` | Reads the value from the environment variable and stores it as a secret |
 | `--param` | `LOG_LEVEL=debug` | A value for one of the blueprint's [parameters](blueprints.md#parameters). Can be repeated |
 | `--param-from-env` | `STRIPE_KEY` | Reads a parameter's value from the environment variable of that name, for secret ones |
+| `--replicas` | `web=2` | Replicas of a container, within what the cluster allows |
+| `--cpu` | `web=250m/1` | CPU request and limit of a service. One value is both |
+| `--memory` | `web=256Mi/1Gi` | Memory request and limit of a service. One value is both |
 
 These changes stay for later deployments.
 

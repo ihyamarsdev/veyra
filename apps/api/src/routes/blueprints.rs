@@ -11,7 +11,7 @@ use veyra_core::{
     spec::{Finding, Severity, Spec},
 };
 use veyra_database::{Blueprint, BlueprintVersion, Environment, audit, fetch};
-use veyra_environment::{CloneRequest, ImageChoice, Overrides, VariableChoice};
+use veyra_environment::{CloneRequest, ImageChoice, Overrides, SizeChoice, VariableChoice};
 use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -355,6 +355,9 @@ struct NewClone {
     /// Values of the blueprint's parameters, by name. Kept for later deployments.
     #[serde(default)]
     parameters: BTreeMap<String, String>,
+    /// Replicas and resources by service, instead of the blueprint's. Kept for later deployments.
+    #[serde(default)]
+    sizes: BTreeMap<String, SizeChoice>,
     /// Without it the environment waits, and holds no namespace, until its first deployment.
     #[serde(default = "yes")]
     deploy: bool,
@@ -375,7 +378,7 @@ async fn clone(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Jso
         name: c.name,
         branch: c.branch,
         commit: c.commit_sha,
-        overrides: Overrides { images: c.images, variables: c.variables, parameters: c.parameters, domain: c.domain },
+        overrides: Overrides { images: c.images, variables: c.variables, parameters: c.parameters, sizes: c.sizes, domain: c.domain },
         ttl: c.ttl,
         deploy: c.deploy,
         actor: caller.name.clone(),

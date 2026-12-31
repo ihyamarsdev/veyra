@@ -17,6 +17,7 @@ Click **New environment** on the Overview or under Environments.
 | **Address** | Another name in front of the preview domain |
 | **Keep it for** | How long it lives, for example `4h`, `24h` or `7d` |
 | **Variables that differ** | Variables with another value than in the blueprint, for this environment only |
+| **Size** | Replicas, CPU and memory of a service, for this environment only. Empty means what the blueprint says |
 | **Deploy now** | When off, the environment takes no place in the cluster until you deploy it |
 
 You seldom create one for a pull request or branch by hand, because the [GitHub workflow](ci.md) does that.

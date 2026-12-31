@@ -10,7 +10,7 @@ use veyra_core::{
     naming,
     policy::{Policy, Ttl},
     resolve::{self, DATABASE_PASSWORD, PARAMETERS, Pairs},
-    spec::{Container, Hook, MAX_VALUE, Service, Severity, Spec, Variable},
+    spec::{Container, Hook, MAX_VALUE, Resources, Service, Severity, Spec, Variable},
 };
 use veyra_database::{Blueprint, Cluster, Environment, RegistryConnection, audit, fetch};
 use serde::Deserialize;
@@ -43,6 +43,17 @@ pub struct VariableChoice {
     pub secret: bool,
 }
 
+/// How many and how large, for one service of one environment. What is left out stays as the blueprint says.
+#[derive(Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SizeChoice {
+    /// Containers only. Still within what the cluster allows.
+    pub replicas: Option<u32>,
+    /// Only the amounts given are replaced. Their sum must fit a namespace of the cluster.
+    #[serde(default)]
+    pub resources: Resources,
+}
+
 /// What a new environment does differently from its blueprint. Kept for later deployments.
 #[derive(Clone, Default)]
 pub struct Overrides {
@@ -50,13 +61,15 @@ pub struct Overrides {
     pub variables: Vec<VariableChoice>,
     /// Values of the blueprint's parameters, by name.
     pub parameters: BTreeMap<String, String>,
+    /// Replicas and resources, by service.
+    pub sizes: BTreeMap<String, SizeChoice>,
     /// One label or a whole host under the cluster's domain.
     pub domain: Option<String>,
 }
 
 impl Overrides {
     fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.variables.is_empty() && self.parameters.is_empty() && self.domain.is_none()
+        self.images.is_empty() && self.variables.is_empty() && self.parameters.is_empty() && self.sizes.is_empty() && self.domain.is_none()
     }
 
     /// The image a pipeline pushed, for the service people open, unless one was named.
@@ -135,6 +148,15 @@ fn apply(spec: &mut Spec, o: Overrides) -> veyra_core::Result<Vec<(String, Strin
         } else {
             variables.push(Variable { key: v.key, value: Some(v.value), ..Default::default() });
         }
+    }
+    for (name, size) in o.sizes {
+        let s = spec.services.iter_mut().find(|s| s.name() == name).ok_or_else(|| Error::invalid(format!("there is no service {name}")))?;
+        match (&mut *s, size.replicas) {
+            (Service::Container(c), Some(n)) => c.replicas = n,
+            (_, Some(_)) => return Err(Error::invalid(format!("only a container has replicas, and {name} is not one"))),
+            (_, None) => {}
+        }
+        s.resources_mut().overlay(&size.resources);
     }
     for (name, value) in o.parameters {
         let p = spec.parameters.iter_mut().find(|p| p.name == name).ok_or_else(|| Error::invalid(format!("the blueprint has no parameter {name}")))?;
@@ -603,6 +625,7 @@ async fn reserve(tx: &mut PgConnection, env: Uuid, service: &str, host: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn overrides_reach_the_spec_and_secrets_do_not() {
@@ -651,5 +674,33 @@ mod tests {
         assert_eq!(complete(&s, &secrets).unwrap_err().to_string(), Error::invalid("give values for parameters LEVEL, TOKEN").to_string());
         assert!(apply(&mut spec(), given(&[("LEVEL", "trace")])).unwrap_err().to_string().contains("one of debug, info"));
         assert!(apply(&mut spec(), given(&[("GONE", "x")])).unwrap_err().to_string().contains("no parameter GONE"));
+    }
+
+    #[test]
+    fn sizes_replace_only_what_is_given() {
+        let spec = || -> Spec { serde_json::from_value(json!({"services": [
+            {"name": "db", "type": "database", "engine": "postgresql", "version": "17", "storage": {"size": "1Gi"}},
+            {"name": "web", "type": "container", "image": {"repository": "web"}, "port": 80, "resources": {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "500m"}}},
+            {"name": "job", "type": "job", "image": {"from": "web"}, "hooks": ["before_deploy"]}]})).unwrap() };
+        let size = |v: Value| -> SizeChoice { serde_json::from_value(v).unwrap() };
+        let mut s = spec();
+        apply(&mut s, Overrides { sizes: [
+            ("web".to_owned(), size(json!({"replicas": 2, "resources": {"limits": {"cpu": "1", "memory": "1Gi"}}}))),
+            ("db".to_owned(), size(json!({"resources": {"requests": {"memory": "256Mi"}}}))),
+        ].into(), ..Default::default() }).unwrap();
+        let text = serde_json::to_value(&s).unwrap();
+        assert_eq!(text["services"][1]["replicas"], 2);
+        assert_eq!(text["services"][1]["resources"], json!({"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "1000m", "memory": "1Gi"}}));
+        assert_eq!(text["services"][0]["resources"], json!({"requests": {"memory": "256Mi"}}));
+        for (name, v, says) in [("job", json!({"replicas": 2}), "only a container"), ("gone", json!({}), "no service gone")] {
+            let e = apply(&mut spec(), Overrides { sizes: [(name.to_owned(), size(v))].into(), ..Default::default() }).unwrap_err();
+            assert!(e.to_string().contains(says), "{e}");
+        }
+        // What the blueprint's checks refuse is refused here too, when the result is checked.
+        let mut s = spec();
+        apply(&mut s, Overrides { sizes: [("web".to_owned(), size(json!({"replicas": 99, "resources": {"requests": {"cpu": "2"}}})))].into(), ..Default::default() }).unwrap();
+        let found: Vec<String> = s.check().into_iter().filter(|f| f.severity == Severity::Error).map(|f| f.message).collect();
+        assert!(found.iter().any(|m| m.contains("replicas are 1 to 50")) && found.iter().any(|m| m.contains("larger than its limit")), "{found:?}");
+        assert!(serde_json::from_value::<SizeChoice>(json!({"replica": 2})).is_err(), "a typo is refused");
     }
 }

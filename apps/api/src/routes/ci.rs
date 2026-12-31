@@ -14,7 +14,7 @@ use veyra_core::{
     policy::{Policy, Ttl, glob_match, validate_glob},
 };
 use veyra_database::{Application, Environment, audit};
-use veyra_environment::{DeployRequest, ImageChoice, Overrides, Source, Trigger, VariableChoice};
+use veyra_environment::{DeployRequest, ImageChoice, Overrides, SizeChoice, Source, Trigger, VariableChoice};
 use veyra_rbac::{self as rbac, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -145,6 +145,9 @@ struct DeployBody {
     /// Values of the blueprint's parameters, by name. Kept for later deployments.
     #[serde(default)]
     parameters: BTreeMap<String, String>,
+    /// Replicas and resources by service, instead of the blueprint's. Kept for later deployments.
+    #[serde(default)]
+    sizes: BTreeMap<String, SizeChoice>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -208,7 +211,7 @@ async fn deploy(State(app): State<App>, caller: Caller, Json(b): Json<DeployBody
         max_ttl: ci.and_then(|c| c.max_ttl),
         policy: Policy::default(),
         blueprint: b.blueprint.filter(|s| !s.is_empty()),
-        overrides: Overrides { images: b.images, variables: b.variables, parameters: b.parameters, domain: b.domain.filter(|d| !d.is_empty()) },
+        overrides: Overrides { images: b.images, variables: b.variables, parameters: b.parameters, sizes: b.sizes, domain: b.domain.filter(|d| !d.is_empty()) },
         variables: BTreeMap::new(),
         actor: caller.name.clone(),
         at: None,
@@ -330,6 +333,9 @@ struct RedeployBody {
     /// Values of the blueprint's parameters, by name. Kept for later deployments.
     #[serde(default)]
     parameters: BTreeMap<String, String>,
+    /// Replicas and resources by service, instead of the blueprint's. Kept for later deployments.
+    #[serde(default)]
+    sizes: BTreeMap<String, SizeChoice>,
     /// After a failure or a cancel: without the jobs that had already succeeded.
     #[serde(default)]
     retry: bool,
@@ -340,7 +346,7 @@ struct RedeployBody {
 async fn redeploy(State(app): State<App>, caller: Caller, Json(b): Json<RedeployBody>) -> Result<(StatusCode, Json<CiEnvironment>)> {
     let env = mine(&app, &caller, &b.selector, rbac::ENV_DEPLOY).await?;
     super::check_use(&app, &caller, env.application_id, &environment_target(&env)).await?;
-    let overrides = Overrides { images: b.images, variables: b.variables, parameters: b.parameters, domain: None };
+    let overrides = Overrides { images: b.images, variables: b.variables, parameters: b.parameters, sizes: b.sizes, domain: None };
     if b.retry {
         app.engine.retry(env.id, overrides, &caller.name, caller.request_id).await?;
     } else {

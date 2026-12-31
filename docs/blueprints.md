@@ -59,6 +59,8 @@ A shop with PostgreSQL, a mock service, a migration and an application that can 
 
 `web` names no tag, so it uses the commit being deployed. `migrate` uses the same image as `web`. Each new environment may choose another `LOG_LEVEL`.
 
+One environment can run with other replicas, CPU or memory than its blueprint says, chosen under **Size** when it is made or with `--replicas`, `--cpu` and `--memory` later. The same checks and the cluster's limits apply.
+
 ## Services
 
 For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starting with a letter. At most 20 services, one of which may be a database.

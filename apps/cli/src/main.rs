@@ -156,6 +156,15 @@ struct Changes {
     /// NAME of a parameter whose value is read from the environment variable NAME, for secret ones
     #[arg(long = "param-from-env", value_name = "NAME")]
     parameters_from_env: Vec<String>,
+    /// SERVICE=N replicas of a container, within what the cluster allows
+    #[arg(long = "replicas", value_name = "SERVICE=N")]
+    replicas: Vec<String>,
+    /// SERVICE=REQUEST[/LIMIT] of CPU, such as web=250m/1. One value is both
+    #[arg(long = "cpu", value_name = "SERVICE=AMOUNT")]
+    cpu: Vec<String>,
+    /// SERVICE=REQUEST[/LIMIT] of memory, such as web=256Mi/1Gi. One value is both
+    #[arg(long = "memory", value_name = "SERVICE=AMOUNT")]
+    memory: Vec<String>,
 }
 
 #[derive(Args)]
@@ -212,7 +221,7 @@ enum Environment {
         /// Digest of the image just pushed, for the service people open
         #[arg(long)]
         image_digest: Option<String>,
-        /// Run what it already has again, changed only by --image, --var, --alias, --secret-from-env and --param
+        /// Run what it already has again, changed only by --image, --var, --alias, --secret-from-env, --param and the sizes
         #[arg(long, conflicts_with_all = ["commit", "blueprint", "ttl", "domain", "image_digest"])]
         redeploy: bool,
         #[command(flatten)]
@@ -368,10 +377,26 @@ fn changes(c: &Changes) -> Result<Map<String, Value>> {
         let Ok(value) = env::var(name) else { return usage(format!("--param-from-env {name}: there is no such environment variable")) };
         parameters.insert(name.into(), value.into());
     }
+    let mut sizes = Map::new();
+    for g in &c.replicas {
+        let Some((service, n)) = g.split_once('=').and_then(|(s, n)| Some((s, n.parse::<u32>().ok()?))) else { return usage(format!("--replicas {g}: expected SERVICE=N")) };
+        sizes.entry(service).or_insert_with(|| json!({}))["replicas"] = n.into();
+    }
+    for (given, flag, kind) in [(&c.cpu, "--cpu", "cpu"), (&c.memory, "--memory", "memory")] {
+        for g in given {
+            let Some((service, amounts)) = g.split_once('=').filter(|(s, a)| !s.is_empty() && !a.is_empty()) else { return usage(format!("{flag} {g}: expected SERVICE=REQUEST[/LIMIT]")) };
+            let (request, limit) = amounts.split_once('/').unwrap_or((amounts, amounts));
+            let size = sizes.entry(service).or_insert_with(|| json!({}));
+            size["resources"]["requests"][kind] = request.into();
+            size["resources"]["limits"][kind] = limit.into();
+        }
+    }
     let mut out = Map::from_iter([("images".into(), images.into()), ("variables".into(), variables.into())]);
-    // Left out when empty, so that servers from before parameters still take the request.
-    if !parameters.is_empty() {
-        out.insert("parameters".into(), parameters.into());
+    // Left out when empty, so that servers from before them still take the request.
+    for (key, value) in [("parameters", parameters), ("sizes", sizes)] {
+        if !value.is_empty() {
+            out.insert(key.into(), value.into());
+        }
     }
     Ok(out)
 }
@@ -923,6 +948,13 @@ mod tests {
         assert_eq!(p(&["LEVEL=debug", "URL=a=b"]).unwrap()["parameters"], json!({"LEVEL": "debug", "URL": "a=b"}));
         assert!(p(&["LEVEL"]).is_err() && p(&["=x"]).is_err());
         assert_eq!(with(json!({"name": "a"}), p(&[]).unwrap()), json!({"name": "a", "images": {}, "variables": []}));
+
+        let sized = |replicas: &[&str], cpu: &[&str], memory: &[&str]| changes(&Changes { replicas: own(replicas), cpu: own(cpu), memory: own(memory), ..Default::default() });
+        assert_eq!(sized(&["web=2"], &["web=250m/1"], &["web=1Gi", "db=512Mi/2Gi"]).unwrap()["sizes"], json!({
+            "web": {"replicas": 2, "resources": {"requests": {"cpu": "250m", "memory": "1Gi"}, "limits": {"cpu": "1", "memory": "1Gi"}}},
+            "db": {"resources": {"requests": {"memory": "512Mi"}, "limits": {"memory": "2Gi"}}},
+        }));
+        assert!(sized(&["web=two"], &[], &[]).is_err() && sized(&[], &["web"], &[]).is_err() && sized(&[], &[], &["=1Gi"]).is_err());
     }
 
     #[test]

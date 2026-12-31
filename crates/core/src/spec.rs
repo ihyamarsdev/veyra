@@ -292,6 +292,16 @@ pub struct Resources {
     #[serde(skip_serializing_if = "unset")]
     pub limits: Amounts,
 }
+
+impl Resources {
+    /// Takes every amount that `other` sets, and keeps the rest.
+    pub fn overlay(&mut self, other: &Resources) {
+        for (mine, theirs) in [(&mut self.requests, &other.requests), (&mut self.limits, &other.limits)] {
+            mine.cpu = theirs.cpu.or(mine.cpu);
+            mine.memory = theirs.memory.or(mine.memory);
+        }
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Amounts {
@@ -406,6 +416,13 @@ impl Service {
             Self::Container(c) => &c.variables,
             Self::Database(_) => &[],
             Self::Job(j) => &j.variables,
+        }
+    }
+    pub fn resources_mut(&mut self) -> &mut Resources {
+        match self {
+            Self::Container(c) => &mut c.resources,
+            Self::Database(d) => &mut d.resources,
+            Self::Job(j) => &mut j.resources,
         }
     }
     fn resources(&self) -> &Resources {

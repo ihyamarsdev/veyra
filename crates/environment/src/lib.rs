@@ -12,7 +12,7 @@ mod worker;
 pub use announce::{EVENTS, Outside, channel_context};
 pub use agents::{blocked, is_online, renewing};
 pub use keys::Renewed;
-pub use blueprint::{CloneRequest, ImageChoice, Overrides, VariableChoice};
+pub use blueprint::{CloneRequest, ImageChoice, Overrides, SizeChoice, VariableChoice};
 pub use status::{ACTIVE, transition};
 pub use worker::Registry;
 
