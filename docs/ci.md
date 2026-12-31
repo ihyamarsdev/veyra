@@ -54,6 +54,8 @@ veyra auth login          # opens a page to approve a code; lasts 30 days
 veyra environment list
 ```
 
+The command and Terraform both read `VEYRA_TOKEN`, but **an organization's token (`veyo_`) does not work for the command**, which then says `this operation needs a signed-in user`. Run `unset VEYRA_TOKEN` first, or use another terminal.
+
 ### Environments
 
 ```sh
@@ -172,7 +174,7 @@ curl -sS https://veyra.example.com/api/v1/ci/environments/deploy \
 The [Veyra provider](https://github.com/ihyamarsdev/terraform-provider-veyra) describes projects, applications, variables and blueprints with Terraform or OpenTofu. Environments stay with branches and pull requests.
 
 1. Make a token under **Access → Tokens**. It needs Veyra 0.2.0 or newer.
-2. Set `VEYRA_API_URL`, `VEYRA_TOKEN` and `VEYRA_ORGANIZATION_ID`.
+2. Copy the three lines that appear into a terminal. They set `VEYRA_API_URL`, `VEYRA_ORGANIZATION_ID` and `VEYRA_TOKEN`. Veyra 0.2.0 only shows the token; there, `/api/v1/organizations` in your browser shows the ID.
 3. Name the provider as `ihyamarsdev/veyra`. [Its page in the Terraform Registry](https://registry.terraform.io/providers/ihyamarsdev/veyra) lists what each resource takes.
 
 Terraform keeps the values of variables in its state, secret or not. Set secrets that may not be there in Veyra, or read them from Doppler.

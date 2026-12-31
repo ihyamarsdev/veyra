@@ -1,6 +1,33 @@
 # Getting started
 
-There are two ways to try Veyra on your own computer. The **demo** comes filled, ready to click around in. A **local installation** starts empty and suits working on Veyra itself.
+There are three ways to run Veyra on your own computer:
+
+| | Starts | Needs | Suits |
+|---|---|---|---|
+| [Installer](#installer) | Empty | Docker | Using Veyra |
+| [Demo](#demo) | Filled, with an emulated EKS cluster | Linux and [a few tools](#demo) | Clicking around |
+| [From source](#from-source) | Empty | Rust, Node and Docker | Working on Veyra itself |
+
+## Installer
+
+For macOS and Linux with Docker:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh -s -- web
+```
+
+1. Open the link it prints and create the first account. Whoever has that link can take over, so do not share it.
+2. Create an organization. You become its Owner.
+3. The Overview walks you through the next steps: add a [cluster](clusters.md), create a project, and add an application.
+
+If port 8080 is taken, choose another with `| VEYRA_PORT=8090 sh -s -- web`. How to upgrade, stop or remove it is in [Installation and settings](configuration.md#on-one-computer-with-docker).
+
+The `veyra` command is installed separately:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ihyamarsdev/veyra/main/install.sh | sh
+veyra --api-url http://localhost:8080 auth login
+```
 
 ## Demo
 
@@ -24,7 +51,7 @@ The demo keeps its data in memory. After a reboot, run `scripts/demo.sh` again; 
 4. Open **Blueprints → Full shop → Stages**, and drag a stage or a service to change the order.
 5. Delete your environment with the trash icon.
 
-## Local installation
+## From source
 
 You need Rust, Node and Docker, and a cluster if you want to deploy.
 
