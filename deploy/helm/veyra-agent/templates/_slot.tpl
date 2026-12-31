@@ -123,5 +123,15 @@ subjects:
   verbs: [get]
 {{- end }}
 {{- define "agent.peers" -}}
-{{ .Values.network.ingressPeers | default (list (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.gateway.namespace)))) | toJson }}
+{{- $ns := dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.gateway.namespace) -}}
+{{- $pods := dict "matchLabels" (dict "gateway.networking.k8s.io/gateway-name" .Values.gateway.name) -}}
+{{- $peers := .Values.network.ingressPeers | default (list (dict "namespaceSelector" $ns "podSelector" $pods)) -}}
+{{- if eq .Values.verification.profile "strict" -}}
+{{- range $peers -}}
+{{- if not (and .namespaceSelector .namespaceSelector.matchLabels (index .namespaceSelector.matchLabels "kubernetes.io/metadata.name") .podSelector .podSelector.matchLabels) -}}
+{{- fail "strict ingress peers require a named namespace and gateway Pod matchLabels" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $peers -}}
 {{- end }}

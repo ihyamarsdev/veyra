@@ -43,6 +43,7 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(register))
         .routes(routes!(new_token))
         .routes(routes!(enroll))
+        .routes(routes!(rotate_agent))
         .routes(routes!(health))
         .routes(routes!(verify))
         .routes(routes!(list_assignments, assign))
@@ -52,6 +53,7 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(add_namespace))
         .routes(routes!(remove_namespace, set_quota))
         .routes(routes!(disconnect))
+        .routes(routes!(revoke_agent))
 }
 
 /// Outside the request limiter and the JSON body limit: one long-lived upgrade per cluster.
@@ -274,11 +276,58 @@ async fn new_token(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>)
     let c = agent_cluster(&app, id).await?;
     admin(&app, &caller, c.organization_id, rbac::CLUSTER_PAIR)?;
     let mut tx = app.db().begin().await?;
+    sqlx::query("select id from clusters where id = $1 for update").bind(id).execute(&mut *tx).await?;
     let enrollment_token = issue(&mut tx, id).await?;
     audit(&mut tx, c.organization_id, &caller.name, "cluster.pair", ("cluster", id), json!({"name": c.name})).await?;
     tx.commit().await?;
     let expires_at = Utc::now() + chrono::Duration::hours(TOKEN_HOURS.into());
     Ok((StatusCode::CREATED, Json(Token { enrollment_token, expires_at })))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct RotateAgent {
+    cluster_id: Uuid,
+    credential: String,
+}
+
+/// Replaces the live credential; a retry with the already-installed replacement is harmless.
+#[utoipa::path(post, path = "/agent/rotate", responses((status = 204)))]
+async fn rotate_agent(State(app): State<App>, headers: HeaderMap, Json(b): Json<RotateAgent>) -> Result<StatusCode> {
+    let current = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ")).ok_or(Error::Unauthorized)?;
+    if b.credential.len() < 40 || b.credential.len() > 200 {
+        return Err(Error::invalid("credential is too short").into());
+    }
+    let old_hash = sha256_hex(current);
+    let new_hash = sha256_hex(&b.credential);
+    if old_hash == new_hash {
+        return Err(Error::invalid("replacement credential must differ").into());
+    }
+    let mut tx = app.db().begin().await?;
+    sqlx::query("select id from clusters where id = $1 for update").bind(b.cluster_id).execute(&mut *tx).await?;
+    let changed = sqlx::query(
+        "update agent_identities set credential_hash = $3, created_at = now(), connection_id = null
+         where cluster_id = $1 and credential_hash = $2
+           and exists (select 1 from clusters c where c.id = $1 and c.deleted_at is null)",
+    )
+    .bind(b.cluster_id).bind(&old_hash).bind(&new_hash).execute(&mut *tx).await?;
+    if changed.rows_affected() == 0 {
+        let retry: bool = sqlx::query_scalar(
+            "select exists (select 1 from agent_identities i join clusters c on c.id = i.cluster_id
+             where i.cluster_id = $1 and i.credential_hash = $2 and c.deleted_at is null)",
+        ).bind(b.cluster_id).bind(&new_hash).fetch_one(&mut *tx).await?;
+        if !retry {
+            return Err(Error::Unauthorized.into());
+        }
+    } else {
+        let (organization, name): (Uuid, String) = sqlx::query_as("select organization_id, name from clusters where id = $1")
+            .bind(b.cluster_id).fetch_one(&mut *tx).await?;
+        // A retry of the old enrollment must never restore the retired credential.
+        sqlx::query("delete from enrollment_tokens where cluster_id = $1 and used_at is not null")
+            .bind(b.cluster_id).execute(&mut *tx).await?;
+        audit(&mut tx, organization, "agent", "cluster.rotate", ("cluster", b.cluster_id), json!({"name": name})).await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -301,6 +350,11 @@ async fn enroll(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAdd
     }
     let credential = sha256_hex(&b.credential);
     let mut tx = app.db().begin().await?;
+    let active: Option<Uuid> = sqlx::query_scalar("select id from clusters where id = $1 and deleted_at is null and draining_at is null for update")
+        .bind(b.cluster_id).fetch_optional(&mut *tx).await?;
+    if active.is_none() {
+        return Err(Error::forbidden("the enrollment token is not valid for this cluster").into());
+    }
     let used = sqlx::query(
         "update enrollment_tokens t set used_at = coalesce(used_at, now()), used_by_hash = $3 from clusters c
          where t.token_hash = $1 and t.cluster_id = $2 and c.id = t.cluster_id and c.deleted_at is null and c.draining_at is null
@@ -334,27 +388,35 @@ async fn enroll(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAdd
 /// The agent's outbound connection.
 async fn connect(State(app): State<App>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
     let credential = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ")).ok_or(Error::Unauthorized)?;
+    let credential_hash = sha256_hex(credential);
     let cluster: Option<Uuid> = sqlx::query_scalar(
         "select c.id from agent_identities i join clusters c on c.id = i.cluster_id where i.credential_hash = $1 and c.deleted_at is null",
     )
-    .bind(sha256_hex(credential))
+    .bind(&credential_hash)
     .fetch_optional(app.db())
     .await?;
     let cluster = cluster.ok_or(Error::Unauthorized)?;
     Ok(ws.max_message_size(2 << 20).on_upgrade(move |socket| async move {
         let connection = Uuid::new_v4();
-        match serve(&app, socket, cluster, connection).await {
+        match serve(&app, socket, cluster, connection, credential_hash).await {
             Ok(why) => info!(%cluster, "agent connection closed: {why}"),
             Err(e) => warn!(%cluster, "agent connection failed: {e:#}"),
         }
     }))
 }
 
+async fn current(app: &App, cluster: Uuid, connection: Uuid) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "select exists (select 1 from agent_identities i join clusters c on c.id = i.cluster_id
+         where i.cluster_id = $1 and i.connection_id = $2 and c.deleted_at is null)",
+    ).bind(cluster).bind(connection).fetch_one(app.db()).await?)
+}
+
 async fn send(socket: &mut WebSocket, m: &ToAgent) -> anyhow::Result<()> {
     Ok(socket.send(Message::Text(serde_json::to_string(m)?.into())).await?)
 }
 
-async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid) -> anyhow::Result<&'static str> {
+async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid, credential_hash: String) -> anyhow::Result<&'static str> {
     let first = tokio::time::timeout(Duration::from_secs(15), socket.recv()).await?;
     let Some(Ok(Message::Text(text))) = first else { return Ok("no hello") };
     let FromAgent::Hello { protocol, agent_version, report } = serde_json::from_str(&text)? else { return Ok("no hello") };
@@ -365,12 +427,17 @@ async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid
         return Ok("the agent is configured for another cluster");
     }
     let mut tx = app.db().begin().await?;
-    sqlx::query("update agent_identities set connection_id = $2 where cluster_id = $1").bind(cluster).bind(connection).execute(&mut *tx).await?;
+    sqlx::query("select id from clusters where id = $1 for update").bind(cluster).execute(&mut *tx).await?;
+    let bound = sqlx::query("update agent_identities set connection_id = $2 where cluster_id = $1 and credential_hash = $3")
+        .bind(cluster).bind(connection).bind(&credential_hash).execute(&mut *tx).await?;
+    if bound.rows_affected() == 0 {
+        return Ok("revoked or replaced before hello");
+    }
     sqlx::query("update clusters set agent_version = $2 where id = $1").bind(cluster).bind(agent_version).execute(&mut *tx).await?;
     // Whatever drifted while the agent was away is looked at now.
     veyra_queue::enqueue(&mut tx, "reconcile", &format!("cluster:{cluster}"), json!({"cluster": cluster}), Uuid::new_v4(), Default::default()).await?;
     tx.commit().await?;
-    heard(app, cluster, &report).await?;
+    heard(app, cluster, connection, &report).await?;
     send(&mut socket, &ToAgent::Alive { time: Utc::now() }).await?;
     info!(%cluster, "agent connected");
 
@@ -379,6 +446,9 @@ async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid
     loop {
         tokio::select! {
             m = socket.recv() => {
+                if !current(app, cluster, connection).await? {
+                    return Ok("revoked or replaced");
+                }
                 let text = match m {
                     Some(Ok(Message::Text(t))) => t,
                     Some(Ok(Message::Close(_))) | None => return Ok("closed by the agent"),
@@ -390,7 +460,7 @@ async fn serve(app: &App, mut socket: WebSocket, cluster: Uuid, connection: Uuid
                     FromAgent::Heartbeat { report } => {
                         if report.cluster_id != cluster { return Ok("the agent changed its cluster"); }
                         last = tokio::time::Instant::now();
-                        heard(app, cluster, &report).await?;
+                        heard(app, cluster, connection, &report).await?;
                         send(&mut socket, &ToAgent::Alive { time: Utc::now() }).await?;
                     }
                     FromAgent::Ack { operation_id } => {
@@ -430,8 +500,12 @@ async fn settle(app: &App, cluster: Uuid, id: Uuid, outcome: &Outcome) -> anyhow
 }
 
 /// Stores what the agent reports. A changed configuration takes the cluster out of service until verified again.
-async fn heard(app: &App, cluster: Uuid, r: &Report) -> anyhow::Result<()> {
+async fn heard(app: &App, cluster: Uuid, connection: Uuid, r: &Report) -> anyhow::Result<()> {
     let mut tx = app.db().begin().await?;
+    // Serialize the report with revocation, including a hello already in flight.
+    sqlx::query("select id from clusters where id = $1 for update").bind(cluster).execute(&mut *tx).await?;
+    sqlx::query("select 1 from agent_identities where cluster_id = $1 and connection_id = $2")
+        .bind(cluster).bind(connection).fetch_one(&mut *tx).await?;
     sqlx::query(
         "update clusters set last_heartbeat_at = now(), report = $2, kubernetes_version = $3, preview_scheme = $4,
              status_message = case when preview_domain <> $5 then format('the agent is configured for the domain %s', $5::text) end,
@@ -542,15 +616,7 @@ struct Pending {
 /// Sends whatever this connection has not carried yet, which after a reconnect includes unfinished
 /// work. False once the connection is no longer the cluster's.
 async fn deliver(app: &App, socket: &mut WebSocket, cluster: Uuid, connection: Uuid, protocol: u32) -> anyhow::Result<bool> {
-    let current: bool = sqlx::query_scalar(
-        "select exists (select 1 from agent_identities i join clusters c on c.id = i.cluster_id
-         where i.cluster_id = $1 and i.connection_id = $2 and c.deleted_at is null)",
-    )
-    .bind(cluster)
-    .bind(connection)
-    .fetch_one(app.db())
-    .await?;
-    if !current {
+    if !current(app, cluster, connection).await? {
         return Ok(false);
     }
     let due: Vec<Pending> = sqlx::query_as(
@@ -587,6 +653,9 @@ async fn deliver(app: &App, socket: &mut WebSocket, cluster: Uuid, connection: U
             deadline: o.deadline,
             action,
         };
+        if !current(app, cluster, connection).await? {
+            return Ok(false);
+        }
         send(socket, &ToAgent::Operation(Box::new(operation))).await?;
     }
     Ok(true)
@@ -618,6 +687,10 @@ struct SlotView {
 
 #[derive(Serialize, ToSchema)]
 struct Health {
+    /// Time the persistent agent credential was last enrolled or rotated.
+    credential_rotated_at: Option<DateTime<Utc>>,
+    /// Age of the persistent agent credential in seconds.
+    credential_age_seconds: Option<i64>,
     /// Which namespaces can be made on request, if any.
     provision: Option<Value>,
     online: bool,
@@ -653,9 +726,12 @@ async fn health(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) ->
         .bind(id)
         .fetch_optional(app.db())
         .await?;
-    let enrolled = sqlx::query_scalar("select exists (select 1 from agent_identities where cluster_id = $1)").bind(id).fetch_one(app.db()).await?;
+    let credential_rotated_at: Option<DateTime<Utc>> = sqlx::query_scalar("select created_at from agent_identities where cluster_id = $1")
+        .bind(id).fetch_optional(app.db()).await?;
+    let credential_age_seconds = credential_rotated_at.map(|at| (Utc::now() - at).num_seconds().max(0));
+    let enrolled = credential_rotated_at.is_some();
     let provision = cluster.report.as_ref().map(|r| r["provision"].clone()).filter(|p| !p.is_null());
-    Ok(Json(Health { provision, online: is_online(&cluster), renewing: renewing(&cluster), cluster, slots, token_expires_at, enrolled }))
+    Ok(Json(Health { credential_rotated_at, credential_age_seconds, provision, online: is_online(&cluster), renewing: renewing(&cluster), cluster, slots, token_expires_at, enrolled }))
 }
 
 /// Queues the acceptance checks. The cluster takes deployments once all required ones pass.
@@ -899,6 +975,22 @@ struct Disconnect {
     /// Environments still being removed. Call again once there are none.
     remaining: i64,
     disconnected: bool,
+}
+
+/// Immediately invalidates the agent credential and any outstanding pairing token; workloads remain.
+#[utoipa::path(post, path = "/clusters/{id}/revoke", responses((status = 204)))]
+async fn revoke_agent(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    let c = agent_cluster(&app, id).await?;
+    admin(&app, &caller, c.organization_id, rbac::CLUSTER_DISCONNECT)?;
+    let mut tx = app.db().begin().await?;
+    sqlx::query("update clusters set status = 'disconnected', last_heartbeat_at = null, verified_fingerprint = null, verified_at = null,
+                 checks = '[]', status_message = 'agent credential revoked' where id = $1")
+        .bind(id).execute(&mut *tx).await?;
+    sqlx::query("delete from agent_identities where cluster_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("delete from enrollment_tokens where cluster_id = $1").bind(id).execute(&mut *tx).await?;
+    audit(&mut tx, c.organization_id, &caller.name, "cluster.revoke", ("cluster", id), json!({"name": c.name})).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Drains the cluster, then revokes its agent. The EKS cluster and everything Veyra did not create stay.

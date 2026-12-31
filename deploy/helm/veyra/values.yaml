@@ -2,8 +2,10 @@ image:
   repository: ghcr.io/ihyamarsdev/veyra
   digest: ""       # required: sha256:... from the signed release
 
-# Only DATABASE_URL, MASTER_KEY and (during rotation) MASTER_KEY_PREVIOUS.
+# Only MASTER_KEY and (during rotation) MASTER_KEY_PREVIOUS, for API and worker.
 existingSecret: veyra
+# Instead of the Secret, mount these files from an existing Secrets Store CSI provider.
+keySecretProviderClass: ""
 # GITHUB_APP_PRIVATE_KEY, used by API and worker when config.GITHUB_APP_ID is set.
 githubSecret: veyra-github
 
@@ -13,11 +15,12 @@ config: {}
 
 api:
   replicas: 2
-  # OIDC_CLIENT_SECRET, GITHUB_APP_CLIENT_SECRET and GITHUB_WEBHOOK_SECRET, if used.
+  # DATABASE_URL plus OIDC_CLIENT_SECRET, GITHUB_APP_CLIENT_SECRET and GITHUB_WEBHOOK_SECRET if used.
   existingSecret: veyra-api
+  serviceAccountAnnotations: {}
 worker:
   replicas: 2
-  # Only for static AWS credentials outside AWS. Prefer workload identity.
+  # DATABASE_URL, optional AUDIT_EXPORT_SECRET and any static AWS credentials. Prefer workload identity.
   existingSecret: veyra-worker
   concurrency: 8
   # The worker alone talks to AWS, to assume the ECR roles added in Veyra. For EKS with IRSA:
@@ -25,6 +28,7 @@ worker:
   # With EKS Pod Identity leave this empty, and associate the role with the account <release>-worker.
   serviceAccountAnnotations: {}
 scheduler:
+  existingSecret: veyra-scheduler  # DATABASE_URL only
   replicas: 1      # more are safe, only one works at a time
 
 metrics:

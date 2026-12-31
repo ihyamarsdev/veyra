@@ -1,3 +1,10 @@
+{{- if not (has .Values.verification.profile (list "standard" "strict")) }}{{ fail "verification.profile must be standard or strict" }}{{ end }}
+{{- if eq .Values.verification.profile "strict" }}
+{{- if not (and (hasPrefix "https://" .Values.veyra.url) (eq .Values.preview.scheme "https") .Values.verification.stagingEndpoints) }}
+{{- fail "strict verification requires HTTPS for Veyra and previews and at least one staging endpoint" }}
+{{- end }}
+{{- if .Values.extraEnv }}{{ fail "strict verification does not allow extraEnv overrides" }}{{ end }}
+{{- end }}
 {{- if lt (len .Values.pool.namespaces) 2 }}{{ fail "verification needs at least two pool namespaces" }}{{ end }}
 {{- if has .Release.Namespace .Values.pool.namespaces }}{{ fail "the agent's namespace cannot be in the pool" }}{{ end }}
 apiVersion: v1
@@ -60,6 +67,8 @@ spec:
             - {name: DATABASE_USER, value: {{ .Values.databases.runAsUser | quote }}}
             - {name: OFFLINE_CLEANUP, value: {{ .Values.offlineCleanup | quote }}}
             - {name: CANARY_IMAGE, value: {{ include "agent.image" . | quote }}}
+            - {name: VERIFICATION_PROFILE, value: {{ .Values.verification.profile | quote }}}
+            - {name: NETWORK_REVISION, value: {{ .Values.network | toJson | sha256sum | quote }}}
             - {name: STAGING_ENDPOINTS, value: {{ join "," .Values.verification.stagingEndpoints | quote }}}
             - {name: GATEWAY_ADDRESS, value: {{ .Values.verification.gatewayAddress | quote }}}
             {{- range $k, $v := .Values.extraEnv }}

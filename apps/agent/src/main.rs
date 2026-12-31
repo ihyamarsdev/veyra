@@ -26,6 +26,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 const IDENTITY: &str = "veyra-agent-identity";
+const ROTATE_AFTER_SECS: i64 = 30 * 24 * 60 * 60;
 /// A clock further off than this is not trusted to end anything alone.
 const MAX_SKEW_SECS: i64 = 60;
 
@@ -96,15 +97,32 @@ async fn main() -> Result<()> {
 impl Agent {
     /// The credential, enrolling first if there is none. It is saved before it is offered, so an
     /// answer lost on the way can be asked for again.
-    async fn credential(&self) -> Result<String> {
+    async fn credential(&self) -> Result<(String, i64)> {
         let c = &self.cluster;
-        let saved = c.secret(IDENTITY).await.context("reading the identity")?.unwrap_or_default();
-        let token = std::fs::read_to_string(&c.config.token_file).unwrap_or_default().trim().to_owned();
-        let digest = veyra_core::crypto::sha256_hex(&token);
+        let mut saved = c.secret(IDENTITY).await.context("reading the identity")?.unwrap_or_default();
         let known = saved.get("cluster").is_some_and(|id| *id == c.config.cluster_id.to_string());
         if known && saved.get("enrolled").is_some_and(|e| e == "true") {
-            return Ok(saved["credential"].clone());
+            let due = saved.get("rotated_at").and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .map_or(0, |t| t.timestamp() + ROTATE_AFTER_SECS);
+            let current = saved.get("credential").context("enrolled identity without a credential")?.clone();
+            if due > Utc::now().timestamp() && !saved.contains_key("pending") {
+                return Ok((current, due));
+            }
+            // Persist before sending. A lost answer or interrupted Secret write
+            // must retry the exact same replacement, even after a Pod restart.
+            if !saved.contains_key("pending") {
+                saved.insert("pending".into(), random_token("veya_"));
+                c.save_secret(IDENTITY, &saved).await?;
+            }
+            let replacement = saved.remove("pending").context("missing replacement")?;
+            self.rotate_credential(&current, &replacement).await?;
+            saved.insert("credential".into(), replacement.clone());
+            saved.insert("rotated_at".into(), Utc::now().to_rfc3339());
+            c.save_secret(IDENTITY, &saved).await?;
+            return Ok((replacement, Utc::now().timestamp() + ROTATE_AFTER_SECS));
         }
+        let token = std::fs::read_to_string(&c.config.token_file).unwrap_or_default().trim().to_owned();
+        let digest = veyra_core::crypto::sha256_hex(&token);
         if token.is_empty() {
             bail!("no identity yet, and no enrollment token at {}", c.config.token_file);
         }
@@ -129,9 +147,10 @@ impl Agent {
             bail!("enrollment was refused with {}; issue a new token and sync it", r.status());
         }
         identity.insert("enrolled".into(), "true".into());
+        identity.insert("rotated_at".into(), Utc::now().to_rfc3339());
         c.save_secret(IDENTITY, &identity).await?;
         info!("enrolled");
-        Ok(credential)
+        Ok((credential, Utc::now().timestamp() + ROTATE_AFTER_SECS))
     }
 
     async fn report(&self) -> Report {
@@ -152,7 +171,7 @@ impl Agent {
     }
 
     async fn session(self: Arc<Self>) -> Result<()> {
-        let credential = self.credential().await?;
+        let (credential, rotate_at) = self.credential().await?;
         let url = format!("{}/api/v1/agent/connect", self.cluster.config.url.replacen("http", "ws", 1));
         let mut request = url.into_client_request()?;
         request.headers_mut().insert("authorization", format!("Bearer {credential}").parse()?);
@@ -195,6 +214,9 @@ impl Agent {
                 Some(m) = rx.recv() => write.send(Message::Text(serde_json::to_string(&m)?.into())).await?,
                 _ = heartbeat.tick() => {
                     if heard.elapsed().as_secs() as i64 > OFFLINE_SECS { bail!("the control plane went silent"); }
+                    if Utc::now().timestamp() >= rotate_at {
+                        return Ok(()); // Reconnect with a rotated credential.
+                    }
                     let m = FromAgent::Heartbeat { report: self.report().await };
                     write.send(Message::Text(serde_json::to_string(&m)?.into())).await?;
                 }
@@ -202,9 +224,27 @@ impl Agent {
         }
     }
 
+    async fn rotate_credential(&self, current: &str, replacement: &str) -> Result<()> {
+        let r = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?
+            .post(format!("{}/api/v1/agent/rotate", self.cluster.config.url))
+            .header("authorization", format!("Bearer {current}"))
+            .json(&json!({"cluster_id": self.cluster.config.cluster_id, "credential": replacement}))
+            .send().await?;
+        if r.status() == 401 {
+            self.forget_identity().await?;
+        }
+        if !r.status().is_success() {
+            bail!("credential rotation was refused with {}", r.status());
+        }
+        Ok(())
+    }
+
     async fn forget_identity(&self) -> Result<()> {
         let mut saved = self.cluster.secret(IDENTITY).await?.unwrap_or_default();
         saved.insert("enrolled".into(), "false".into());
+        saved.remove("pending");
+        saved.remove("credential");
+        saved.remove("rotated_at");
         self.cluster.save_secret(IDENTITY, &saved).await
     }
 

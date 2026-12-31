@@ -6,8 +6,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   cli:
@@ -18,9 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      actions: read
+      attestations: write
       contents: write
-      packages: write
       id-token: write
+      packages: write
     env:
       REGISTRY: ghcr.io/${{ github.repository_owner }}
       GH_TOKEN: ${{ github.token }}
@@ -39,22 +40,74 @@ jobs:
           # The agent has a version of its own, that of its chart.
           echo "AGENT=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deploy/helm/veyra-agent/Chart.yaml)" >> "$GITHUB_ENV"
       - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Images
+      - name: Build images
         run: |
-          publish() { # <image> <build options...>
-            local image=$1; shift
-            # What is out there never changes.
-            if docker manifest inspect "$image" >/dev/null 2>&1; then echo "$image exists"; return; fi
-            docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$image" "$@" .
-            # The registry can refuse the push that creates a package, and accept the next.
-            docker push "$image" || { sleep 30; docker push "$image"; }
-          }
-          publish "$REGISTRY/veyra:$VERSION"
-          publish "$REGISTRY/veyra-agent:$AGENT" --target agent
-          digest=$(docker buildx imagetools inspect "$REGISTRY/veyra:$VERSION" --format '{{.Manifest.Digest}}')
-          agent_digest=$(docker buildx imagetools inspect "$REGISTRY/veyra-agent:$AGENT" --format '{{.Manifest.Digest}}')
+          web=$REGISTRY/veyra:$VERSION agent=$REGISTRY/veyra-agent:$AGENT
+          echo "WEB_TAG=$web" >> "$GITHUB_ENV"
+          echo "AGENT_TAG=$agent" >> "$GITHUB_ENV"
+          exists() { docker manifest inspect "$1" >/dev/null 2>&1; }
+          proven() { gh attestation verify "oci://$1" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" "${@:2}"; }
+          build() { docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$@" .; }
+          # What is out there never changes, and is only used again with proof of where it came from:
+          # this very commit for the platform, any release for the agent, which has a version of its own.
+          if exists "$web"; then proven "$web" --source-digest "$GITHUB_SHA"; docker pull "$web"
+          else build "$web"; echo "WEB_NEW=true" >> "$GITHUB_ENV"; fi
+          if exists "$agent"; then proven "$agent"; docker pull "$agent"
+          else build "$agent" --target agent; echo "AGENT_NEW=true" >> "$GITHUB_ENV"; fi
+      # Before anything is pushed: a version that is out cannot be taken back.
+      - name: Scan platform image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with: {image: "${{ env.WEB_TAG }}", fail-build: true, severity-cutoff: high, only-fixed: true}
+      - name: Scan agent image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with: {image: "${{ env.AGENT_TAG }}", fail-build: true, severity-cutoff: high, only-fixed: true}
+      - name: Push images
+        run: |
+          # The registry can refuse the push that creates a package, and accept the next.
+          push() { docker push "$1" || { sleep 30; docker push "$1"; }; }
+          if [ -n "$WEB_NEW" ]; then push "$WEB_TAG"; fi
+          if [ -n "$AGENT_NEW" ]; then push "$AGENT_TAG"; fi
+          digest=$(docker buildx imagetools inspect "$WEB_TAG" --format '{{.Manifest.Digest}}')
+          agent_digest=$(docker buildx imagetools inspect "$AGENT_TAG" --format '{{.Manifest.Digest}}')
+          echo "WEB_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "AGENT_DIGEST=$agent_digest" >> "$GITHUB_ENV"
           echo "WEB_IMAGE=$REGISTRY/veyra@$digest" >> "$GITHUB_ENV"
           echo "AGENT_IMAGE=$REGISTRY/veyra-agent@$agent_digest" >> "$GITHUB_ENV"
+          mkdir -p cli
+      - name: Attest platform image build provenance
+        if: env.WEB_NEW
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/veyra
+          subject-digest: ${{ env.WEB_DIGEST }}
+          push-to-registry: true
+      - name: Attest agent image build provenance
+        if: env.AGENT_NEW
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/veyra-agent
+          subject-digest: ${{ env.AGENT_DIGEST }}
+          push-to-registry: true
+      - name: Generate platform image SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.WEB_IMAGE }}
+          format: spdx-json
+          output-file: cli/veyra-web.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Generate agent image SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.AGENT_IMAGE }}
+          format: spdx-json
+          output-file: cli/veyra-agent.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign image digests
+        run: |
+          cosign sign --yes "$WEB_IMAGE"
+          cosign sign --yes "$AGENT_IMAGE"
       - uses: actions/download-artifact@v8
         with: {pattern: cli-*, merge-multiple: true, path: cli}
       - name: Sign and publish release

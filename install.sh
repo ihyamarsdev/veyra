@@ -151,6 +151,18 @@ X
     fi
     if [ -n "${VEYRA_PUBLIC_URL:-}" ]; then keep PUBLIC_URL "$VEYRA_PUBLIC_URL"; fi
   fi
+  # Preserve the original login only for the one-shot migration. Never switch a
+  # customized installation to a different database behind the operator's back.
+  [ "$(setting DATABASE_URL)" = "postgres://postgres:$(setting POSTGRES_PASSWORD)@postgres:5432/veyra" ] ||
+    fail "custom DATABASE_URL: migrate and provision runtime roles separately (docs/operations.md)"
+  for component in API WORKER SCHEDULER; do
+    key=${component}_DB_PASSWORD
+    if [ -z "$(setting "$key")" ]; then
+      password=$(openssl rand -hex 24)
+      keep "$key" "$password"
+    fi
+    case "$(setting "$key")" in *[!a-f0-9]*|'') fail "$key must be hexadecimal" ;; esac
+  done
   keep VEYRA_VERSION "$version"
   keep VEYRA_IMAGE "$web_image"
   # The shell's own values would win over those in .env.
@@ -162,15 +174,15 @@ x-veyra: &veyra
   image: ${VEYRA_IMAGE}
   platform: linux/amd64
   environment: &common
-    DATABASE_URL: "${DATABASE_URL:?missing DATABASE_URL}"
-    MASTER_KEY: "${MASTER_KEY:?missing MASTER_KEY}"
-    MASTER_KEY_PREVIOUS:
+    AUTO_MIGRATE: "false"
     RUST_LOG:
     OTEL_EXPORTER_OTLP_ENDPOINT:
   restart: unless-stopped
   depends_on: {postgres: {condition: service_healthy}}
 x-connected: &connected
   <<: *common
+  MASTER_KEY: "${MASTER_KEY:?missing MASTER_KEY}"
+  MASTER_KEY_PREVIOUS:
   PUBLIC_URL:
   GITHUB_APP_ID:
   GITHUB_APP_SLUG:
@@ -180,7 +192,14 @@ x-connected: &connected
   GITHUB_API_URL:
   PRIVATE_WEBHOOKS:
   DOPPLER_API_URL:
+  DOPPLER_PREVIEW_CONFIGS:
 services:
+  migrate:
+    profiles: [maintenance]
+    image: ${VEYRA_IMAGE}
+    platform: linux/amd64
+    command: [veyra-api, migrate, --grant]
+    environment: {DATABASE_URL: "${DATABASE_URL:?missing DATABASE_URL}"}
   postgres:
     image: postgres:17-alpine
     environment: {POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}", POSTGRES_DB: veyra}
@@ -192,6 +211,7 @@ services:
     command: [veyra-api]
     environment:
       <<: *connected
+      DATABASE_URL: "postgres://veyra_api:${API_DB_PASSWORD:?missing API_DB_PASSWORD}@postgres:5432/veyra"
       OIDC_ISSUER:
       OIDC_CLIENT_ID:
       OIDC_CLIENT_SECRET:
@@ -213,6 +233,9 @@ services:
     command: [veyra-worker]
     environment:
       <<: *connected
+      DATABASE_URL: "postgres://veyra_worker:${WORKER_DB_PASSWORD:?missing WORKER_DB_PASSWORD}@postgres:5432/veyra"
+      AUDIT_EXPORT_URL:
+      AUDIT_EXPORT_SECRET:
       WORKER_CONCURRENCY:
       AWS_ACCESS_KEY_ID:
       AWS_SECRET_ACCESS_KEY:
@@ -222,6 +245,9 @@ services:
   scheduler:
     <<: *veyra
     command: [veyra-scheduler]
+    environment:
+      <<: *common
+      DATABASE_URL: "postgres://veyra_scheduler:${SCHEDULER_DB_PASSWORD:?missing SCHEDULER_DB_PASSWORD}@postgres:5432/veyra"
 volumes:
   postgres:
 X
@@ -231,8 +257,23 @@ X
     PRIVATE_WEBHOOKS DOPPLER_API_URL OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET PASSWORD_LOGIN \
     CLUSTER_ADMIN_MFA CI_OIDC_AUDIENCE GITHUB_APP_CLIENT_SECRET GITHUB_WEBHOOK_SECRET GITHUB_OIDC_ISSUER \
     TRUST_PROXY REQUESTS_PER_MINUTE LISTEN_ADDR METRICS_ADDR STATIC_DIR WORKER_CONCURRENCY \
-    AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION AWS_DEFAULT_REGION
+    AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION AWS_DEFAULT_REGION \
+    DOPPLER_PREVIEW_CONFIGS AUDIT_EXPORT_URL AUDIT_EXPORT_SECRET API_DB_PASSWORD WORKER_DB_PASSWORD SCHEDULER_DB_PASSWORD
   echo "Starting Veyra $version from $home"
+  docker compose up -d --wait postgres
+  # Hex passwords go over stdin, never in process arguments.
+  docker compose exec -T postgres psql -Xq -v ON_ERROR_STOP=1 -U postgres -d veyra <<SQL
+BEGIN;
+SELECT format('CREATE ROLE %I LOGIN', role_name)
+FROM (VALUES ('veyra_api'), ('veyra_worker'), ('veyra_scheduler')) AS users(role_name)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
+\\gexec
+ALTER ROLE veyra_api PASSWORD '$(setting API_DB_PASSWORD)';
+ALTER ROLE veyra_worker PASSWORD '$(setting WORKER_DB_PASSWORD)';
+ALTER ROLE veyra_scheduler PASSWORD '$(setting SCHEDULER_DB_PASSWORD)';
+COMMIT;
+SQL
+  docker compose run --rm -T --no-deps migrate
   docker compose up -d --quiet-pull || fail "Docker could not start it. If the port is taken, choose another: VEYRA_PORT=8090"
   here=http://127.0.0.1:$(setting VEYRA_PORT); url=$(setting PUBLIC_URL)
   tries=90

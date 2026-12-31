@@ -70,8 +70,8 @@ databases:
   runAsUser: 999              # postgres in the Debian image; 70 in the Alpine one
 
 network:
-  # Who may reach previews. Default: every pod in the Gateway's namespace. Set NetworkPolicy peers
-  # if the proxy runs elsewhere, such as ipBlocks of the load balancer's subnets.
+  # Default: Pods labelled gateway.networking.k8s.io/gateway-name=<gateway.name> in gateway.namespace.
+  # Set both namespaceSelector and podSelector when the proxy uses different labels.
   ingressPeers: []
   dns:
     namespace: kube-system
@@ -80,6 +80,8 @@ network:
   egressCidrs: []
 
 verification:
+  # strict: HTTPS only, live staging control, named gateway Pods and all checks must pass.
+  profile: standard
   # host:port of staging services that previews must not reach. Tested, not just assumed.
   stagingEndpoints: []
   # host:port of the gateway, if its public address cannot be used from inside the cluster, such as

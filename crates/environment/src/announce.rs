@@ -69,6 +69,10 @@ impl Outside {
         Self { client: client.build().expect("TLS is available"), private }
     }
 
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     /// The address, if it may be used. Names are looked up, and checked again, when sending.
     pub fn check(&self, url: &str) -> Result<Url, &'static str> {
         let url: Url = url.trim().parse().map_err(|_| "that is not a web address")?;

@@ -86,11 +86,15 @@ Changing the chart's values or version calls for a new verification. Veyra runs 
 | `databases.storageClasses` | none | None means no databases |
 | `databases.runAsUser` | 999 | 70 for Alpine images |
 | `network.egressCidrs` | none | Destinations previews may reach. Everything else is blocked, the internet included |
+| `network.ingressPeers` | the Gateway's Pods | Who may reach previews. By default Pods labelled `gateway.networking.k8s.io/gateway-name: <gateway.name>` in the Gateway's namespace. Set it if your proxy's Pods lack that label, or if a load balancer outside the cluster connects to previews directly |
 | `verification.stagingEndpoints` | none | `host:port` that previews must not reach |
+| `verification.profile` | `standard` | `strict` accepts no warnings, see below |
 | `verification.gatewayAddress` | none | Set it if Pods cannot use the Gateway's public address |
 | `offlineCleanup` | `true` | The agent ends environments whose time is up even when Veyra is out of reach |
 
 `deploy/helm/veyra-agent/values.yaml` has the full list, with explanations.
+
+**The `strict` profile** is for clusters where staging or anything else of value is within reach. The cluster only takes deployments if every check passes without a warning. It needs HTTPS for Veyra and for previews, and at least one staging endpoint, which the agent must be able to reach itself: a service that is down would otherwise look isolated. `network.ingressPeers` must name Pods, so it does not fit a load balancer that connects from outside the cluster.
 
 If the nodes' security group only opens ports from 1025 between nodes, applications must listen above 1024.
 
@@ -139,6 +143,12 @@ Veyra considers an agent disconnected after 90 seconds without news. Running env
 4. Remove the Helm release or the GitOps folder.
 
 The EKS cluster and everything Veyra did not make stay.
+
+### Emergency credential revocation
+
+If an agent credential may have been exposed, call `POST /api/v1/clusters/{id}/revoke` with cluster-admin permission and MFA. This immediately invalidates the credential, closes its active connection, and cancels unused pairing tokens; it does not drain or delete previews. Pair the agent again with **New token** after the incident is contained. Normal **Disconnect** remains the separate drain-and-remove workflow.
+
+Agent credentials rotate automatically every 30 days. The cluster's health page shows when its credential was last rotated and its current age.
 
 ## Direct clusters
 

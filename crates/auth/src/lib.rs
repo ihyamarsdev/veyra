@@ -21,7 +21,7 @@ pub struct Principal {
     /// Recorded in audit logs and as the creator of things.
     pub name: String,
     pub grants: Grants,
-    /// The session began with a second factor, as the identity provider attests.
+    /// This identity was approved with a second factor: at sign-in, or when a browser approved a device.
     pub mfa: bool,
 }
 
@@ -109,19 +109,19 @@ pub async fn user_principal(db: &PgPool, session: &str) -> Result<Principal> {
 
 pub const TOKEN_PREFIX: &str = "veyp_";
 
-/// A person's own token, for the command line. It can do what the person can, except what asks for
-/// a second factor, which a terminal cannot show.
+/// A person's own token, for the command line. Privileged operations use the MFA assertion
+/// recorded when its browser device request was approved.
 pub async fn token_principal(db: &PgPool, token: &str) -> Result<Principal> {
-    let user: Option<(Uuid, String)> = sqlx::query_as(
-        "update user_tokens t set last_used_at = now() from users u where u.id = t.user_id and t.token_hash = $1 and t.expires_at > now() returning u.id, u.email",
+    let user: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "update user_tokens t set last_used_at = now() from users u where u.id = t.user_id and t.token_hash = $1 and t.expires_at > now() returning u.id, u.email, t.mfa",
     )
     .bind(sha256_hex(token))
     .fetch_optional(db)
     .await
     .map_err(anyhow::Error::from)?;
-    let (id, email) = user.ok_or(Error::Unauthorized)?;
+    let (id, email, mfa) = user.ok_or(Error::Unauthorized)?;
     let grants = veyra_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
-    Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa: false })
+    Ok(Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa })
 }
 
 pub const ORGANIZATION_TOKEN_PREFIX: &str = "veyo_";

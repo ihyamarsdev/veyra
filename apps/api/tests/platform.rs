@@ -71,8 +71,14 @@ async fn stand_in(calls: Calls) -> String {
             Json(json!({"status": if range.ends_with(SHA_C) { "diverged" } else { "identical" }}))
         }))
         .route("/v3/configs/config/secrets/download", get(|r: Request| async move {
-            if r.headers()["authorization"] != "Bearer dp.st.preview" { return Err(axum::http::StatusCode::UNAUTHORIZED) }
-            Ok(Json(json!({"PASSPHRASE": "from-doppler"})))
+            let (project, config) = match r.headers()["authorization"].to_str().unwrap() {
+                "Bearer dp.st.preview" => ("shop", "preview"),
+                "Bearer dp.st.production" => ("shop", "prd"),
+                "Bearer dp.st.other" => ("other", "preview"),
+                "Bearer dp.st.unknown" => return Ok(Json(json!({"PASSPHRASE": "missing scope"}))),
+                _ => return Err(axum::http::StatusCode::UNAUTHORIZED),
+            };
+            Ok(Json(json!({"DOPPLER_PROJECT": project, "DOPPLER_CONFIG": config, "PASSPHRASE": "from-doppler"})))
         }))
         .route("/app/installations/7/access_tokens", post(|| async { Json(json!({"token": "installation"})) }))
         .route("/repos/acme/web/statuses/{sha}", post(|| async { Json(json!({})) }))
@@ -98,8 +104,12 @@ async fn stand_in(calls: Calls) -> String {
 struct Platform {
     url: String,
     idp: String,
+    /// The owner's login, for looking and arranging. No process has it.
     db: PgPool,
+    /// The worker's engine. Each has the restricted login of its process.
     engine: Engine,
+    api: Engine,
+    scheduler: Engine,
     github: Calls,
     server: Server,
     worker: tokio::task::AbortHandle,
@@ -177,6 +187,22 @@ impl Platform {
         database.set_path(&name);
         let db = veyra_database::connect(database.as_str()).await.unwrap();
         veyra_database::migrate(&db).await.unwrap();
+        // Logins belong to the whole server, and tests start side by side.
+        sqlx::raw_sql("begin; select pg_advisory_xact_lock(18);
+            do $$ declare r text; begin
+                foreach r in array array['veyra_api', 'veyra_worker', 'veyra_scheduler'] loop
+                    if not exists (select 1 from pg_roles where rolname = r) then execute format('create role %I login password ''test''', r); end if;
+                end loop;
+            end $$; commit;").execute(&admin).await.unwrap();
+        sqlx::raw_sql(include_str!("../../../deploy/postgresql/grants.sql")).execute(&db).await.unwrap();
+        let login = async |role: &str| {
+            let mut url = database.clone();
+            url.set_username(role).unwrap();
+            url.set_password(Some("test")).unwrap();
+            let db = veyra_database::connect(url.as_str()).await.unwrap();
+            veyra_database::ensure_migrated(&db).await.unwrap();
+            db
+        };
 
         let calls = Calls::default();
         let idp = stand_in(calls.clone()).await;
@@ -200,13 +226,16 @@ impl Platform {
             outside: veyra_environment::Outside::new(true),
             public_url: Some(url.clone()),
             doppler_url: idp.clone(),
-            db: db.clone(),
+            doppler_previews: ["shop/preview".to_owned()].into(),
+            db: login("veyra_worker").await,
             cipher: Cipher::new(&BASE64_STANDARD.encode([1u8; 32])).unwrap(),
             github: GitHub::new(github).unwrap(),
             platform: veyra_database::platform_id(&db).await.unwrap(),
         };
+        let api = Engine { db: login("veyra_api").await, ..engine.clone() };
+        let scheduler = Engine { db: login("veyra_scheduler").await, cipher: Cipher::without_key(), ..engine.clone() };
         let app = App::new(Inner {
-            engine: engine.clone(),
+            engine: api.clone(),
             login: Some(Login {
                 issuer: Issuer::new(idp.clone()).unwrap(),
                 client_id: "platform".into(),
@@ -238,8 +267,8 @@ impl Platform {
             // Infrastructure errors would be retried for minutes; a test wants to hear of them now.
             async move { if cluster || ["webhook", "notify", "announce"].contains(&&*job.kind) { engine.handle(job).await.inspect_err(|e| eprintln!("job failed: {e:#}")) } else { Ok(()) } }
         };
-        let worker = tokio::spawn(veyra_queue::run(db.clone(), 4, |_, _| {}, handler, std::future::pending())).abort_handle();
-        Self { url, idp, db, engine, github: calls, server, worker }
+        let worker = tokio::spawn(veyra_queue::run(engine.db.clone(), 4, |_, _| {}, handler, std::future::pending())).abort_handle();
+        Self { url, idp, db, engine, api, scheduler, github: calls, server, worker }
     }
 
     fn client(&self, header: &'static str, value: String) -> Client {
@@ -735,6 +764,31 @@ async fn cluster_admin_requires_mfa_when_enabled() {
     assert_eq!(mfa_owner.status(Method::PATCH, &path, json!({"name": "updated"})).await, 200);
     assert_eq!(mfa_owner.status(Method::DELETE, &path, Value::Null).await, 204);
 
+    // A scoped custom role assigned through a team is subject to the same MFA requirement.
+    let custom = mfa_owner.post("/roles", json!({"organization_id": org, "name": "Cluster operator", "permissions": ["cluster.manage"]})).await;
+    let team = id(&mfa_owner.post(&format!("/organizations/{org}/teams"), json!({"name": "Operators"})).await);
+    mfa_owner.post("/role-assignments", json!({"organization_id": org, "role_id": id(&custom), "team_id": team, "scope_type": "organization", "scope_id": org})).await;
+    let member = mfa_owner.post(&format!("/organizations/{org}/members"), json!({"email": "operator@acme.test"})).await["user_id"].as_str().unwrap().to_owned();
+    mfa_owner.post(&format!("/teams/{team}/members"), json!({"user_id": member})).await;
+    let operator = p.login("operator@acme.test").await;
+    assert_eq!(operator.status(Method::POST, "/clusters", new_cluster.clone()).await, 403);
+
+    // A terminal token keeps the MFA assertion from the browser that approved it.
+    let terminal = p.client("x-none", "1".into());
+    let begun = terminal.post("/auth/device", json!({"name": "mfa laptop"})).await;
+    mfa_owner.post(&format!("/auth/device/{}", begun["user_code"].as_str().unwrap()), Value::Null).await;
+    let token = terminal.post("/auth/device/token", json!({"device_code": begun["device_code"]})).await["access_token"].as_str().unwrap().to_owned();
+    let mfa_terminal = p.client("authorization", format!("Bearer {token}"));
+    let (status, _) = mfa_terminal.send(Method::POST, "/clusters", new_cluster.clone()).await;
+    assert_eq!(status, 201);
+
+    let legacy = p.client("x-none", "1".into());
+    let begun = legacy.post("/auth/device", json!({"name": "old laptop"})).await;
+    owner.post(&format!("/auth/device/{}", begun["user_code"].as_str().unwrap()), Value::Null).await;
+    let token = legacy.post("/auth/device/token", json!({"device_code": begun["device_code"]})).await["access_token"].as_str().unwrap().to_owned();
+    let old_terminal = p.client("authorization", format!("Bearer {token}"));
+    assert_eq!(old_terminal.status(Method::POST, "/clusters", new_cluster.clone()).await, 403);
+
     let mfa_owner = p.try_login("owner@acme.test", "mfa").await.unwrap();
     let registry = json!({"organization_id": org, "role_arn": "arn:aws:iam::123456789012:role/veyra-ecr",
         "region": "ap-southeast-3", "repositories": ["storefront"]});
@@ -1082,10 +1136,10 @@ async fn policy_ttl_and_schedule() {
     let env = id(&s.owner.get(&envs).await[0]);
     assert_eq!(s.owner.status(Method::POST, &format!("/environments/{env}/extend-ttl"), json!({"ttl": "49h"})).await, 422);
     s.owner.post(&format!("/environments/{env}/extend-ttl"), json!({"ttl": "40h"})).await;
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     assert_eq!(p.environments().await[0].2, "pending");
     sqlx::query("update environments set expires_at = now()").execute(&p.db).await.unwrap();
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     assert_eq!(p.environments().await[0].2, "deleting");
     assert_eq!(s.owner.status(Method::POST, &format!("/environments/{env}/restart"), Value::Null).await, 409);
     let events = s.owner.get(&format!("/environments/{env}/events")).await;
@@ -1096,12 +1150,12 @@ async fn policy_ttl_and_schedule() {
     let schedule = json!({"triggers": {"scheduled": {"enabled": true, "cron": "0 2 * * *"}}});
     assert_eq!(set(format!("/applications/{}", s.app), json!({"triggers": {"scheduled": {"enabled": true, "cron": "nope"}}})).await, 422);
     assert_eq!(set(format!("/applications/{}", s.app), schedule).await, 200);
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     assert_eq!(p.environments().await.len(), 1);
     for _ in 0..2 {
         sqlx::query("update applications set scheduled_at = now() - interval '25 hours'").execute(&p.db).await.unwrap();
-        p.engine.tick().await.unwrap();
-        p.engine.tick().await.unwrap();
+        p.scheduler.tick().await.unwrap();
+        p.scheduler.tick().await.unwrap();
     }
     let all = p.environments().await;
     assert_eq!((all.len(), &*all[1].1), (2, "scheduled:main"));
@@ -1416,6 +1470,123 @@ async fn an_older_agent_keeps_working() {
     assert_eq!(hand.until(known, |o, _| !o.is_null()).await.0["outcome"], "done");
 }
 
+/// Each process has only the login of its job, and stops on a schema it does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn logins_reach_no_further_than_their_process() {
+    let p = Platform::start().await;
+    let refused = async |db: &PgPool, sql: &'static str| {
+        let e = sqlx::query(sql).execute(db).await.expect_err(sql);
+        assert_eq!(e.as_database_error().and_then(|e| e.code()).as_deref(), Some("42501"), "{sql}: {e}");
+    };
+    for db in [&p.api.db, &p.engine.db, &p.scheduler.db] {
+        for sql in ["create table x (y int)", "update audit_logs set actor = 'nobody'", "delete from audit_logs", "delete from audit_export_events", "delete from _sqlx_migrations"] {
+            refused(db, sql).await;
+        }
+    }
+    for db in [&p.engine.db, &p.scheduler.db] {
+        for sql in ["select * from users", "select * from user_sessions", "select * from user_tokens", "select * from organization_tokens", "insert into role_assignments default values"] {
+            refused(db, sql).await;
+        }
+    }
+    for sql in ["select * from secret_connections", "select * from environment_secrets", "select url_encrypted from notification_channels"] {
+        refused(&p.scheduler.db, sql).await;
+    }
+    // It still clears away sessions that it cannot read.
+    p.login("owner@acme.test").await;
+    sqlx::query("insert into user_sessions (user_id, token_hash, expires_at) select id, 'old', now() - interval '1 day' from users").execute(&p.db).await.unwrap();
+    p.scheduler.tick().await.unwrap();
+    let left: Vec<bool> = sqlx::query_scalar("select token_hash = 'old' from user_sessions").fetch_all(&p.db).await.unwrap();
+    assert_eq!(left, [false]);
+
+    sqlx::query("delete from _sqlx_migrations where version = (select max(version) from _sqlx_migrations)").execute(&p.db).await.unwrap();
+    let e = veyra_database::ensure_migrated(&p.api.db).await.unwrap_err().to_string();
+    assert!(e.contains("migrate --grant"), "{e}");
+}
+
+/// Only while it is on, signed, without details, and again until it arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn activity_is_exported() {
+    use veyra_environment::audit::AuditExport;
+    type Got = Arc<Mutex<Vec<(String, String, Vec<u8>)>>>;
+    let p = Platform::start().await;
+    let (got, broken) = (Got::default(), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = format!("http://{}/audit", listener.local_addr().unwrap());
+    let (seen, down) = (got.clone(), broken.clone());
+    let hook = post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+        let h = |k: &str| headers[k].to_str().unwrap().to_owned();
+        seen.lock().unwrap().push((h("x-veyra-delivery"), h("x-veyra-signature-256"), body.to_vec()));
+        if down.load(std::sync::atomic::Ordering::SeqCst) { axum::http::StatusCode::BAD_GATEWAY } else { axum::http::StatusCode::OK }
+    });
+    tokio::spawn(async move { axum::serve(listener, Router::new().route("/audit", hook)).await });
+    let export = AuditExport::new(veyra_environment::Outside::new(true), &to, "shared".into()).unwrap();
+
+    let s = p.seed().await;
+    assert!(!export.run_once(&p.engine.db).await.unwrap(), "nothing is kept while it is off");
+    AuditExport::set_enabled(&p.engine.db, true).await.unwrap();
+    s.owner.post(&format!("/organizations/{}/teams", s.org), json!({"name": "Ops"})).await;
+    assert!(export.run_once(&p.engine.db).await.unwrap());
+    assert!(!export.run_once(&p.engine.db).await.unwrap(), "it waits before trying again");
+    let error: String = sqlx::query_scalar("select last_error from audit_export_events").fetch_one(&p.db).await.unwrap();
+    assert_eq!(error, "endpoint answered 502");
+
+    broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    sqlx::query("update audit_export_events set next_attempt_at = now()").execute(&p.db).await.unwrap();
+    // Two workers at once send it one time.
+    let (a, b) = tokio::join!(export.run_once(&p.engine.db), export.run_once(&p.engine.db));
+    assert!(a.unwrap() | b.unwrap());
+    let got = got.lock().unwrap().clone();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], got[1], "the same delivery, for the receiver to recognize");
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"shared").unwrap();
+    mac.update(&got[1].2);
+    assert_eq!(got[1].1, format!("sha256={}", hex::encode(mac.finalize().into_bytes())));
+    let body: Value = serde_json::from_slice(&got[1].2).unwrap();
+    assert_eq!((&body["action"], &body["alert"], &body["actor"]), (&json!("team.create"), &json!(true), &json!("user:owner@acme.test")));
+    assert!(!String::from_utf8_lossy(&got[1].2).contains("Ops"), "details stay in Veyra");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_credential_rotates_and_emergency_revoke_cancels_pairing() {
+    let p = Platform::start_admin_mfa(true).await;
+    let owner = p.try_login("owner@acme.test", "mfa").await.unwrap();
+    let non_mfa = p.try_login("owner@acme.test", "otp").await.unwrap();
+    let org = id(&owner.post("/organizations", json!({"slug": "acme", "name": "Acme"})).await);
+    let registry = id(&owner.post("/registries/ecr", json!({"organization_id": org,
+        "role_arn": "arn:aws:iam::123456789012:role/veyra-ecr", "region": "ap-southeast-3", "repositories": ["storefront"]})).await);
+    sqlx::query("update registry_connections set status = 'verified' where id = $1::uuid").bind(&registry).execute(&p.db).await.unwrap();
+    let registered = owner.post("/clusters/register", json!({"organization_id": org, "name": "agent", "region": "ap-southeast-3",
+        "registry_id": registry, "preview_domain": "agent.test"})).await;
+    let cluster: Uuid = id(&registered["cluster"]).parse().unwrap();
+    let path = format!("/clusters/{cluster}");
+    let token = registered["enrollment_token"].as_str().unwrap();
+    let old = "veya_this-is-a-test-credential-long-enough-to-pass-validation";
+    let next = "veya_this-is-a-second-test-credential-long-enough-to-pass-validation";
+    let agent = p.client("x-none", "1".into());
+    assert_eq!(agent.status(Method::POST, "/agent/enroll", json!({"cluster_id": cluster, "token": token, "credential": old})).await, 204);
+    let rotate = json!({"cluster_id": cluster, "credential": next});
+    assert_eq!(p.client("authorization", format!("Bearer {old}")).status(Method::POST, "/agent/rotate", rotate.clone()).await, 204);
+    assert_eq!(p.client("authorization", format!("Bearer {old}")).status(Method::POST, "/agent/rotate", rotate).await, 204);
+    assert_eq!(agent.status(Method::POST, "/agent/enroll", json!({"cluster_id": cluster, "token": token, "credential": old})).await, 403);
+    let health = owner.get(&format!("{path}/health")).await;
+    assert!(!health["credential_rotated_at"].is_null());
+    assert!(health["credential_age_seconds"].as_i64().is_some_and(|age| age >= 0));
+    assert_eq!(p.client("authorization", format!("Bearer {old}")).status(Method::POST, "/agent/rotate",
+        json!({"cluster_id": cluster, "credential": "veya_third-credential-long-enough-to-pass-validation"})).await, 401);
+    assert_eq!(non_mfa.status(Method::POST, &format!("{path}/revoke"), Value::Null).await, 403);
+    let pairing = owner.post(&format!("{path}/enrollment-tokens"), Value::Null).await["enrollment_token"].as_str().unwrap().to_owned();
+    assert_eq!(owner.status(Method::POST, &format!("{path}/revoke"), Value::Null).await, 204);
+    let revoked = owner.get(&format!("{path}/health")).await;
+    assert_eq!(revoked["cluster"]["status"], "disconnected");
+    assert_eq!(revoked["online"], false);
+    assert_eq!(p.client("authorization", format!("Bearer {next}")).status(Method::POST, "/agent/rotate",
+        json!({"cluster_id": cluster, "credential": old})).await, 401);
+    assert_eq!(agent.status(Method::POST, "/agent/enroll", json!({"cluster_id": cluster, "token": pairing, "credential": old})).await, 403);
+    let db_identity: bool = sqlx::query_scalar("select exists(select 1 from agent_identities where cluster_id = $1)").bind(cluster).fetch_one(&p.db).await.unwrap();
+    let db_token: bool = sqlx::query_scalar("select exists(select 1 from enrollment_tokens where cluster_id = $1)").bind(cluster).fetch_one(&p.db).await.unwrap();
+    assert!(!db_identity && !db_token, "revoke must invalidate identity and pairing token");
+}
+
 /// Parameters are asked once per environment, checked, and kept: plain ones in its spec, secret ones apart.
 #[tokio::test(flavor = "multi_thread")]
 async fn parameters_of_a_blueprint() {
@@ -1521,6 +1692,9 @@ async fn cloning_a_blueprint() {
     let connections = format!("/projects/{}/secret-connections", s.project);
     let (code, why) = s.owner.send(Method::POST, &connections, json!({"name": "vault", "token": "wrong"})).await;
     assert!(code == 422 && why["error"]["message"].as_str().unwrap().contains("refused"), "{why}");
+    for token in ["dp.st.production", "dp.st.other", "dp.st.unknown"] {
+        assert_eq!(s.owner.status(Method::POST, &connections, json!({"name": "preview", "token": token})).await, 422);
+    }
     assert_eq!(s.owner.status(Method::POST, &connections, json!({"name": "vault", "token": "dp.st.preview"})).await, 204);
     assert!(!s.owner.get(&connections).await.to_string().contains("dp.st"));
     let (viewer, _) = s.member(&p, "viewer@acme.test", "Viewer", ("organization", &s.org)).await;
@@ -1633,7 +1807,7 @@ async fn an_agent_is_renewed_on_a_full_cluster() {
     sql(&format!("insert into namespace_leases (cluster_id, namespace, uid, environment_id) values ('{cluster}', 'p1', 'u', '{a}'), ('{cluster}', 'p2', 'u', '{b}')")).await;
     sql(r#"update clusters set status = 'connected', verified_fingerprint = 'old', report = '{"domain": "p.test", "fingerprint": "new"}'"#).await;
     let verify = format!("verify:{cluster}");
-    let asked = async || -> i64 { p.engine.tick().await.unwrap(); sqlx::query_scalar("select count(*) from jobs where key = $1 and status = 'queued'").bind(&verify).fetch_one(&p.db).await.unwrap() };
+    let asked = async || -> i64 { p.scheduler.tick().await.unwrap(); sqlx::query_scalar("select count(*) from jobs where key = $1 and status = 'queued'").bind(&verify).fetch_one(&p.db).await.unwrap() };
     let state = async |e: &str| { let e = s.owner.get(&format!("/environments/{e}")).await; (e["status"].as_str().unwrap().to_owned(), e["status_message"].as_str().unwrap_or_default().to_owned()) };
     let checked = async || -> (String, Option<String>) { sqlx::query_as("select status, verified_fingerprint from clusters where id = $1").bind(cluster).fetch_one(&p.db).await.unwrap() };
 
@@ -1715,7 +1889,7 @@ async fn the_master_key_is_replaced() {
     sqlx::query("update users set totp = totp_pending, totp_pending = null where id = $1").bind(users[0]).execute(&p.db).await.unwrap();
 
     let (old, new) = (BASE64_STANDARD.encode([1u8; 32]), BASE64_STANDARD.encode([2u8; 32]));
-    let with = |cipher: Cipher| Engine { cipher, ..p.engine.clone() };
+    let with = |cipher: Cipher| Engine { cipher, ..p.api.clone() };
     let run = async |e: Engine| e.renew_secrets().await.unwrap();
     // The new key alone reads nothing, says so, and harms nothing.
     assert!(run(with(Cipher::new(&new).unwrap())).await.iter().all(|r| r.renewed == 0 && r.unreadable > 0));
@@ -1724,7 +1898,7 @@ async fn the_master_key_is_replaced() {
         assert!(r.renewed > 0 && r.unreadable == 0, "{}: {} renewed, {} unreadable", r.place, r.renewed, r.unreadable);
     }
     assert!(run(with(Cipher::new(&new).unwrap())).await.iter().all(|r| r.renewed == 0 && r.unreadable == 0), "the old key is not needed any more");
-    assert!(run(p.engine.clone()).await.iter().all(|r| r.unreadable > 0), "and opens nothing");
+    assert!(run(p.api.clone()).await.iter().all(|r| r.unreadable > 0), "and opens nothing");
     // One that is added later and forgotten here would be lost with the old key.
     let columns: Vec<String> = sqlx::query_scalar("select table_name || '.' || column_name from information_schema.columns where table_schema = 'public' and (column_name like '%encrypted%' or column_name like 'totp%' and data_type = 'text') order by 1").fetch_all(&p.db).await.unwrap();
     let mut places: Vec<String> = first.into_iter().map(|r| r.place).collect();
@@ -1861,15 +2035,15 @@ async fn notifications() {
     let ready = become_("ready").await;
     assert!(ready.len() == 1 && ready[0].2.contains("is ready"), "{ready:?}");
     sqlx::query("update environments set created_at = now() - interval '4 hours', expires_at = now() + interval '50 minutes'").execute(&p.db).await.unwrap();
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     wait().await;
     assert!(matches!(&taken()[..], [one] if one.2.contains("within the hour")));
 
     // A cluster that goes away and comes back, each told once. A short gap is not.
     let cluster = async |sql: &str| {
         sqlx::query(sqlx::AssertSqlSafe(format!("update clusters set mode = 'agent', {sql}"))).execute(&p.db).await.unwrap();
-        p.engine.tick().await.unwrap();
-        p.engine.tick().await.unwrap();
+        p.scheduler.tick().await.unwrap();
+        p.scheduler.tick().await.unwrap();
         wait().await;
         taken().into_iter().map(|t| t.2).collect::<String>()
     };
@@ -1890,7 +2064,7 @@ async fn warned_once() {
     let p = Platform::start().await;
     let s = p.seed().await;
     let e = id(&s.owner.post(&format!("/applications/{}/environments", s.app), json!({"name": "a", "ttl": "5h"})).await);
-    let warnings = async || { p.engine.tick().await.unwrap(); s.owner.get(&format!("/environments/{e}/events")).await.as_array().unwrap().iter().filter(|x| x["kind"] == "expiring").count() };
+    let warnings = async || { p.scheduler.tick().await.unwrap(); s.owner.get(&format!("/environments/{e}/events")).await.as_array().unwrap().iter().filter(|x| x["kind"] == "expiring").count() };
     let ends = async |sql: &str| { sqlx::query(sqlx::AssertSqlSafe(format!("update environments set {sql}"))).execute(&p.db).await.unwrap(); };
     assert_eq!(warnings().await, 0);
     ends("created_at = now() - interval '4 hours', expires_at = now() + interval '50 minutes'").await;
@@ -2635,7 +2809,7 @@ async fn on_an_agent_cluster() {
         }
         // Both ended at once, and neither saw the other's place free; the scheduler does.
         tokio::time::sleep(Duration::from_secs(10)).await;
-        p.engine.tick().await.unwrap();
+        p.scheduler.tick().await.unwrap();
         state("deployed", 180).await;
         owner.until(&five, "ready").await;
         five
@@ -2777,7 +2951,7 @@ async fn on_an_agent_cluster() {
     assert!(!begun.is_empty() && last_jobs(&long_ns, "status.succeeded").is_empty(), "the long one is still at it: {begun}");
     let running = kubectl("get deploy -A -l veyra.dev/environment -o name").1;
     assert_eq!(running.lines().count(), 2, "{running}");
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     let refused: String = sqlx::query_scalar("select status from clusters where id = $1::uuid").bind(&cluster).fetch_one(&p.db).await.unwrap();
     assert_eq!(refused, "disconnected");
 
@@ -2787,7 +2961,7 @@ async fn on_an_agent_cluster() {
     state("deployed", 90).await;
     sqlx::query("update environments set updated_at = now() - interval '1 hour' where id::text = any($1)").bind([&brief, &long].map(String::as_str)).execute(&p.db).await.unwrap();
     sqlx::query("update clusters set last_checked_at = null").execute(&p.db).await.unwrap();
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     // The job the agent had begun alone is followed to its end, not begun again.
     let mut seen = std::collections::BTreeSet::new();
     let started = std::time::Instant::now();
@@ -2905,7 +3079,7 @@ async fn on_a_restored_backup() {
         }
     };
     let engine = p.engine.clone();
-    let work = || { let e = engine.clone(); tokio::spawn(veyra_queue::run(p.db.clone(), 4, |_, _| {}, move |job| e.clone().handle(job), std::future::pending())).abort_handle() };
+    let work = || { let e = engine.clone(); tokio::spawn(veyra_queue::run(e.db.clone(), 4, |_, _| {}, move |job| e.clone().handle(job), std::future::pending())).abort_handle() };
     let port = p.server.port;
     p.worker.abort();
     p.server.stop.abort();
@@ -2955,7 +3129,7 @@ async fn on_a_restored_backup() {
     // Known only to Veyra: said so, not made again unasked.
     sqlx::query("update environments set updated_at = now() - interval '1 hour' where id = $1::uuid").bind(&ghost).execute(&p.db).await.unwrap();
     sqlx::query("update clusters set last_checked_at = null").execute(&p.db).await.unwrap();
-    p.engine.tick().await.unwrap();
+    p.scheduler.tick().await.unwrap();
     let e = eventually("ghost", &|e| e["status"] == "health_check_failed", &format!("/environments/{ghost}")).await;
     assert!(e["status_message"].as_str().unwrap().contains("no longer in the cluster"), "{e:#}");
     assert_eq!(owner.status(Method::DELETE, &format!("/environments/{ghost}"), Value::Null).await, 202);

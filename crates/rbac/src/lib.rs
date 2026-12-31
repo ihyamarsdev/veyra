@@ -70,6 +70,13 @@ pub const TOKEN_ALLOWED: &[&str] = &[
     ORG_READ, PROJECT_CREATE, PROJECT_READ, PROJECT_UPDATE, PROJECT_DELETE, APP_CREATE, APP_READ, APP_UPDATE, APP_DELETE,
     BLUEPRINT_CREATE, BLUEPRINT_READ, BLUEPRINT_UPDATE, BLUEPRINT_DELETE, CLUSTER_READ,
 ];
+/// What a person needs a second factor for: the organization, who has access, clusters and registries.
+/// Everyday work on projects and previews does not ask for one.
+pub const MFA_REQUIRED: &[&str] = &[
+    ORG_UPDATE, ORG_DELETE, MEMBERS_MANAGE, TEAM_CREATE, TEAM_UPDATE, TEAM_DELETE, PROJECT_DELETE,
+    CLUSTER_MANAGE, CLUSTER_REGISTER, CLUSTER_PAIR, CLUSTER_CONNECT, CLUSTER_ASSIGN, CLUSTER_NAMESPACES, CLUSTER_DISCONNECT,
+    REGISTRY_VERIFY, ROLES_MANAGE, PERMISSIONS_MANAGE,
+];
 
 fn default_roles() -> [(&'static str, Vec<&'static str>); 6] {
     let with = |prefixes: &[&str]| -> Vec<&'static str> {

@@ -12,6 +12,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY apps apps
 COPY crates crates
 COPY migrations migrations
+COPY deploy/postgresql/grants.sql deploy/postgresql/
 # Cached between builds, so a change compiles only what it touches. The binaries are copied out
 # because a cache mount is not part of the image.
 RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/cargo/registry \
@@ -20,12 +21,12 @@ RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/usr/local/c
     mv /out/veyra /out/veyra-linux-$(dpkg --print-architecture)
 
 # Goes into clusters: nothing but the agent. Build with --target agent.
-FROM gcr.io/distroless/cc-debian12:nonroot AS agent
+FROM gcr.io/distroless/cc-debian13:nonroot AS agent
 COPY --from=build /out/veyra-agent /usr/local/bin/
 USER 65532
 CMD ["veyra-agent"]
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /out/veyra-api /out/veyra-worker /out/veyra-scheduler /usr/local/bin/
 COPY --from=frontend /src/dist /srv/frontend
 # Pipelines fetch the command line from the server it talks to, so the two always fit.

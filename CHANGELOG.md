@@ -6,6 +6,21 @@
 - The platform chart takes separate integration Secrets and requires `image.digest`. The CLI and Docker installer verify signed releases with Cosign. See [upgrade steps](docs/operations.md#upgrading).
 - Cluster verification no longer accepts a partial report as proof of network isolation.
 
+**Before upgrading:**
+
+- Administration needs two-step sign-in: the organization, people, teams, roles, clusters, registries, and deleting projects. Turn it on first, and run `veyra auth login` again
+- Each process has its own [database login](docs/operations.md#database-logins) and Secret, and the chart no longer migrates by itself: run [the migration](docs/operations.md#migrating) before every upgrade. The Docker installer does both
+- Doppler tokens stop working until their project and config are listed in `DOPPLER_PREVIEW_CONFIGS`
+- Previews only accept traffic from the Gateway's own Pods, no longer from everything in its namespace. Set `network.ingressPeers` if yours lack the label `gateway.networking.k8s.io/gateway-name`
+
+Also new:
+
+- `verification.profile: strict` for the agent, which accepts no warnings and proves that staging is up before calling it isolated
+- The agent's credential is replaced every 30 days, and can be revoked at once with `POST /api/v1/clusters/{id}/revoke`
+- `AUDIT_EXPORT_URL` sends Activity to a system of your own, signed, with security events marked
+- `keySecretProviderClass` takes `MASTER_KEY` from a vault or KMS through the Secrets Store CSI driver
+- Images are scanned before a release, which now carries SBOMs and proof of its build
+
 - Parameters in blueprints: values such as a log level or a test account that are asked whenever an environment is made, with a default, a list of choices, or kept secret. Set under **Blueprints → Parameters**, given in **New environment**, with `veyra … --param`, or as `parameters` in the API
 
 ## 0.3.0

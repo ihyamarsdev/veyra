@@ -17,6 +17,7 @@ pub struct RequestId(pub Uuid);
 pub struct Caller {
     pub principal: Principal,
     pub request_id: Uuid,
+    mfa_required: bool,
 }
 
 impl std::ops::Deref for Caller {
@@ -27,6 +28,24 @@ impl std::ops::Deref for Caller {
 }
 
 impl Caller {
+    pub fn require(&self, permission: &str, target: &veyra_rbac::Target) -> Result<(), ApiError> {
+        self.principal.require(permission, target)?;
+        if self.mfa_required && matches!(&self.kind, Kind::User(_)) && veyra_rbac::MFA_REQUIRED.contains(&permission) && !self.mfa {
+            return Err(Error::forbidden("this permission requires a second factor: turn it on under Security, or sign in through single sign-on that asks for one").into());
+        }
+        Ok(())
+    }
+
+    pub fn require_all<'a>(&self, permissions: impl IntoIterator<Item = &'a String> + Clone, target: &veyra_rbac::Target) -> Result<(), ApiError> {
+        self.principal.require_all(permissions.clone(), target)?;
+        if self.mfa_required && matches!(&self.kind, Kind::User(_)) && !self.mfa
+            && permissions.into_iter().any(|p| veyra_rbac::MFA_REQUIRED.contains(&p.as_str()))
+        {
+            return Err(Error::forbidden("granting this permission requires a second factor: turn it on under Security, or sign in through single sign-on that asks for one").into());
+        }
+        Ok(())
+    }
+
     /// Identity to which idempotency keys belong. A workflow run keeps it across token exchanges.
     pub fn idempotency_scope(&self) -> String {
         match &self.kind {
@@ -139,7 +158,7 @@ impl FromRequestParts<App> for Caller {
             veyra_auth::user_principal(app.db(), &session).await?
         };
         let request_id = parts.extensions.get::<RequestId>().map_or_else(Uuid::new_v4, |r| r.0);
-        let caller = Caller { principal, request_id };
+        let caller = Caller { principal, request_id, mfa_required: app.cluster_admin_mfa };
         parts.extensions.insert(caller.clone());
         Ok(caller)
     }

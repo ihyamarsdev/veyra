@@ -15,14 +15,23 @@ const NONCE_LEN: usize = 12;
 /// Seals with one key. Opens with that one, and with the one it replaces while there is one.
 #[derive(Clone)]
 pub struct Cipher {
-    key: Aes256Gcm,
+    key: Option<Aes256Gcm>,
     previous: Option<Aes256Gcm>,
 }
 
 impl Cipher {
     /// `key` is 32 bytes, base64 encoded.
     pub fn new(key: &str) -> Result<Self> {
-        Ok(Self { key: load(key)?, previous: None })
+        Ok(Self { key: Some(load(key)?), previous: None })
+    }
+
+    /// The scheduler only queues work. It must not possess an encryption key.
+    pub fn without_key() -> Self {
+        Self { key: None, previous: None }
+    }
+
+    fn current(&self) -> Result<&Aes256Gcm> {
+        self.key.as_ref().context("this process has no access to secrets")
     }
 
     /// Also opens what was sealed with an earlier key.
@@ -34,14 +43,14 @@ impl Cipher {
     pub fn seal(&self, context: &str, plain: &str) -> Result<String> {
         let nonce: [u8; NONCE_LEN] = rand::random();
         let sealed = self
-            .key
+            .current()?
             .encrypt(&Nonce::from(nonce), Payload { msg: plain.as_bytes(), aad: context.as_bytes() })
             .map_err(|_| anyhow!("encryption failed"))?;
         Ok(BASE64_URL_SAFE_NO_PAD.encode([&nonce[..], &sealed].concat()))
     }
 
     pub fn open(&self, context: &str, sealed: &str) -> Result<String> {
-        open(&self.key, context, sealed).or_else(|e| match &self.previous {
+        open(self.current()?, context, sealed).or_else(|e| match &self.previous {
             Some(previous) => open(previous, context, sealed),
             None => Err(e),
         })
@@ -49,7 +58,7 @@ impl Cipher {
 
     /// The value sealed anew if it still depends on the previous key, `None` if it does not.
     pub fn renew(&self, context: &str, sealed: &str) -> Result<Option<String>> {
-        match open(&self.key, context, sealed) {
+        match open(self.current()?, context, sealed) {
             Ok(_) => Ok(None),
             Err(_) => Ok(Some(self.seal(context, &self.open(context, sealed)?)?)),
         }
@@ -97,6 +106,10 @@ mod tests {
         let c = Cipher::new(&BASE64_STANDARD.encode([7u8; 32])).unwrap();
         let s = c.seal("cluster:1", "hunter2").unwrap();
         assert!(!s.contains("hunter2"));
+        let scheduler = Cipher::without_key();
+        assert!(scheduler.seal("cluster:1", "secret").is_err());
+        assert!(scheduler.open("cluster:1", &s).is_err());
+        assert!(scheduler.renew("cluster:1", &s).is_err());
         assert_eq!(c.open("cluster:1", &s).unwrap(), "hunter2");
         assert!(c.open("cluster:2", &s).is_err());
         assert!(Cipher::new("c2hvcnQ=").is_err());

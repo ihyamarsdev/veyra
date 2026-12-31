@@ -85,7 +85,9 @@ pub(crate) async fn check(db: &PgPool, cipher: &Cipher, user: Uuid, sealed: &str
 
 pub async fn turn_off(db: &mut PgConnection, user: Uuid) -> anyhow::Result<()> {
     sqlx::query("update users set totp = null, totp_pending = null where id = $1").bind(user).execute(&mut *db).await?;
-    sqlx::query("delete from recovery_codes where user_id = $1").bind(user).execute(db).await?;
+    sqlx::query("delete from recovery_codes where user_id = $1").bind(user).execute(&mut *db).await?;
+    sqlx::query("update user_tokens set mfa = false where user_id = $1").bind(user).execute(&mut *db).await?;
+    sqlx::query("update device_logins set mfa = false where user_id = $1").bind(user).execute(db).await?;
     Ok(())
 }
 

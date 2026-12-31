@@ -46,7 +46,7 @@ The principles:
 | `crates/kubernetes`, `crates/github`, `crates/registry` | The only code that talks to each of them |
 | `crates/agent-protocol` | Messages between Veyra and the agent, now at version 3 |
 | `frontend` | Dashboard: React, TypeScript, Vite, Tailwind |
-| `migrations` | SQL migrations, run by the processes when they start |
+| `migrations` | SQL migrations, run by `veyra-api migrate`, or by the processes when they start |
 | `integrations` | GitHub action and workflows |
 | `deploy` | Helm charts, a GitOps example, Terraform for the ECR role, local development |
 | `scripts` | The demo and end-to-end tests |
@@ -83,7 +83,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Habits in this code
 
-- **A new table or column:** add a file to `migrations`; never change one that exists. Processes of the old version keep running for a moment during an upgrade.
+- **A new table or column:** add a file to `migrations`; never change one that exists. Give the processes that need it access in `deploy/postgresql/grants.sql`; the tests use the same restricted logins. Processes of the old version keep running for a moment during an upgrade.
 - **A new encrypted column:** also list it in `crates/environment/src/keys.rs`, so that it takes part when `MASTER_KEY` is replaced. The test `the_master_key_is_replaced` fails if you forget.
 - **A new permission:** add it to `crates/rbac`, and give it to existing roles in a migration.
 - **A new agent message:** older agents must still be served. Raise the protocol version if a meaning changes.

@@ -3,10 +3,16 @@
 {{- fail "image.digest must be the sha256 digest from a verified release" }}
 {{- end }}
 {{- $image := printf "%s@%s" .Values.image.repository .Values.image.digest }}
-{{- $shared := list "DATABASE_URL" "MASTER_KEY" "MASTER_KEY_PREVIOUS" }}
+{{- $keys := list "MASTER_KEY" "MASTER_KEY_PREVIOUS" }}
 {{- $api := list "OIDC_CLIENT_SECRET" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET" }}
-{{- $worker := list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" }}
-{{- $confidential := concat $shared $api $worker (list "GITHUB_APP_PRIVATE_KEY") }}
+{{- $worker := list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" "AUDIT_EXPORT_SECRET" }}
+{{- $confidential := concat $keys $api $worker (list "GITHUB_APP_PRIVATE_KEY" "DATABASE_URL" "MASTER_KEY_DIR") }}
+{{- if ne (len (uniq (list .Values.api.existingSecret .Values.worker.existingSecret .Values.scheduler.existingSecret))) 3 }}
+{{- fail "each process requires its own database Secret" }}
+{{- end }}
+{{- if hasKey .Values.config "AUTO_MIGRATE" }}
+{{- fail "run veyra-api migrate --grant separately; AUTO_MIGRATE is managed by the chart" }}
+{{- end }}
 {{- if and (hasKey .Values.config "CLUSTER_ADMIN_MFA") (ne (toString .Values.config.CLUSTER_ADMIN_MFA) "true") }}
 {{- fail "cluster administration requires MFA" }}
 {{- end }}
@@ -21,18 +27,24 @@ data:
   TRUST_PROXY: "true"
   WORKER_CONCURRENCY: {{ .Values.worker.concurrency | quote }}
   CLUSTER_ADMIN_MFA: "true"
-  {{- range $k, $v := omit .Values.config "CLUSTER_ADMIN_MFA" "GITHUB_APP_ID" }}
+  AUTO_MIGRATE: "false"
+  {{- range $k, $v := omit .Values.config "CLUSTER_ADMIN_MFA" "GITHUB_APP_ID" "AUDIT_EXPORT_URL" }}
   {{- if has $k $confidential }}{{ fail (printf "%s belongs in a Secret, not config" $k) }}{{ end }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}
+{{- range $name := list "api" "worker" "scheduler" }}
+{{- $secret := (index $root.Values $name).existingSecret }}
+{{- $connected := ne $name "scheduler" }}
+{{- $csi := and $connected $root.Values.keySecretProviderClass }}
+{{- if $connected }}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-worker
-  labels: {app.kubernetes.io/instance: {{ .Release.Name }}}
-  annotations: {{ toJson .Values.worker.serviceAccountAnnotations }}
-{{- range $name := list "api" "worker" "scheduler" }}
+  name: {{ $root.Release.Name }}-{{ $name }}
+  labels: {app.kubernetes.io/instance: {{ $root.Release.Name }}}
+  annotations: {{ toJson (index $root.Values $name).serviceAccountAnnotations }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -49,8 +61,16 @@ spec:
       annotations:
         checksum/config: {{ $root.Values.config | toJson | sha256sum }}
     spec:
-      {{- if eq $name "worker" }}
-      serviceAccountName: {{ $root.Release.Name }}-worker
+      {{- if $connected }}
+      serviceAccountName: {{ $root.Release.Name }}-{{ $name }}
+      {{- end }}
+      {{- if $csi }}
+      volumes:
+        - name: master-keys
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: {secretProviderClass: {{ $csi | quote }}}
       {{- end }}
       # Veyra asks nothing of the cluster it runs in. AWS identities come in a volume of their own.
       automountServiceAccountToken: false
@@ -63,23 +83,37 @@ spec:
           command: [veyra-{{ $name }}]
           envFrom:
             - configMapRef: {name: {{ $root.Release.Name }}}
+          {{- if $csi }}
+          volumeMounts:
+            - {name: master-keys, mountPath: /run/veyra-keys, readOnly: true}
+          {{- end }}
           env:
-            {{- range $key := $shared }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: {{ $secret | quote }}, key: DATABASE_URL}
+            {{- if $csi }}
+            - {name: MASTER_KEY_DIR, value: /run/veyra-keys}
+            {{- else if $connected }}
+            {{- range $key := $keys }}
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef: {name: {{ $root.Values.existingSecret | quote }}, key: {{ $key }}, optional: {{ eq $key "MASTER_KEY_PREVIOUS" }}}
             {{- end }}
-            {{- if and (ne $name "scheduler") $root.Values.config.GITHUB_APP_ID }}
+            {{- end }}
+            {{- if and (eq $name "worker") $root.Values.config.AUDIT_EXPORT_URL }}
+            - {name: AUDIT_EXPORT_URL, value: {{ $root.Values.config.AUDIT_EXPORT_URL | quote }}}
+            {{- end }}
+            {{- if and $connected $root.Values.config.GITHUB_APP_ID }}
             - {name: GITHUB_APP_ID, value: {{ $root.Values.config.GITHUB_APP_ID | quote }}}
             - name: GITHUB_APP_PRIVATE_KEY
               valueFrom:
                 secretKeyRef: {name: {{ $root.Values.githubSecret | quote }}, key: GITHUB_APP_PRIVATE_KEY}
             {{- end }}
-            {{- if ne $name "scheduler" }}
+            {{- if $connected }}
             {{- range $key := ternary $api $worker (eq $name "api") }}
             - name: {{ $key }}
               valueFrom:
-                secretKeyRef: {name: {{ (index $root.Values $name).existingSecret | quote }}, key: {{ $key }}, optional: true}
+                secretKeyRef: {name: {{ $secret | quote }}, key: {{ $key }}, optional: {{ not (and (eq $key "AUDIT_EXPORT_SECRET") $root.Values.config.AUDIT_EXPORT_URL) }}}
             {{- end }}
             {{- end }}
           {{- if eq $name "api" }}

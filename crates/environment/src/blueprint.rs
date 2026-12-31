@@ -486,17 +486,26 @@ impl Engine {
         Ok(out)
     }
 
-    /// Reads named secrets with a service token, which already stands for one project and config.
-    pub async fn doppler(&self, token: &str, names: &BTreeSet<&str>) -> Result<BTreeMap<String, String>> {
-        let names = names.iter().copied().collect::<Vec<_>>().join(",");
-        let mut query = vec![("format", "json")];
-        if !names.is_empty() {
-            query.push(("secrets", &names));
+    /// Check the provider's own scope on connection and every read, not the user-chosen alias.
+    async fn doppler(&self, token: &str, names: &BTreeSet<&str>) -> Result<BTreeMap<String, String>> {
+        if self.doppler_previews.is_empty() {
+            bail!("no preview configs approved in DOPPLER_PREVIEW_CONFIGS");
         }
+        let keys = names.iter().copied().chain(["DOPPLER_PROJECT", "DOPPLER_CONFIG"]).collect::<Vec<_>>().join(",");
+        let query = [("format", "json"), ("secrets", keys.as_str())];
         let r = self.http.get(format!("{}/v3/configs/config/secrets/download", self.doppler_url)).bearer_auth(token).query(&query).send().await;
         let r = r.map_err(|_| anyhow!("Doppler did not answer"))?;
         match r.status().as_u16() {
-            200 => Ok(r.json().await.context("Doppler answered something else than secrets")?),
+            200 => {
+                let mut values: BTreeMap<String, String> = r.json().await.context("Doppler answered something else than secrets")?;
+                let project = values.get("DOPPLER_PROJECT").context("Doppler did not confirm the project")?;
+                let config = values.get("DOPPLER_CONFIG").context("Doppler did not confirm the config")?;
+                if !self.doppler_previews.contains(&format!("{project}/{config}")) {
+                    bail!("Doppler token is not for an approved preview config");
+                }
+                values.retain(|key, _| names.contains(key.as_str()));
+                Ok(values)
+            }
             401 | 403 => bail!("Doppler refused the token"),
             s => bail!("Doppler answered {s}"),
         }
