@@ -51,7 +51,7 @@ The CLI and installer are also on the [releases page](https://github.com/ihyamar
 
 ### Checking a release locally
 
-CI exercises the CLI installer with a real local signing key and no Sigstore network calls. To reproduce it, install cosign v3.1.5, put the release assets (including `install.sh`, `VERSION`, and `WEB_IMAGE`) in a versioned directory, then run:
+Every release first tries the CLI installer with a real local signing key and no Sigstore network calls. To reproduce it, install cosign v3.1.5, put the release assets (including `install.sh`, `VERSION`, and `WEB_IMAGE`) in a versioned directory, then run:
 
 ```sh
 RUNNER_TEMP=$(mktemp -d)

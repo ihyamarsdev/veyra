@@ -103,11 +103,12 @@ jobs:
             if agent "${strict[@]}" --set "$flag" >/dev/null; then echo "::error::Accepted $flag"; exit 1; fi
           done
 
+  # The slowest two, so only the release does them. Run this workflow by hand to try them before, for example
+  # after changing the Dockerfile. A skipped job counts as passed where it is required.
   cli:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/cli.yml
 
-  # The slowest by far, so only the release does it. Run this workflow by hand to try it before, for example
-  # after changing the Dockerfile. A skipped job counts as passed where it is required.
   image:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
