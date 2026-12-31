@@ -2631,6 +2631,8 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
              "command": ["sh", "-ec", "psql \"$DATABASE_URL\" -qc \"create table if not exists seeds (n int); insert into seeds values (1)\""], "variables": [url]},
             {"name": "check", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "hooks": ["after_deploy"], "timeout": "1m",
              "command": ["sh", "-ec", "echo checking; test \"$FAIL\" != yes"], "variables": [{"key": "FAIL", "value": "no"}]},
+            {"name": "tick", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "schedule": "* * * * *", "timeout": "1m",
+             "command": ["sh", "-ec", "psql \"$DATABASE_URL\" -qc \"create table if not exists ticks (n int); insert into ticks values (1)\""], "variables": [url]},
             {"name": "web", "type": "container", "image": {"repository": "storefront", "tag": "none"}, "port": 8080, "exposure": "public", "depends_on": ["migrate"],
              "health": {"readiness": {"type": "http", "path": "/"}},
              "files": [{"path": "/etc/nginx/veyra.txt", "content": "n=${{ deployment.number }} ${{ variables.PASSPHRASE }} ${{ services.db.host }}\n"}],
@@ -2676,7 +2678,26 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     let (e, d) = (id(&red), owner.get(&format!("/environments/{}/deployments", id(&red))).await[0].clone());
     let steps = owner.get(&format!("/deployments/{}/steps", id(&d))).await;
     assert_eq!((&step(&steps, "migrate")["status"], &step(&steps, "web")["status"]), (&json!("succeeded"), &json!("succeeded")), "{steps}");
-    assert_eq!(owner.get(&format!("/environments/{e}/services")).await, json!({"db": "ready", "web": "ready"}));
+    let services = owner.get(&format!("/environments/{e}/services")).await;
+    assert_eq!((&services["db"], &services["web"]), (&json!("ready"), &json!("ready")));
+    // Kubernetes runs the schedule on its own, and stopping pauses it.
+    let mut tick = Value::Null;
+    for _ in 0..100 {
+        tick = owner.get(&format!("/environments/{e}/services")).await["tick"].clone();
+        if tick == "succeeded" { break; }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(tick, "succeeded");
+    assert_ne!(own(r, "select count(*) from ticks"), "0");
+    let paused = |ns: &str| kubectl(&format!("-n {ns} get cronjob tick -o jsonpath={{.spec.suspend}}")).1;
+    let b = id(&blue);
+    assert_eq!(paused(l), "false");
+    owner.post(&format!("/environments/{b}/stop"), json!({})).await;
+    owner.until(&b, "stopped").await;
+    assert_eq!(paused(l), "true");
+    owner.post(&format!("/environments/{b}/start"), json!({})).await;
+    owner.until(&b, "ready").await;
+    assert_eq!(paused(l), "false");
     assert!(owner.get(&format!("/environments/{e}/logs?service=web")).await.as_array().unwrap().iter().all(|x| x["pod"].as_str().unwrap().starts_with("web-")));
 
     let web = |ns: &str, run: &str| { let (ok, out) = kubectl(&format!("-n {ns} exec deploy/web -- {run}")); assert!(ok, "{run}: {out}"); out.trim().to_owned() };

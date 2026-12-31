@@ -1,7 +1,7 @@
 //! Carries out plans: services in order, jobs once, and the way back to an empty namespace.
 use crate::{
     cluster::{Cluster, routes},
-    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, claim_name, jobs, keepsake, storage_class, tasks},
+    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, claim_name, jobs, keepsake, scheduled, storage_class, tasks},
 };
 use chrono::Utc;
 use veyra_agent_protocol::{Plan, Step, StepStatus};
@@ -10,7 +10,7 @@ use veyra_kubernetes::{APP, DEPLOYMENT_LABEL, ENVIRONMENT_LABEL, Rollout, apply,
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},
-    batch::v1::Job as KubeJob,
+    batch::v1::{CronJob, Job as KubeJob},
     core::v1::{ConfigMap, Event, PersistentVolumeClaim, Pod, Secret, Service},
     storage::v1::StorageClass,
 };
@@ -163,6 +163,10 @@ impl Run<'_> {
             Work::Job(j, hook) => self.job(j, Some(hook)).await,
             Work::Prune => self.prune().await,
             Work::Verify(c) => self.verify(c).await,
+            Work::Schedule(j) => {
+                let cron = self.objects.schedule(j);
+                persist(|| async { apply(&self.cluster.api::<CronJob>(self.namespace), &j.name, cron.clone()).await }).await
+            }
         }
     }
 
@@ -322,6 +326,9 @@ impl Run<'_> {
         let container = |name: &str| matches!(spec.service(name), Some(SpecService::Container(_)));
         persist(|| async { k.delete_where(&routes(&k.client, ns), env, |n| !self.plan().hostnames.contains_key(n) || !container(n)).await }).await?;
         persist(|| async { k.delete_where(&k.api::<Deployment>(ns), env, |n| !container(n)).await }).await?;
+        for old in k.schedules(ns).await.map_err(|e| format!("{e:#}"))?.iter().map(|c| c.name_any()).filter(|n| scheduled(spec).all(|j| j.name != *n)) {
+            persist(|| async { Ok(k.api::<CronJob>(ns).delete_opt(&old, &DeleteParams::background()).await.map(drop)?) }).await?;
+        }
         persist(|| async { k.delete_where(&k.api::<Service>(ns), env, |n| !container(n) && spec.databases().all(|d| d.name != n)).await }).await
     }
 
@@ -428,6 +435,10 @@ impl Cluster {
 
     /// Nothing runs afterwards; volumes, values and routes stay. Databases go last.
     pub async fn stop(&self, ns: &str, env: Uuid) -> Result<(), String> {
+        for c in self.schedules(ns).await.map_err(|e| format!("{e:#}"))? {
+            let pause = json!({"spec": {"suspend": true}});
+            persist(|| async { Ok(self.api::<CronJob>(ns).patch(&c.name_any(), &PatchParams::default(), &Patch::Merge(&pause)).await.map(drop)?) }).await?;
+        }
         self.settle_jobs(ns, env, false).await?;
         let zero = json!({"spec": {"replicas": 0}});
         let deployments = persist(|| async { self.owned_by::<Deployment>(ns, env).await }).await?;
@@ -440,6 +451,25 @@ impl Cluster {
             persist(|| async { Ok(self.api::<StatefulSet>(ns).patch(&s.name_any(), &PatchParams::default(), &Patch::Merge(&zero)).await.map(drop)?) }).await?;
         }
         self.pods_end(ns, sets.iter().map(|s| s.name_any()).collect()).await
+    }
+
+    /// Jobs on a schedule, and how the newest run of each is doing.
+    pub async fn last_runs(&self, ns: &str, env: Uuid) -> anyhow::Result<Vec<(String, serde_json::Value)>> {
+        let schedules = self.schedules(ns).await?;
+        if schedules.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs = self.owned_by::<KubeJob>(ns, env).await?;
+        Ok(schedules.iter().map(|c| c.name_any()).map(|name| {
+            let mine = runs.iter().filter(|j| j.labels().get(SERVICE_LABEL) == Some(&name) && j.metadata.owner_references.iter().flatten().any(|o| o.kind == "CronJob"));
+            let state = match mine.max_by_key(|j| j.metadata.creation_timestamp.clone()).map(result) {
+                None => json!("scheduled"),
+                Some(None) => json!("running"),
+                Some(Some(Ok(()))) => json!("succeeded"),
+                Some(Some(Err(why))) => json!({"failed": why}),
+            };
+            (name, state)
+        }).collect())
     }
 
     async fn pods_end(&self, ns: &str, services: Vec<String>) -> Result<(), String> {

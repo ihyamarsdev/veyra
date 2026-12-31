@@ -10,7 +10,7 @@ export type Fields = {
   variables: VariableFields[]; files: File[]; volumes: Volume[]; waits: string[]
   port: string; open: boolean; replicas: string; check: '' | Probe['type']; path: string; required: boolean
   version: string; size: string
-  hooks: string[]; exclusive: string; timeout: string; retries: string; goOn: boolean; once: boolean
+  hooks: string[]; schedule: string; exclusive: string; timeout: string; retries: string; goOn: boolean; once: boolean
 }
 
 const COMMIT = '${{ deployment.commit_sha }}'
@@ -82,7 +82,7 @@ export function toFields(spec: Spec, s: Service): Fields {
     command: line(runs?.command), user: String(runs?.run_as_user ?? ''), variables: (runs?.variables ?? []).map(open), files: filesOf(s), volumes: volumesOf(s), waits: runs?.depends_on ?? [],
     port: String(c?.port ?? ''), open: c?.exposure === 'public', replicas: String(c?.replicas ?? 1), check: ready?.type ?? '', path: ready?.path ?? '', required: c?.required ?? true,
     version: d?.version ?? '', size: d?.storage.size ?? '',
-    hooks: j?.hooks ?? [], exclusive: j?.exclusive ?? '', timeout: j?.timeout ?? '10m', retries: String(j?.retries ?? 0), goOn: j?.on_failure === 'continue', once: j?.once ?? false,
+    hooks: j?.hooks ?? [], schedule: j?.schedule ?? '', exclusive: j?.exclusive ?? '', timeout: j?.timeout ?? '10m', retries: String(j?.retries ?? 0), goOn: j?.on_failure === 'continue', once: j?.once ?? false,
   }
 }
 
@@ -96,7 +96,9 @@ export function fromFields(old: Service, f: Fields): Service {
     files: f.files.length ? f.files.map((x) => ({ ...x, path: x.path.trim() })) : undefined,
     image: f.from ? { from: f.from } : { repository: f.repository.trim(), ...(tag.startsWith('sha256:') ? { digest: tag } : { tag: tag || (old.image.tag === COMMIT ? COMMIT : undefined) }) },
   }
-  if (old.type === 'job') return { ...old, ...runs, hooks: f.hooks, once: f.once || undefined, exclusive: f.exclusive || undefined, timeout: f.timeout.trim(), retries: Number(f.retries), on_failure: f.goOn ? 'continue' : 'stop' } satisfies Job
+  // A schedule stands alone.
+  const schedule = f.schedule.trim().replace(/\s+/g, ' ') || undefined
+  if (old.type === 'job') return { ...old, ...runs, schedule, hooks: schedule ? [] : f.hooks, once: (!schedule && f.once) || undefined, exclusive: (!schedule && f.exclusive) || undefined, timeout: f.timeout.trim(), retries: Number(f.retries), on_failure: f.goOn ? 'continue' : 'stop' } satisfies Job
   const readiness = f.check ? { ...old.health?.readiness, type: f.check, path: f.check === 'tcp' ? undefined : f.path.trim() } : undefined
   return { ...old, ...runs, port: Number(f.port), exposure: f.open ? 'public' : 'internal', replicas: Number(f.replicas), required: f.required, volumes: f.volumes.length ? f.volumes.map((v) => ({ ...v, name: v.name.trim(), path: v.path.trim(), size: v.size.trim() })) : undefined, health: { ...old.health, readiness } } satisfies Container
 }

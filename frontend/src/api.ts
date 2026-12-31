@@ -16,7 +16,7 @@ export type Environment = {
   created_at: string; expires_at: string; spec: Spec | null; images: Record<string, string> | null
 }
 /** Live state of a service: a word, or why it failed. */
-export type Rollout = 'missing' | 'progressing' | 'ready' | { failed: string }
+export type Rollout = 'missing' | 'progressing' | 'ready' | 'scheduled' | 'running' | 'succeeded' | { failed: string }
 export type Step = { stage: string; service: string; status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled'; message: string; started_at: string | null; finished_at: string | null }
 /** A job run on its own, outside a deployment. */
 export type JobRun = { job: string; status: 'running' | 'succeeded' | 'failed'; message: string; started_at: string; finished_at: string | null }

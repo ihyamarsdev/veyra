@@ -7,7 +7,7 @@ use veyra_core::policy::{Cpu, Memory, Quota};
 use veyra_kubernetes::{APP, AppSpec, ENVIRONMENT_LABEL, MANAGER, Rollout, apply, deployment, opaque, rollout, service};
 use k8s_openapi::api::{
     apps::v1::{Deployment, StatefulSet},
-    batch::v1::Job,
+    batch::v1::{CronJob, Job},
     core::v1::{ConfigMap, Namespace, PersistentVolumeClaim, Pod, ResourceQuota, Secret, Service},
 };
 use kube::{
@@ -134,6 +134,7 @@ impl Cluster {
             l.extend(self.api::<Deployment>(ns).list(&all).await?.iter().map(|o| o.labels().clone()));
             l.extend(self.api::<StatefulSet>(ns).list(&all).await?.iter().map(|o| o.labels().clone()));
             l.extend(self.api::<Job>(ns).list(&all).await?.iter().map(|o| o.labels().clone()));
+            l.extend(self.schedules(ns).await?.iter().map(|o| o.labels().clone()));
             l.extend(self.api::<PersistentVolumeClaim>(ns).list(&all).await?.iter().map(|o| o.labels().clone()));
             anyhow::Ok(l)
         };
@@ -235,6 +236,10 @@ impl Cluster {
     pub async fn status(&self, ns: &str, env: Uuid) -> Result<Value> {
         let quota = self.api::<ResourceQuota>(ns).get_opt("veyra").await?.and_then(|q| q.status).unwrap_or_default();
         let (rollout, services) = self.rollouts(ns, env).await?;
+        let mut services = json!(services);
+        for (name, state) in self.last_runs(ns, env).await? {
+            services[name] = state;
+        }
         Ok(json!({"rollout": rollout, "services": services, "usage": {"used": quota.used, "hard": quota.hard}}))
     }
 
@@ -262,6 +267,9 @@ impl Cluster {
             self.delete_where(&routes(&self.client, ns), env, |_| true).await?;
             self.delete_where(&self.api::<Deployment>(ns), env, |_| true).await?;
             self.delete_where(&self.api::<StatefulSet>(ns), env, |_| true).await?;
+            if !self.schedules(ns).await?.is_empty() {
+                self.delete_where(&self.api::<CronJob>(ns), env, |_| true).await?;
+            }
             self.delete_where(&self.api::<Job>(ns), env, |_| true).await?;
             self.delete_where(&self.api::<Service>(ns), env, |_| true).await?;
             // Kubernetes keeps a volume until the last pod using it is gone.
@@ -289,11 +297,20 @@ impl Cluster {
         config.await.map_err(text)
     }
 
+    /// None where the chart is older than schedules, and with it the agent's permission to look.
+    pub async fn schedules(&self, ns: &str) -> Result<Vec<CronJob>> {
+        match self.api::<CronJob>(ns).list(&ListParams::default()).await {
+            Err(kube::Error::Api(s)) if s.code == 403 => Ok(Vec::new()),
+            r => Ok(r?.items),
+        }
+    }
+
     async fn leftovers(&self, ns: &str) -> Result<Vec<String>> {
         let all = ListParams::default();
         let mut left = Vec::new();
         left.extend(self.api::<Deployment>(ns).list(&all).await?.iter().map(|o| format!("deployment {}", o.name_any())));
         left.extend(self.api::<StatefulSet>(ns).list(&all).await?.iter().map(|o| format!("stateful set {}", o.name_any())));
+        left.extend(self.schedules(ns).await?.iter().map(|o| format!("schedule {}", o.name_any())));
         left.extend(self.api::<Job>(ns).list(&all).await?.iter().map(|o| format!("job {}", o.name_any())));
         left.extend(self.api::<Pod>(ns).list(&all).await?.iter().map(|o| format!("pod {}", o.name_any())));
         left.extend(self.api::<Service>(ns).list(&all).await?.iter().map(|o| format!("service {}", o.name_any())));

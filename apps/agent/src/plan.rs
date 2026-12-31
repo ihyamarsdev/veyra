@@ -99,6 +99,10 @@ pub fn jobs(spec: &Spec, hook: Hook) -> impl Iterator<Item = &Job> {
     spec.services.iter().filter_map(move |s| match s { Service::Job(j) if j.hooks.contains(&hook) => Some(j), _ => None })
 }
 
+pub fn scheduled(spec: &Spec) -> impl Iterator<Item = &Job> {
+    spec.services.iter().filter_map(|s| match s { Service::Job(j) if j.schedule.is_some() => Some(j), _ => None })
+}
+
 #[derive(Clone, Copy)]
 pub enum Work<'a> {
     Start(&'a Service),
@@ -106,6 +110,8 @@ pub enum Work<'a> {
     /// Takes away what the plan no longer has.
     Prune,
     Verify(&'a Container),
+    /// Hands a job to Kubernetes, which runs it from then on.
+    Schedule(&'a Job),
 }
 
 pub struct Task<'a> {
@@ -155,6 +161,8 @@ pub fn tasks(spec: &Spec, hook: Hook) -> Vec<Vec<Task<'_>>> {
         }),
         _ => None,
     }).collect());
+    // Not before the new version is known to work.
+    out.push(scheduled(spec).map(|j| alone("Verification", &j.name, Work::Schedule(j), true)).collect());
     if hook == Hook::BeforeDeploy {
         out.push(jobs(spec, Hook::AfterDeploy).map(|j| alone(AFTER_DEPLOY, &j.name, Work::Job(j, Hook::AfterDeploy), j.on_failure == OnFailure::Stop)).collect());
     }
@@ -273,6 +281,17 @@ impl Objects<'_> {
             }]);
         }
         pod
+    }
+
+    pub fn schedule(&self, j: &Job) -> Value {
+        let mut job = self.job(j, "", 0);
+        // Runs belong to no deployment.
+        let template = json!({"metadata": {"labels": self.labels(&j.name)}, "spec": job["spec"].take()});
+        json!({"metadata": {"labels": self.labels(&j.name)}, "spec": {
+            "schedule": j.schedule, "timeZone": "Etc/UTC", "suspend": false, "concurrencyPolicy": "Forbid",
+            // One that was missed while stopped is not made up for later.
+            "startingDeadlineSeconds": 60, "successfulJobsHistoryLimit": 1, "failedJobsHistoryLimit": 1, "jobTemplate": template,
+        }})
     }
 
     /// Files one by one, so that the rest of their folder stays as the image has it.
@@ -521,6 +540,28 @@ pub mod tests {
         let start = tasks(&p.spec, Hook::BeforeStart);
         assert_eq!(start[2][0].needs, [0]);
         assert!(start[0][1].lenient && !start[0][1].required);
+    }
+
+    #[test]
+    fn a_schedule_starts_last_and_is_left_to_kubernetes() {
+        let mut v = plan();
+        v["spec"]["services"].as_array_mut().unwrap().push(json!({"name": "tidy", "type": "job", "image": {"from": "web"}, "schedule": "0 3 * * *", "depends_on": ["db"], "command": ["tidy"]}));
+        v["images"]["tidy"] = v["images"]["web"].clone();
+        let (p, c) = (serde_json::from_value::<Plan>(v).unwrap(), config());
+        assert_eq!(check(&c, &p), Ok(()));
+        for hook in [Hook::BeforeDeploy, Hook::BeforeStart] {
+            let all = tasks(&p.spec, hook);
+            let at = |f: &dyn Fn(&Task) -> bool| all.iter().position(|s| s.iter().any(f)).unwrap();
+            assert!(at(&|t| matches!(t.work, Work::Schedule(_))) > at(&|t| matches!(t.work, Work::Verify(_))));
+            assert_eq!(all.iter().flatten().filter(|t| t.service == "tidy").count(), 1);
+        }
+        let o = Objects { config: &c, plan: &p, environment: Uuid::nil(), key: "k" };
+        let cron: k8s_openapi::api::batch::v1::CronJob = serde_json::from_value(o.schedule(scheduled(&p.spec).next().unwrap())).unwrap();
+        let run = cron.spec.job_template;
+        let labels = run.metadata.unwrap().labels.unwrap();
+        assert_eq!((labels[SERVICE_LABEL].as_str(), labels.contains_key(DEPLOYMENT_LABEL)), ("tidy", false));
+        let pod = run.spec.unwrap().template.spec.unwrap();
+        assert_eq!((pod.service_account_name.as_deref(), pod.containers[0].command.as_deref()), (Some("preview"), Some(&["tidy".to_owned()][..])));
     }
 
     #[test]

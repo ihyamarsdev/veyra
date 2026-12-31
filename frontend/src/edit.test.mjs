@@ -58,6 +58,15 @@ test('a job is set to run once, and back', () => {
   assert.equal('once' in plain(fromFields(once, { ...toFields(s, once), once: false })), false)
 })
 
+test('a schedule takes the place of hooks', () => {
+  const s = starter('shop'), job = find(s, 'migrate')
+  const night = fromFields(job, { ...toFields(s, job), schedule: ' 0  3 * * * ', once: true })
+  assert.deepEqual([night.schedule, night.hooks, night.once, night.exclusive], ['0 3 * * *', [], undefined, undefined])
+  assert.deepEqual(put(s, 'migrate', night, 'Initialization').stages[1].services, [])
+  assert.equal(graph(put(s, 'migrate', night, '')).nodes.find((n) => n.id === 'migrate').note, '0 3 * * *')
+  assert.equal('schedule' in plain(fromFields(job, toFields(s, job))), false)
+})
+
 test('files and volumes are kept, renamed and compared', () => {
   const s = starter('shop'), web = find(s, 'shop')
   assert.deepEqual(['files', 'volumes'].filter((k) => k in plain(fromFields(web, toFields(s, web)))), [], 'nothing is written where there is none')

@@ -290,7 +290,7 @@ export const Chip = ({ children, mono }: { children: ReactNode; mono?: boolean }
 /* Status, time and life ---------------------------------------------------------- */
 
 const names: Record<string, string> = {
-  created: 'Not deployed', adding: 'Adding', stopping: 'Stopping', stopped: 'Stopped', progressing: 'Starting', missing: 'Not running', skipped: 'Skipped', cancelled: 'Cancelled',
+  created: 'Not deployed', scheduled: 'Scheduled', adding: 'Adding', stopping: 'Stopping', stopped: 'Stopped', progressing: 'Starting', missing: 'Not running', skipped: 'Skipped', cancelled: 'Cancelled',
   pending: 'Queued', provisioning: 'Preparing', building: 'Building', deploying: 'Deploying', updating: 'Updating', ready: 'Ready',
   provision_failed: 'Setup failed', build_failed: 'Build failed', deploy_failed: 'Deploy failed', health_check_failed: 'Not healthy',
   expired: 'Expired', deleting: 'Deleting', deleted: 'Deleted', running: 'Running', succeeded: 'Succeeded', failed: 'Failed', superseded: 'Replaced',

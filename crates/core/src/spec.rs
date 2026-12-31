@@ -201,7 +201,13 @@ pub struct Job {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_as_user: Option<i64>,
+    #[serde(default)]
     pub hooks: Vec<Hook>,
+    /// Instead of hooks: minute, hour, day, month and weekday in UTC, as cron has them.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "0 3 * * *")]
+    pub schedule: Option<String>,
     /// Not run again in an environment where it ended well, such as one that fills a database.
     #[serde(default)]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -723,13 +729,15 @@ impl Spec {
     }
 
     /// What it takes to run all containers and databases at once. `defaults` counts where nothing is set. Jobs
-    /// are left out, as they mostly run while something else does not yet.
+    /// without a schedule are left out, as they mostly run while something else does not yet.
     pub fn demand(&self, defaults: &Resources) -> Quota {
         let (mut rc, mut rm, mut lc, mut lm) = (0, 0, 0, 0);
         for s in &self.services {
             let n = match s {
                 Service::Container(c) => i64::from(c.replicas),
                 Service::Database(_) => 1,
+                // Runs beside everything else.
+                Service::Job(j) if j.schedule.is_some() => 1,
                 Service::Job(_) => continue,
             };
             let (requests, limits) = (&s.resources().requests, &s.resources().limits);
@@ -798,8 +806,20 @@ impl Spec {
             Service::Job(j) => {
                 self.check_image(&j.image, at, r);
                 check_user(j.run_as_user, at, r);
-                if j.hooks.is_empty() {
-                    r.error(format!("{at}.hooks"), "choose when the job runs");
+                match &j.schedule {
+                    None if j.hooks.is_empty() => r.error(format!("{at}.hooks"), "choose when the job runs"),
+                    None => {}
+                    Some(when) => {
+                        if !is_schedule(when) {
+                            r.error(format!("{at}.schedule"), "a schedule has five fields: minute, hour, day, month and weekday (0 to 6, from Sunday), such as '0 3 * * *'");
+                        }
+                        if !j.hooks.is_empty() {
+                            r.error(format!("{at}.schedule"), "a job runs either on a schedule or at hooks");
+                        }
+                        if j.exclusive.is_some() {
+                            r.error(format!("{at}.exclusive"), "a job on a schedule cannot keep others away from a database");
+                        }
+                    }
                 }
                 if j.once && !matches!(j.hooks[..], [Hook::BeforeDeploy | Hook::AfterDeploy]) {
                     r.error(format!("{at}.once"), "a job that runs once does so either before or after a deployment");
@@ -1100,6 +1120,19 @@ impl Spec {
     }
 }
 
+/// Five fields in numbers, a subset of what Kubernetes takes.
+fn is_schedule(text: &str) -> bool {
+    let fields: Vec<&str> = text.split(' ').collect();
+    let number = |s: &str, low: u32, high: u32| (s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten().filter(|n| (low..=high).contains(n));
+    fields.len() == 5 && fields.iter().zip([(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]).all(|(field, (low, high))| field.split(',').all(|item| {
+        let (range, step) = item.split_once('/').map_or((item, None), |(r, s)| (r, Some(s)));
+        step.is_none_or(|s| number(s, 1, high).is_some()) && match range.split_once('-') {
+            Some((a, b)) => matches!((number(a, low, high), number(b, low, high)), (Some(a), Some(b)) if a <= b),
+            None => range == "*" || number(range, low, high).is_some(),
+        }
+    }))
+}
+
 fn check_user(user: Option<i64>, at: &str, r: &mut Report) {
     if user.is_some_and(|u| !(1..=i64::from(i32::MAX)).contains(&u)) {
         r.error(format!("{at}.run_as_user"), "a user is a positive number; root is not allowed");
@@ -1169,6 +1202,32 @@ mod tests {
             (serde_json::json!({"volumes": [volume("a", "/a"), volume("a", "/b")]}), "has this name"),
             (serde_json::json!({"volumes": [volume("a", "/a")], "files": [{"path": "/a", "content": ""}]}), "mounted at this path"),
             (serde_json::json!({"volumes": (0..5).map(|i| volume(&format!("v{i}"), &format!("/v{i}"))).collect::<Vec<_>>()}), "at most 4"),
+        ] {
+            assert!(errors(more)[0].contains(says), "{says}");
+        }
+    }
+
+    #[test]
+    fn schedules_are_checked() {
+        for good in ["* * * * *", "0 3 * * *", "*/15 8-18 * * 1-5", "5,35 0 1 1,7 0", "10-50/10 * * * *"] {
+            assert!(is_schedule(good), "{good}");
+        }
+        for bad in ["", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 7", "*/0 * * * *", "5-1 * * * *", "a * * * *", "@daily", "1, * * * *", "*  * * * *", "+1 * * * *", "TZ=UTC * * * * *"] {
+            assert!(!is_schedule(bad), "{bad}");
+        }
+        let errors = |more: serde_json::Value| -> Vec<String> {
+            let mut job = serde_json::json!({"type": "job", "name": "tidy", "image": {"repository": "a"}});
+            job.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let spec: Spec = serde_json::from_value(serde_json::json!({"services": [
+                {"type": "database", "name": "db", "engine": "redis", "version": "8", "storage": {"size": "1Gi"}}, job], "stages": [{"name": "a", "services": ["db"]}]})).unwrap();
+            spec.check().into_iter().filter(|f| f.severity == Severity::Error && f.path.starts_with("services.tidy")).map(|f| f.message).collect()
+        };
+        assert_eq!(errors(serde_json::json!({"schedule": "0 3 * * *", "depends_on": ["db"]})), [""; 0], "it has no stage");
+        for (more, says) in [
+            (serde_json::json!({}), "choose when"), (serde_json::json!({"schedule": "daily"}), "five fields"),
+            (serde_json::json!({"schedule": "0 3 * * *", "hooks": ["after_deploy"]}), "either"),
+            (serde_json::json!({"schedule": "0 3 * * *", "exclusive": "db"}), "keep others away"),
+            (serde_json::json!({"schedule": "0 3 * * *", "once": true}), "runs once"),
         ] {
             assert!(errors(more)[0].contains(says), "{says}");
         }

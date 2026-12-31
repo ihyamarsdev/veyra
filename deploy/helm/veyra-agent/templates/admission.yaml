@@ -49,6 +49,13 @@ spec:
 {{- include "agent.policy" (dict "user" $user "group" "batch" "resource" "jobs" "rules" (concat (list $owned $unowned
   (list "!has(object.spec.parallelism) || object.spec.parallelism <= 1" "a job runs one pod at a time")) $pod
 )) }}
+{{- /* The runs are made by Kubernetes itself, whom no rule here holds back, so a schedule has to meet those of a job. */}}
+{{- $scheduled := list }}
+{{- range $pod }}{{ $scheduled = append $scheduled (list (index . 0 | replace "object.spec.template" "object.spec.jobTemplate.spec.template") (index . 1)) }}{{ end }}
+{{- include "agent.policy" (dict "user" $user "group" "batch" "resource" "cronjobs" "rules" (concat (list $owned $unowned
+  (list "has(object.spec.jobTemplate.metadata) && has(object.spec.jobTemplate.metadata.labels) && 'veyra.dev/environment' in object.spec.jobTemplate.metadata.labels && !has(object.spec.jobTemplate.metadata.finalizers)" "every run is labelled with its environment")
+  (list "object.spec.concurrencyPolicy == 'Forbid' && (!has(object.spec.jobTemplate.spec.parallelism) || object.spec.jobTemplate.spec.parallelism <= 1)" "a job runs one pod at a time")) $scheduled
+)) }}
 {{- include "agent.policy" (dict "user" $user "group" "apps" "resource" "statefulsets" "rules" (concat (list $owned $unowned
   (list "object.spec.replicas <= 1" "a database has one replica")
   (list (printf "has(object.spec.volumeClaimTemplates) && object.spec.volumeClaimTemplates.size() == 1 && object.spec.volumeClaimTemplates.all(v, has(v.spec.storageClassName) && v.spec.storageClassName in %s)" (toJson .Values.databases.storageClasses | replace "\"" "'")) "storage classes come from the allowlist")

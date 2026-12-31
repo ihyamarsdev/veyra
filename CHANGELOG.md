@@ -26,6 +26,7 @@ Also new:
 - Redis 7 and 8 in blueprints, next to PostgreSQL, and up to four databases in one environment. Copy the official image to a repository called `redis`, and update the agent's chart: it now allows a namespace four volumes and 20Gi of storage, unless your values say otherwise
 - Test data for new environments: a job with `once` runs until it has succeeded, and later deployments skip it
 - Files and volumes in blueprints: configuration files put into containers and jobs, and folders that survive a redeployment. Update the agent's chart first, which lets the agent make volumes
+- Jobs on a schedule: `schedule: 0 3 * * *` runs a job every night while the environment is up. Needs the agent's new chart too
 
 ## 0.3.0
 

@@ -90,7 +90,7 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
   const spec = blueprint.draft
   const [f, bind] = useFields<Fields>(toFields(spec, start))
   const connections = useGet<SecretConnection[]>(start.type !== 'database' && can(me, 'project.read', { organization_id: blueprint.organization_id, project_id: blueprint.project_id }) ? `/projects/${blueprint.project_id}/secret-connections` : null)
-  const runs = start.type !== 'database', staged = start.type !== 'job' || f.hooks.includes('before_deploy')
+  const runs = start.type !== 'database', staged = start.type !== 'job' || (!f.schedule.trim() && f.hooks.includes('before_deploy'))
   const others = spec.services.filter((s) => s.name !== old)
   const images = others.filter((s) => s.type === 'container' && !s.image.from).map((s): [string, string] => [s.name, `The image of ${s.name}`])
   const waits = awaited(spec, old ?? '').map((n): [string, string] => [n, n])
@@ -113,12 +113,13 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
         </Pair>}
       </>}
       {start.type === 'job' && <Group title="When it runs">
-        <Picks label="When it runs" options={hooks.map((h) => [h, hookName(h)])} {...bind('hooks')} />
-        {(f.once || (f.hooks.length === 1 && ['before_deploy', 'after_deploy'].includes(f.hooks[0]))) && <Toggle label="Only once" hint="For test data: after it has succeeded, later deployments of that environment skip it." {...bind('once')} />}
+        {!f.schedule.trim() && <Picks label="When it runs" options={hooks.map((h) => [h, hookName(h)])} {...bind('hooks')} />}
+        <Text label="Schedule" optional placeholder="0 3 * * *" hint="Runs again and again instead: minute, hour, day, month and weekday, in UTC. 0 3 * * * is every night at three." {...bind('schedule')} />
+        {!f.schedule.trim() && (f.once || (f.hooks.length === 1 && ['before_deploy', 'after_deploy'].includes(f.hooks[0]))) && <Toggle label="Only once" hint="For test data: after it has succeeded, later deployments of that environment skip it." {...bind('once')} />}
         <Text area label="Command" optional placeholder="/app/migrate up" hint="Quotes keep words together. Empty uses the image's own." {...bind('command')} />
         <Pair>
           <Text label="Time limit" placeholder="10m" hint="Up to 30m." {...bind('timeout')} />
-          {(databases.length > 0 || f.exclusive) && <Choice label="Changes the database" optional none="No" hint="Such jobs never run at the same time, and are not cut off halfway." options={databases} {...bind('exclusive')} />}
+          {!f.schedule.trim() && (databases.length > 0 || f.exclusive) && <Choice label="Changes the database" optional none="No" hint="Such jobs never run at the same time, and are not cut off halfway." options={databases} {...bind('exclusive')} />}
         </Pair>
       </Group>}
       {start.type === 'container' && <Group title="Network">

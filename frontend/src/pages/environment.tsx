@@ -69,7 +69,9 @@ function Services({ env, latest, running, runnable, readable }: { env: Environme
   // Between deployments everything should be there; what the cluster no longer lists is gone. Without an answer nothing is known.
   const settled = ['ready', 'health_check_failed'].includes(env.status)
   const seen = (name: string) => (live.isError ? undefined : live.data && settled ? live.data[name] ?? 'missing' : live.data?.[name])
-  const status = (name: string, job: boolean) => (job ? alone(name)?.status ?? steps.data?.find((s) => s.service === name)?.status : env.status === 'stopped' ? 'stopped' : state(seen(name))) ?? null
+  // Kubernetes runs these on its own; only the cluster knows how it went.
+  const scheduled = (name: string) => env.spec.services.some((s) => s.name === name && s.type === 'job' && s.schedule)
+  const status = (name: string, job: boolean) => (job && !scheduled(name) ? alone(name)?.status ?? steps.data?.find((s) => s.service === name)?.status : env.status === 'stopped' ? 'stopped' : state(seen(name))) ?? null
   const drawn = useMemo(() => graph(env.spec), [env.spec])
   const nodes = drawn.nodes.map((n) => { const s = status(n.id, n.kind === 'job'); return n.kind === 'gateway' ? { ...n, meta: env.preview_url.replace(/^https?:\/\//, '') } : { ...n, state: !s ? undefined : isFailed(s) ? 'down' as const : s === 'stopped' ? 'off' as const : undefined, foot: s ? statusName(s) : n.kind === 'job' ? 'Not run' : 'Unknown' } })
   // A connection moves while both ends are up, and that of a job while the job runs.

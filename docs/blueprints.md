@@ -103,7 +103,8 @@ The image is tagged with the version, for example `postgres:17` or `redis:8`. Co
 
 | Field | Default | Notes |
 |---|---|---|
-| `hooks` | required | When it runs, see below |
+| `hooks` | required, or `schedule` | When it runs, see below |
+| `schedule` | none | Runs again and again instead, see [Schedules](#schedules) |
 | `once` | `false` | `true`: not run again in an environment where it succeeded, see [Test data](#test-data) |
 | `files` | none | See [Files and volumes](#files-and-volumes) |
 | `timeout` | `10m` | 1 second to 30 minutes |
@@ -135,6 +136,24 @@ A job with `"once": true` fills a new environment's database and leaves it alone
 - Until it has succeeded, every deployment tries it again. It should therefore clean up, or do its work in one transaction.
 - Afterwards it is skipped, also when its command or image has changed. Run it by hand from the environment to have it again.
 - If the environment's data was lost in the cluster, the next deployment runs it again.
+
+### Schedules
+
+A job with a `schedule` instead of `hooks` runs again and again while the environment is up:
+
+```json
+{"type": "job", "name": "tidy", "image": {"from": "web"}, "command": ["/app/tidy"], "schedule": "0 3 * * *", "timeout": "5m"}
+```
+
+The five fields are minute, hour, day, month and weekday (0 to 6, from Sunday), **in UTC**. Each takes `*`, a number, a range such as `1-5`, a list such as `0,30`, and steps such as `*/15`. Names and `@daily` are not accepted.
+
+- It starts after a deployment has passed its checks, pauses while the environment is stopped, and goes when a new version leaves it out or the environment is deleted. A run missed in between is not made up for.
+- A run does not start while the one before it is still going.
+- It can run during a later deployment, also beside a migration, so it cannot be `exclusive`.
+- A failed run does not change the state of the environment. The environment's page shows how the last one went.
+- It counts towards [the size of the namespace](clusters.md#cpu-and-memory-quota), as it runs beside everything else.
+
+Schedules need an agent that speaks protocol 4 and the chart that came with it.
 
 ### Files and volumes
 

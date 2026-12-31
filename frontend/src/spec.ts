@@ -13,7 +13,7 @@ export type Container = Common & {
 }
 export type Engine = 'postgresql' | 'redis'
 export type Database = Common & { type: 'database'; engine: Engine; version: string; storage: { size: string; class?: string | null } }
-export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; once?: boolean; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; files?: File[]; depends_on?: string[] }
+export type Job = Common & { type: 'job'; image: Image; command?: string[]; args?: string[]; run_as_user?: number; on_failure?: 'stop' | 'continue'; hooks: string[]; schedule?: string; once?: boolean; exclusive?: string | null; timeout?: string; retries?: number; variables?: Variable[]; files?: File[]; depends_on?: string[] }
 export type Service = Container | Database | Job
 /** Asked when an environment is made. In an environment's own spec, `default` is what was chosen. */
 export type Parameter = { name: string; description?: string; default?: string; choices?: string[]; secret?: boolean }
@@ -32,6 +32,7 @@ export const engines: Record<Engine, { label: string; port: number; versions: st
 }
 
 export const hookName = (h: string) => { const s = h.replace('_', ' '); return s[0].toUpperCase() + s.slice(1) }
+export const runsAt = (j: Job) => (j.schedule ? `At ${j.schedule} UTC` : j.hooks.map(hookName).join(', ') || 'Never')
 export const imageName = (i: Image) => (i.from ? `Same as ${i.from}` : `${i.repository ?? '?'}${i.digest ? `@${i.digest.slice(0, 15)}…` : `:${i.tag?.includes('deployment.commit_sha') || !i.tag ? 'commit' : i.tag}`}`)
 export const dependsOn = (s: Service) => (s.type === 'database' ? [] : s.depends_on ?? [])
 export const variablesOf = (s: Service) => (s.type === 'database' ? [] : s.variables ?? [])
@@ -60,7 +61,7 @@ export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
     } else if (s.type === 'database') {
       nodes.push({ id: s.name, kind: 'db', name: s.name, type: `${engines[s.engine].label} ${s.version}`, meta: `${s.storage.size} · Persistent`, foot: stage(s.name), note: `TCP · ${engines[s.engine].port}`, column: 2 })
     } else {
-      nodes.push({ id: s.name, kind: 'job', name: s.name, type: 'Lifecycle job', meta: s.command?.join(' ') || imageName(s.image), foot: s.hooks.includes('before_deploy') ? stage(s.name) : 'On its own', note: s.hooks[0] ? hookName(s.hooks[0]) : 'Never', column: 0 })
+      nodes.push({ id: s.name, kind: 'job', name: s.name, type: s.schedule ? 'Scheduled job' : 'Lifecycle job', meta: s.command?.join(' ') || imageName(s.image), foot: s.hooks.includes('before_deploy') ? stage(s.name) : 'On its own', note: s.schedule ?? (s.hooks[0] ? hookName(s.hooks[0]) : 'Never'), column: 0 })
     }
     const talks = new Set([...referred(s), ...dependsOn(s)])
     for (const name of talks) {
@@ -71,7 +72,7 @@ export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
     }
     // A job shows its database only when nothing else would tie it to the picture.
     if (s.type === 'job' && !spec.services.some((o) => dependsOn(o).includes(s.name)))
-      for (const name of talks) if (known.get(name)?.type === 'database') edges.push({ from: s.name, to: name, label: hookName(s.hooks[0] ?? 'job'), dashed: true })
+      for (const name of talks) if (known.get(name)?.type === 'database') edges.push({ from: s.name, to: name, label: s.schedule ? 'Schedule' : hookName(s.hooks[0] ?? 'job'), dashed: true })
   }
   // Entrances first, so the eye starts where a request does.
   nodes.sort((a, b) => Number(b.kind === 'gateway') - Number(a.kind === 'gateway'))
