@@ -51,11 +51,13 @@ lifecycle: {default_ttl: 24h}
 
 What matters:
 
-- Names have 1 to 30 lowercase letters, digits and hyphens. At most 20 services, one of them a database.
+- Names have 1 to 30 lowercase letters, digits and hyphens. At most 20 services, with up to four databases (`postgresql` or `redis`) and volumes together.
 - An image without a `tag` uses the commit being deployed. `{from: web}` uses the image of another service. Write `repository` as it is called in the cluster's registry, without an address.
 - A variable has exactly one of `value`, `alias`, `generated` and `secret_ref`. Never write a secret as a `value`.
 - **A migration must be safe to run twice.** Every deployment runs `before_deploy` again.
 - A container may not run as root. Give `run_as_user` a number if the image names its user.
+- A job with `once: true` fills a new database with test data. One with `schedule: "0 3 * * *"` (UTC) instead of `hooks` runs again and again.
+- A container can have `files` (`path`, `content`), `volumes` (`name`, `path`, `size`; one replica only), more `ports`, and `routes` such as `{path: /api, service: api}` that share its public address.
 - A value that differs between environments is a parameter: list it under `parameters`, and use it as `${{ parameters.NAME }}`.
 
 Check it, show the person what will be published, and publish it after a yes. `create` is only for a new blueprint.

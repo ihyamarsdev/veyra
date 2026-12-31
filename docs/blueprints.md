@@ -14,7 +14,7 @@ A blueprint is the recipe of an environment: containers, databases, jobs such as
 
 Changing a blueprint does not touch environments that exist. On the **Versions** tab, **Compare** puts a version next to another one or the draft, setting by setting. The order in which services and variables are written does not count as a change. **Use as draft** brings an old version back.
 
-**Duplicate** makes a new draft from the current one, for the same application or for another one of the organization, also in another project. The two go separate ways afterwards. What differs between applications, such as a repository or a hostname, is best a [parameter](#parameters) or changed in the copy. Secrets stay behind: a `secret_ref` needs a connection or variable of the same name in the new project.
+**Duplicate** makes a new draft from the current one, for the same application or for another one of the organization, also in another project. The two go separate ways afterwards. What differs between applications, such as a repository or a hostname, is best a [parameter](#parameters) or changed in the copy. The token of an [agent](agents.md) copies only for the same application. Secrets stay behind: a `secret_ref` needs a connection or variable of the same name in the new project.
 
 The **Definition** tab has the same contents as JSON, including settings the forms do not offer.
 

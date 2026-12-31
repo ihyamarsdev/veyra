@@ -1623,6 +1623,16 @@ async fn policy_tokens() {
     assert_eq!(wide.status(Method::POST, &tokens, new("y", &developer, every)).await, 403);
     assert_eq!(wide.status(Method::DELETE, &format!("/projects/{}", s.project), Value::Null).await, 403);
     assert_eq!(wide.status(Method::GET, "/me", Value::Null).await, 403);
+    // Where a copy goes is in the body, of which the policy is not told whose it is.
+    let blueprint = id(&s.owner.post(&format!("/projects/{}/blueprints", s.project), json!({"slug": "own", "name": "Own", "application_id": s.app})).await);
+    let project = id(&s.owner.post("/projects", json!({"organization_id": s.org, "slug": "beside", "name": "Beside"})).await);
+    let beside = id(&s.owner.post(&format!("/projects/{project}/applications"), json!({"slug": "web", "name": "Web", "repository": "acme/beside",
+        "build": {"type": "image", "image": "ghcr.io/acme/web:v1"}, "deploy": {"port": 8080}})).await);
+    let copy = |slug: &str, app: &str| json!({"slug": slug, "name": slug, "application_id": app});
+    let duplicate = format!("/blueprints/{blueprint}/duplicate");
+    assert_eq!(wide.status(Method::POST, &duplicate, copy("same", &s.app)).await, 201);
+    assert_eq!(wide.status(Method::POST, &duplicate, copy("away", &beside)).await, 403);
+    assert_eq!(s.owner.status(Method::POST, &duplicate, copy("away", &beside)).await, 201);
     let (_, viewer) = make("viewer", &s.role("Viewer").await, every).await;
     assert_eq!(viewer.status(Method::GET, &format!("/environments/{named}"), Value::Null).await, 200);
     assert_eq!(viewer.status(Method::DELETE, &format!("/environments/{named}"), Value::Null).await, 403);

@@ -287,6 +287,10 @@ async fn duplicate(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>,
     if t.organization != b.organization_id {
         return Err(Error::invalid("a blueprint stays within its organization").into());
     }
+    // Its policy was told about the application that has the blueprint, not about this one.
+    if to != b.application_id && matches!(caller.kind, veyra_auth::Kind::Agent(_)) {
+        return Err(Error::forbidden("an agent's token copies a blueprint only for the same application").into());
+    }
     let new = insert(&mut tx, &caller, &t, to, &c.slug, &c.name, &b.draft, json!({"blueprint": id})).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(new)))
