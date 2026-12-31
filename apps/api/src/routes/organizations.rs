@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use veyra_auth::password;
+use veyra_auth::{Kind, password};
 use veyra_core::{
     Error,
     policy::{Policy, check_child},
@@ -36,6 +36,10 @@ pub fn router() -> OpenApiRouter<App> {
 /// Organizations the caller belongs to.
 #[utoipa::path(get, path = "/organizations", responses((status = 200, body = Vec<Organization>)))]
 async fn list(State(app): State<App>, caller: Caller) -> Result<Json<Vec<Organization>>> {
+    if let Kind::Agent(_) = caller.kind {
+        let own: Vec<Uuid> = caller.grants.0.iter().map(|g| g.organization_id).collect();
+        return Ok(Json(sqlx::query_as("select * from organizations where id = any($1)").bind(own).fetch_all(app.db()).await?));
+    }
     let rows = sqlx::query_as(
         "select o.* from organizations o join organization_members m on m.organization_id = o.id
          where m.user_id = $1 order by o.name",
@@ -93,6 +97,8 @@ async fn get(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Re
 struct OrganizationPatch {
     name: Option<String>,
     policy: Option<Policy>,
+    /// What agents may do here through the MCP server: `off`, `read` or `write`.
+    agent_access: Option<String>,
 }
 
 #[utoipa::path(patch, path = "/organizations/{id}", responses((status = 200, body = Organization)))]
@@ -101,16 +107,20 @@ async fn update(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Js
     if let Some(p) = &b.policy {
         check_child(&[], p)?;
     }
+    if b.agent_access.as_deref().is_some_and(|a| !["off", "read", "write"].contains(&a)) {
+        return Err(Error::invalid("agent_access must be off, read or write").into());
+    }
     let mut tx = app.db().begin().await?;
     let org = sqlx::query_as(
-        "update organizations set name = coalesce($2, name), policy = coalesce($3, policy) where id = $1 returning *",
+        "update organizations set name = coalesce($2, name), policy = coalesce($3, policy), agent_access = coalesce($4, agent_access) where id = $1 returning *",
     )
     .bind(id)
     .bind(&b.name)
     .bind(b.policy.as_ref().map(Db))
+    .bind(&b.agent_access)
     .fetch_one(&mut *tx)
     .await?;
-    audit(&mut tx, id, &caller.name, "organization.update", ("organization", id), json!({"policy": b.policy})).await?;
+    audit(&mut tx, id, &caller.name, "organization.update", ("organization", id), json!({"policy": b.policy, "agent_access": b.agent_access})).await?;
     tx.commit().await?;
     Ok(Json(org))
 }

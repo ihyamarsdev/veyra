@@ -1,8 +1,11 @@
 pub mod error;
 mod extract;
+mod guard;
+mod mcp;
 mod metrics;
 mod middleware;
 mod routes;
+mod skills;
 
 use axum::{
     Router,
@@ -87,12 +90,15 @@ pub fn router(app: App) -> Router {
         .merge(routes::auth::router())
         .merge(routes::password::router())
         .merge(routes::devices::router())
+        .merge(routes::oauth::router())
         .merge(routes::security::router())
         .merge(routes::organizations::router())
         .merge(routes::notifications::router())
         .merge(routes::projects::router())
         .merge(routes::shared::router())
         .merge(routes::tokens::router())
+        .merge(routes::policies::router())
+        .merge(routes::presets::router())
         .merge(routes::clusters::router())
         .merge(routes::agents::router())
         .merge(routes::rbac::router())
@@ -105,6 +111,8 @@ pub fn router(app: App) -> Router {
 
     let api = api
         .route("/openapi.json", get(move || async move { axum::Json(openapi) }))
+        // Closest to the routes, so that what a policy refuses is recorded like any other refusal.
+        .layer(from_fn_with_state(app.clone(), guard::guard))
         .layer(from_fn_with_state(app.clone(), middleware::denials))
         .layer(from_fn_with_state(app.clone(), middleware::rate_limit))
         // Outside the limiter: a dropped webhook is a lost environment.
@@ -114,6 +122,9 @@ pub fn router(app: App) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
 
     let mut root = Router::new()
+        .merge(mcp::router(app.clone(), api.clone().with_state(app.clone())))
+        .merge(routes::oauth::standard())
+        .merge(skills::router())
         .nest("/api/v1", api)
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(routes::ready));

@@ -41,6 +41,8 @@ pub struct Organization {
     pub name: String,
     #[schema(value_type = Policy)]
     pub policy: Json<Policy>,
+    /// What agents may do here through the MCP server: `off`, `read` or `write`.
+    pub agent_access: String,
     pub created_at: DateTime<Utc>,
 }
 

@@ -88,7 +88,7 @@ async fn view(app: &App, e: Environment) -> Result<CiEnvironment> {
 fn pipeline(caller: &Caller) -> Option<&CiIdentity> {
     match &caller.kind {
         Kind::Ci(ci) => Some(ci),
-        Kind::User(_) | Kind::Token(_) => None,
+        Kind::User(_) | Kind::Token(_) | Kind::Agent(_) => None,
     }
 }
 
@@ -162,28 +162,62 @@ struct SourceBody {
     name: Option<String>,
 }
 
+impl DeployBody {
+    /// What the environment belongs to, and the branch it runs.
+    fn source(&self, a: &Application) -> Result<(Source, String)> {
+        let branch = if self.source.branch.is_empty() { &a.default_branch } else { &self.source.branch };
+        let source = match (self.source.r#type.as_str(), self.source.pull_request_number, &self.source.name) {
+            ("branch", None, None) => Source::Branch,
+            ("workflow", None, None) => Source::Workflow,
+            ("pull_request", Some(n), None) => Source::PullRequest(n),
+            ("manual", None, Some(name)) => {
+                super::check_slug(name)?;
+                Source::Manual(name.clone())
+            }
+            _ => return Err(Error::invalid("source.type does not match pull_request_number and name").into()),
+        };
+        Ok((source, branch.clone()))
+    }
+}
+
+async fn existing(app: &App, application: Uuid, source: &Source, branch: &str) -> Result<Option<Environment>> {
+    Ok(match source {
+        Source::Manual(name) => app.engine.find_named(application, name).await?,
+        Source::PullRequest(n) => app.engine.find(application, Some(branch), Some(*n)).await?,
+        _ => app.engine.find(application, Some(branch), None).await?,
+    })
+}
+
+/// What a request to one of these endpoints is about, found the way the endpoint itself will find it.
+pub async fn about(app: &App, caller: &Caller, request: &axum::http::request::Parts, body: &serde_json::Value) -> Result<(Application, Option<Environment>)> {
+    fn read<T: serde::de::DeserializeOwned>(body: &serde_json::Value) -> Result<T> {
+        Ok(serde_json::from_value(body.clone()).map_err(|e| Error::invalid(e.to_string()))?)
+    }
+    if request.uri.path().ends_with("/deploy") && !request.uri.path().ends_with("/redeploy") {
+        let b: DeployBody = read(body)?;
+        let a = find_application(app, caller, b.organization.as_deref(), &b.project, b.application.as_deref()).await?;
+        let (source, branch) = b.source(&a)?;
+        let e = existing(app, a.id, &source, &branch).await?;
+        return Ok((a, e));
+    }
+    let s: Selector = match request.method {
+        axum::http::Method::GET => Query::try_from_uri(&request.uri).map_err(|e| Error::invalid(e.to_string()))?.0,
+        _ => read(body)?,
+    };
+    let a = find_application(app, caller, s.organization.as_deref(), &s.project, s.application.as_deref()).await?;
+    let e = lookup(app, &a, &s).await?;
+    Ok((a, e))
+}
+
 /// Creates or updates the environment of a branch, a pull request or a name.
 #[utoipa::path(post, path = "/ci/environments/deploy", responses((status = 202, body = CiEnvironment)))]
 async fn deploy(State(app): State<App>, caller: Caller, Json(b): Json<DeployBody>) -> Result<(StatusCode, Json<CiEnvironment>)> {
     let a = find_application(&app, &caller, b.organization.as_deref(), &b.project, b.application.as_deref()).await?;
-    let (number, branch) = (b.source.pull_request_number, if b.source.branch.is_empty() { a.default_branch.clone() } else { b.source.branch });
-    let source = match (b.source.r#type.as_str(), number, b.source.name) {
-        ("branch", None, None) => Source::Branch,
-        ("workflow", None, None) => Source::Workflow,
-        ("pull_request", Some(n), None) => Source::PullRequest(n),
-        ("manual", None, Some(name)) => {
-            super::check_slug(&name)?;
-            Source::Manual(name)
-        }
-        _ => return Err(Error::invalid("source.type does not match pull_request_number and name").into()),
-    };
+    let (source, branch) = b.source(&a)?;
+    let number = b.source.pull_request_number;
     let target = super::application_target(&a);
     caller.require(rbac::ENV_DEPLOY, &target)?;
-    let existing = match &source {
-        Source::Manual(name) => app.engine.find_named(a.id, name).await?,
-        _ => app.engine.find(a.id, Some(&branch), number).await?,
-    };
-    match &existing {
+    match &existing(&app, a.id, &source, &branch).await? {
         None => caller.require(rbac::ENV_CREATE, &target)?,
         // A name may stand for another branch by now; both have to be the caller's.
         Some(e) => own(&caller, e)?,
@@ -235,10 +269,8 @@ struct Selector {
     name: Option<String>,
 }
 
-async fn select(app: &App, caller: &Caller, s: &Selector, permission: &str) -> Result<Option<Environment>> {
-    let a = find_application(app, caller, s.organization.as_deref(), &s.project, s.application.as_deref()).await?;
-    caller.require(permission, &super::application_target(&a))?;
-    let env = match (s.environment_id, &s.name) {
+async fn lookup(app: &App, a: &Application, s: &Selector) -> Result<Option<Environment>> {
+    Ok(match (s.environment_id, &s.name) {
         (Some(id), _) => {
             let e = super::environment(&mut *app.db().acquire().await?, id).await?.0;
             Some(e).filter(|e| e.application_id == a.id)
@@ -248,7 +280,13 @@ async fn select(app: &App, caller: &Caller, s: &Selector, permission: &str) -> R
             return Err(Error::invalid("give environment_id, name, pull_request_number or branch").into());
         }
         (None, None) => app.engine.find(a.id, s.branch.as_deref(), s.pull_request_number).await?,
-    };
+    })
+}
+
+async fn select(app: &App, caller: &Caller, s: &Selector, permission: &str) -> Result<Option<Environment>> {
+    let a = find_application(app, caller, s.organization.as_deref(), &s.project, s.application.as_deref()).await?;
+    caller.require(permission, &super::application_target(&a))?;
+    let env = lookup(app, &a, s).await?;
     if let Some(e) = &env {
         caller.require(permission, &environment_target(e))?;
         check_branch(caller, &e.source_branch)?;

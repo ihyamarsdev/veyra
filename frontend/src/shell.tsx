@@ -1,4 +1,4 @@
-import { Activity, Box, Check, ChevronsUpDown, FolderGit2, LayoutDashboard, Layers, LogOut, Moon, Plus, Search, Server, Settings2, ShieldCheck, Sun } from 'lucide-react'
+import { Activity, Bot, Box, Check, ChevronsUpDown, FolderGit2, LayoutDashboard, Layers, LogOut, Moon, Plus, Search, Server, Settings2, ShieldCheck, Sun } from 'lucide-react'
 import { Dialog, DropdownMenu as Menu } from 'radix-ui'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
@@ -30,6 +30,7 @@ const pages = (me: Me, org: Org): Page[] => {
     ['/environments', 'Environments', EnvironmentIcon, true],
     ['/blueprints', 'Blueprints', Layers, true],
     ['/projects', 'Projects', FolderGit2, true],
+    ['/agents', 'Agents', Bot, true],
     ['/clusters', 'Clusters', Server, can(me, 'cluster.read', at)],
     ['/access', 'Access', RbacIcon, can(me, 'rbac.roles.manage', at)],
     ['/audit', 'Activity', Activity, can(me, 'audit_logs.read', at)],
@@ -156,6 +157,15 @@ export function Shell() {
     addEventListener('keydown', key)
     return () => removeEventListener('keydown', key)
   }, [])
+
+  // Single sign-on always comes back to the overview. An agent or terminal that asked to be let in still waits.
+  const signedIn = !!me.data
+  useEffect(() => {
+    const to = signedIn && sessionStorage.getItem('after-sign-in')
+    if (!to) return
+    sessionStorage.removeItem('after-sign-in')
+    if (location.pathname === '/' && to !== '/') go(to, { replace: true })
+  }, [signedIn, go])
 
   if (me.error?.status === 401) return <SignIn />
   if (me.error || orgs.error) return <main className="p-8"><Problem error={me.error ?? orgs.error} /></main>

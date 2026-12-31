@@ -377,7 +377,7 @@ async fn clone(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>, Jso
     let t = target(&b);
     caller.require(rbac::BLUEPRINT_CLONE, &t)?;
     caller.require(rbac::ENV_CREATE, &t)?;
-    caller.user_id()?;
+    caller.unbound()?;
     check_slug(&c.name)?;
     super::check_use(&app, &caller, b.application_id, &t).await?;
     let request = CloneRequest {

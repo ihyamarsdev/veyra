@@ -6,6 +6,8 @@ import { Toaster } from 'sonner'
 import { ApiError } from './api'
 import './index.css'
 import { Access } from './pages/access'
+import { Agents } from './pages/agents'
+import { LetAgentIn } from './pages/agent-request'
 import { ApplicationPage } from './pages/application'
 import { BlueprintPage, Blueprints } from './pages/blueprints'
 import { ClusterPage, Clusters } from './pages/clusters'
@@ -41,6 +43,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="applications/:id" element={<ApplicationPage />} />
             <Route path="clusters" element={<Clusters />} />
             <Route path="clusters/:id" element={<ClusterPage />} />
+            <Route path="agents" element={<Agents />} />
+            <Route path="oauth/authorize" element={<LetAgentIn />} />
             <Route path="access" element={<Access />} />
             <Route path="device" element={<Devices />} />
             <Route path="security" element={<Security />} />

@@ -21,8 +21,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     namespace_leases, agent_operations, blueprints, blueprint_versions,
     environment_secrets, domains, secret_connections, user_tokens,
     device_logins, shared_variables, cluster_namespaces, recovery_codes,
-    sign_in_failures, notification_channels, organization_tokens
+    sign_in_failures, notification_channels, organization_tokens,
+    oauth_clients, oauth_codes, oauth_grants, policy_tokens,
+    skill_presets, skill_preset_assignments
 TO veyra_api;
+-- History that the API adds to and cannot rewrite.
+GRANT SELECT, INSERT ON skill_preset_revisions, agent_activity TO veyra_api;
 
 -- Workers consume queued work and update deployment/agent state. Read-only
 -- access to configuration and identity data is needed to execute that work.

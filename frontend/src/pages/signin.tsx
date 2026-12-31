@@ -119,7 +119,7 @@ export function SignIn() {
   const methods = useGet<{ password: boolean; sso: boolean; setup: boolean }>('/auth/methods')
   const m = methods.data
   if (!m) return <Frame title="Sign in">{methods.error ? <Problem error={methods.error} /> : <Skeleton rows={2} />}</Frame>
-  const sso = m.sso && <a href="/api/v1/auth/login" className={cx(buttonClass(m.password ? 'plain' : 'main'), '!h-11 w-full text-base')}><KeyRound size={17} />Continue with single sign-on</a>
+  const sso = m.sso && <a href="/api/v1/auth/login" onClick={() => sessionStorage.setItem('after-sign-in', location.pathname + location.search)} className={cx(buttonClass(m.password ? 'plain' : 'main'), '!h-11 w-full text-base')}><KeyRound size={17} />Continue with single sign-on</a>
   if (m.setup) return <Frame title="Create the first account" text="Nobody uses this platform yet. You will be able to invite everyone else.">{sso && <div className="mb-6">{sso}</div>}<FirstAccount /></Frame>
   return (
     <Frame title="Sign in">

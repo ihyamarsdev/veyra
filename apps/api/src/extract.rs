@@ -12,6 +12,18 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 pub struct RequestId(pub Uuid);
 
+/// Marks what the MCP server asks of the API for an agent.
+#[derive(Clone, Copy)]
+pub struct ViaMcp {
+    pub tool: &'static str,
+    /// Asked for by the address the agent connected to.
+    pub write: bool,
+}
+
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")
+}
+
 /// The authenticated caller.
 #[derive(Clone)]
 pub struct Caller {
@@ -53,7 +65,7 @@ impl Caller {
                 let run = ci.claims.as_ref().map(|c| (c.run_id, c.run_attempt));
                 format!("{}:{}:{run:?}", self.name, ci.project_id)
             }
-            Kind::User(id) | Kind::Token(id) => id.to_string(),
+            Kind::User(id) | Kind::Token(id) | Kind::Agent(id) => id.to_string(),
         }
     }
 }
@@ -135,15 +147,22 @@ impl FromRequestParts<App> for Caller {
         if let Some(c) = parts.extensions.get::<Caller>() {
             return Ok(c.clone());
         }
-        let bearer = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer ").map(str::to_owned));
-        let principal = if let Some(token) = bearer {
+        let mcp = parts.extensions.get::<ViaMcp>().copied();
+        let mut write = mcp.is_some_and(|m| m.write);
+        let mut principal = if let Some(token) = bearer(&parts.headers).map(str::to_owned) {
             if token.starts_with(veyra_auth::TOKEN_PREFIX) {
                 veyra_auth::token_principal(app.db(), &token).await?
             } else if token.starts_with(veyra_auth::ORGANIZATION_TOKEN_PREFIX) {
                 veyra_auth::organization_principal(app.db(), &token).await?
+            } else if token.starts_with(veyra_auth::CONNECTION_PREFIX) {
+                // Given for the MCP server, so it opens nothing else.
+                mcp.ok_or(Error::Unauthorized)?;
+                let (principal, may_write) = veyra_auth::connection_principal(app.db(), &token).await?;
+                write &= may_write;
+                principal
+            } else if token.starts_with(veyra_auth::POLICY_TOKEN_PREFIX) {
+                // `guard` puts the caller in place once the policy agreed. Where it does not run, nothing is allowed.
+                return Err(Error::Unauthorized.into());
             } else {
                 veyra_auth::ci_principal(app.db(), &token).await?
             }
@@ -157,9 +176,19 @@ impl FromRequestParts<App> for Caller {
             }
             veyra_auth::user_principal(app.db(), &session).await?
         };
+        if mcp.is_some() {
+            veyra_auth::limit_agent(app.db(), &mut principal.grants, write).await?;
+        }
+        Ok(Self::remember(parts, app, principal))
+    }
+}
+
+impl Caller {
+    /// For whatever handles the request next.
+    pub fn remember(parts: &mut Parts, app: &App, principal: Principal) -> Self {
         let request_id = parts.extensions.get::<RequestId>().map_or_else(Uuid::new_v4, |r| r.0);
         let caller = Caller { principal, request_id, mfa_required: app.cluster_admin_mfa };
         parts.extensions.insert(caller.clone());
-        Ok(caller)
+        caller
     }
 }

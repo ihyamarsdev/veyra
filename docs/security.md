@@ -25,6 +25,13 @@ How to report a vulnerability is in [SECURITY.md](../SECURITY.md).
 - For tools such as Terraform. They can hold permissions for projects, applications and blueprints, and never for people, roles, tokens or environments.
 - Nobody can put a permission in one that they do not have. It lasts at most a year, and keeps working when the person who made it leaves, until it is revoked.
 
+**AI agents**
+- An agent that [connects through the MCP server](agents.md#mcp-server) acts as its person, only looks unless the address, the person and an admin all chose otherwise, and never has a permission that needs two-step sign-in. Its token works for `/mcp` alone, lasts an hour and is renewed; using an old renewal again ends the connection.
+- Only someone signed in to the dashboard can let an agent in, on a page that shows where the answer goes.
+- A [policy token](agents.md#policy-tokens) is judged on every request by its role and its policy. Whatever the policy cannot decide is refused.
+- Texts of skill presets are checked for known harmful instructions before they are saved.
+- What agents do and are refused is recorded.
+
 **Secrets**
 - Encrypted with AES-256-GCM and bound to where they are stored. Never shown, logged or put in Activity.
 - Tokens of sessions, terminals, CI and organizations, and recovery codes, are only stored as hashes.
@@ -53,6 +60,8 @@ How to report a vulnerability is in [SECURITY.md](../SECURITY.md).
 
 ## Limits to know about
 
+- **What an AI agent reads goes to the model behind it**, logs and blueprints included. Veyra has no say in where that is. Turn **MCP access** off if this may not happen; the command line then still works for whoever is signed in.
+- **An AI agent can be misled** by text in logs, names or pull requests, and then uses what it was given. Let it only look, or bound it with a policy token. The checks on skill presets know patterns, not meaning.
 - **Whoever can change a blueprint or environment can run any allowed image with that environment's secrets.** Use secrets made for previews, not those of staging or production.
 - **Whoever can change an application** can point it at any repository connected to the organization, and read its code through a build.
 - **Cluster admins** can read the secrets of running environments.

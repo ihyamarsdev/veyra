@@ -10,7 +10,7 @@ const done: Record<string, string> = { create: 'created', update: 'changed', del
 /** What people do with their own account reads better whole. */
 const whole: Record<string, string> = { 'session.start': 'signed in', 'session.end': 'signed out another browser', 'password.change': 'changed the password', 'access.refuse': 'was refused' }
 const refusals: Record<string, string> = { password: 'a wrong password', code: 'a wrong code', locked: 'too many attempts, locked for 15 minutes' }
-const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', organization_token: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team', terminal: 'terminal', notification: 'notifications to', second_factor: 'two-step sign-in' }
+const nouns: Record<string, string> = { ci_policy: 'a trusted workflow', api_credential: 'a token', organization_token: 'a token', member: 'a person', variable: 'variable', integration: 'the GitHub connection', role: 'role', organization: 'the organization', environment: 'environment', project: 'project', application: 'application', cluster: 'cluster', registry: 'the ECR role', team: 'team', terminal: 'terminal', notification: 'notifications to', second_factor: 'two-step sign-in', policy_token: 'the policy token', skill_preset: 'the skill preset', connection: 'the agent' }
 
 /** An audit entry as a sentence. */
 export function Sentence({ log }: { log: AuditLog }) {

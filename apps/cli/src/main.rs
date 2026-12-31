@@ -58,6 +58,27 @@ enum Command {
     /// Jobs of an environment made from a blueprint, such as migrations
     #[command(subcommand)]
     Job(Job),
+    /// What a coding agent should know, as your organization wants it
+    #[command(subcommand)]
+    Skill(Skill),
+    /// Any request to the API, such as: veyra api /environments/ID/events
+    Api {
+        /// What follows /api/v1
+        path: String,
+        /// GET, or POST with --data, unless given
+        #[arg(short = 'X', long)]
+        method: Option<Method>,
+        /// JSON to send, @FILE to read it from, or - for standard input
+        #[arg(short, long)]
+        data: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Skill {
+    List,
+    /// Print a skill for an agent to follow
+    Show { name: String },
 }
 
 #[derive(Subcommand)]
@@ -541,6 +562,15 @@ impl Tool {
         }
     }
 
+    /// The only organization, or else that of the project.
+    async fn home(&mut self) -> Result<String> {
+        let all = self.organizations().await?;
+        if all.len() > 1 && self.api.project.is_some() {
+            return Ok(self.the_project().await?["organization_id"].as_str().unwrap_or_default().into());
+        }
+        self.organization().await.map(|o| id(&o).into())
+    }
+
     async fn the_project(&mut self) -> Result<Value> {
         let slug = self.api.project()?.to_owned();
         let mut found = Vec::new();
@@ -882,6 +912,50 @@ async fn service(t: &mut Tool, c: Service) -> Result<()> {
     Ok(())
 }
 
+async fn skill(t: &mut Tool, c: Skill) -> Result<()> {
+    let organization = t.home().await?;
+    let preset = |v: &Value| match v["preset"]["name"].as_str() {
+        Some(name) => format!("The preset '{name}' (revision {}) of your organization applies.", v["preset"]["revision"]),
+        None => "Your organization has not changed the skills.".into(),
+    };
+    match c {
+        Skill::List => {
+            let all = t.api.get(&format!("/organizations/{organization}/skills")).await?;
+            t.show(&all, || format!("{}\n\n{}", preset(&all), table(&all["skills"], &["name", "description"])));
+        }
+        Skill::Show { name } => {
+            let s = t.api.get(&format!("/organizations/{organization}/skills/{}?load=true", encode(&name))).await?;
+            t.show(&s, || format!("> {}\n\n{}", preset(&s), s["content"].as_str().unwrap_or_default()));
+        }
+    }
+    Ok(())
+}
+
+async fn ask(t: &mut Tool, path: &str, method: Option<Method>, data: Option<String>) -> Result<()> {
+    let text = match data {
+        Some(d) if d == "-" => Some(std::io::read_to_string(std::io::stdin()).map_err(|e| Failure(Kind::Usage, e.to_string()))?),
+        Some(d) => Some(match d.strip_prefix('@') {
+            Some(file) => std::fs::read_to_string(file).map_err(|e| Failure(Kind::Usage, format!("{file}: {e}")))?,
+            None => d,
+        }),
+        None => None,
+    };
+    let body = text.map(|t| serde_json::from_str::<Value>(&t)).transpose().map_err(|e| Failure(Kind::Usage, format!("--data is no JSON: {e}")))?;
+    let path = path.strip_prefix("/api/v1").unwrap_or(path);
+    if !path.starts_with('/') {
+        return usage("a path begins with /, such as /organizations");
+    }
+    let method = method.unwrap_or(if body.is_some() { Method::POST } else { Method::GET });
+    // Many endpoints that change something take a body, though it may be empty.
+    let body = body.or_else(|| (method == Method::POST).then(|| json!({})));
+    let answer = t.api.send(method, path, body).await?;
+    t.show(&answer, || match &answer {
+        Value::String(s) => s.clone(),
+        v => serde_json::to_string_pretty(v).unwrap_or_default(),
+    });
+    Ok(())
+}
+
 /// Lines of `now` that were not there before: what follows the longest end of `before` that `now` starts with.
 fn fresh<'a>(before: &[String], now: &'a [String]) -> &'a [String] {
     let overlap = (0..=before.len()).find(|i| now.starts_with(&before[*i..])).map_or(0, |i| before.len() - i);
@@ -907,6 +981,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Environment(c) => environment(&mut t, c).await,
         Command::Service(c) => service(&mut t, c).await,
         Command::Job(c) => job(&mut t, c).await,
+        Command::Skill(c) => skill(&mut t, c).await,
+        Command::Api { path, method, data } => ask(&mut t, &path, method, data).await,
     }
 }
 

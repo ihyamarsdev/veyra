@@ -5,6 +5,7 @@ import { useAct, useGet, type Session } from '../api'
 import { browser } from '../edit'
 import { Ago, Button, Confirm, CopyButton, Form, Loaded, Page, Panel, Problem, Row, Rows, Sheet, Text, useFields, useShell } from '../ui'
 import { Link } from 'react-router'
+import { ConnectedAgents } from './agent-request'
 import { Terminals } from './device'
 import { Password } from './signin'
 
@@ -94,6 +95,7 @@ export function Security() {
               <p className="flex items-center gap-2 font-medium">Two-step sign-in{me.second_factor && <ShieldCheck size={16} className="text-ok" />}</p><p className="text-quiet">{me.second_factor ? 'On. Your password alone does not sign anyone in.' : 'Off. Whoever knows your password can sign in as you.'}</p></Row>
           </Rows></Panel>}
           <Terminals action={<Link to="/device" className="link">Sign in a terminal</Link>} />
+          <ConnectedAgents />
         </div>
         <Browsers />
       </div>

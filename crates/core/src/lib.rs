@@ -4,6 +4,7 @@ pub mod git;
 pub mod naming;
 pub mod policy;
 pub mod resolve;
+pub mod skills;
 pub mod spec;
 pub mod telemetry;
 

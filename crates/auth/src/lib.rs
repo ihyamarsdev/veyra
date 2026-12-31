@@ -2,6 +2,7 @@
 pub mod ci;
 pub mod oidc;
 pub mod password;
+pub mod policy;
 pub mod second_factor;
 
 use veyra_core::{
@@ -32,6 +33,8 @@ pub enum Kind {
     Ci(Box<CiIdentity>),
     /// A tool such as Terraform, by the id of its token.
     Token(Uuid),
+    /// An AI agent of the organization, by the id of its policy token.
+    Agent(Uuid),
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +52,14 @@ impl Principal {
     pub fn user_id(&self) -> Result<Uuid> {
         match self.kind {
             Kind::User(id) => Ok(id),
+            Kind::Ci(_) | Kind::Token(_) | Kind::Agent(_) => Err(Error::forbidden("this operation needs a signed-in user")),
+        }
+    }
+
+    /// For environments by id. Pipelines are bound to branches and runs, which only their own endpoints enforce.
+    pub fn unbound(&self) -> Result<()> {
+        match self.kind {
+            Kind::User(_) | Kind::Agent(_) => Ok(()),
             Kind::Ci(_) | Kind::Token(_) => Err(Error::forbidden("this operation needs a signed-in user")),
         }
     }
@@ -139,6 +150,76 @@ pub async fn organization_principal(db: &PgPool, token: &str) -> Result<Principa
     let (id, organization_id, name, permissions) = row.ok_or(Error::Unauthorized)?;
     let grant = Grant { organization_id, scope_type: "organization".into(), scope_id: organization_id, permissions };
     Ok(Principal { kind: Kind::Token(id), name: format!("token:{name}"), grants: Grants(vec![grant]), mfa: false })
+}
+
+pub const POLICY_TOKEN_PREFIX: &str = "veyg_";
+
+/// An agent of an organization, and the policy that has yet to judge what it asks for.
+#[derive(Clone, Debug)]
+pub struct Agent {
+    pub principal: Principal,
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub name: String,
+    pub policy: String,
+}
+
+/// Its role is read on every request, so a change to the role reaches tokens that exist. What needs
+/// a second factor is left out: nobody is there to give one.
+pub async fn agent_principal(db: &PgPool, token: &str) -> Result<Agent> {
+    let row: Option<(Uuid, Uuid, String, String, Uuid)> = sqlx::query_as(
+        "update policy_tokens set last_used_at = now() where token_hash = $1 and expires_at > now() returning id, organization_id, name, policy, role_id",
+    )
+    .bind(sha256_hex(token))
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let (id, organization_id, name, policy, role) = row.ok_or(Error::Unauthorized)?;
+    agent(db, id, organization_id, name, policy, role).await
+}
+
+pub async fn agent(db: &PgPool, id: Uuid, organization_id: Uuid, name: String, policy: String, role: Uuid) -> Result<Agent> {
+    let mut permissions = veyra_rbac::effective_permissions(&mut *db.acquire().await.map_err(anyhow::Error::from)?, role).await.map_err(anyhow::Error::from)?;
+    permissions.retain(|p| !veyra_rbac::MFA_REQUIRED.contains(&p.as_str()));
+    let grant = Grant { organization_id, scope_type: "organization".into(), scope_id: organization_id, permissions };
+    let principal = Principal { kind: Kind::Agent(id), name: format!("agent:{name}"), grants: Grants(vec![grant]), mfa: false };
+    Ok(Agent { principal, id, organization_id, name, policy })
+}
+
+pub const CONNECTION_PREFIX: &str = "veym_";
+
+/// A person's agent, let in through OAuth, and whether it may change things. Good for the MCP server alone.
+pub async fn connection_principal(db: &PgPool, token: &str) -> Result<(Principal, bool)> {
+    let row: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "update oauth_grants g set last_used_at = now() from users u
+         where u.id = g.user_id and g.access_hash = $1 and g.access_expires_at > now() and g.expires_at > now() returning u.id, u.email, g.write",
+    )
+    .bind(sha256_hex(token))
+    .fetch_optional(db)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let (id, email, write) = row.ok_or(Error::Unauthorized)?;
+    let grants = veyra_rbac::load_user(db, id).await.map_err(anyhow::Error::from)?;
+    Ok((Principal { kind: Kind::User(id), name: format!("user:{email}"), grants, mfa: false }, write))
+}
+
+/// Leaves what an agent may do through the MCP server: nothing where the organization turned it off,
+/// looking by default, and changes only if both the organization and the connection allow them.
+pub async fn limit_agent(db: &PgPool, grants: &mut Grants, write: bool) -> Result<()> {
+    let organizations: Vec<Uuid> = grants.0.iter().map(|g| g.organization_id).collect();
+    let access: std::collections::HashMap<Uuid, String> = sqlx::query_as("select id, agent_access from organizations where id = any($1)")
+        .bind(organizations)
+        .fetch_all(db)
+        .await
+        .map_err(anyhow::Error::from)?
+        .into_iter()
+        .collect();
+    grants.0.retain_mut(|g| {
+        let access = access.get(&g.organization_id).map_or("off", String::as_str);
+        g.permissions.retain(|p| p.ends_with(".read") || write && access == "write" && !veyra_rbac::MFA_REQUIRED.contains(&p.as_str()));
+        access != "off"
+    });
+    Ok(())
 }
 
 #[derive(FromRow)]

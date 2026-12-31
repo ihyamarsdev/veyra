@@ -35,7 +35,7 @@ The principles:
 
 | Path | Contents |
 |---|---|
-| `apps/api` | REST API, dashboard, agent connections, webhooks |
+| `apps/api` | REST API, dashboard, agent connections, webhooks, MCP server (`mcp.rs`), policies and activity of AI agents (`guard.rs`) |
 | `apps/worker`, `apps/scheduler` | Works through the queue; does what recurs |
 | `apps/agent` | The agent, and `veyra-agent provision` which makes namespaces |
 | `apps/cli` | `veyra` |
@@ -47,7 +47,7 @@ The principles:
 | `crates/agent-protocol` | Messages between Veyra and the agent, now at version 4 |
 | `frontend` | Dashboard: React, TypeScript, Vite, Tailwind |
 | `migrations` | SQL migrations, run by `veyra-api migrate`, or by the processes when they start |
-| `integrations` | GitHub action and workflows |
+| `integrations` | GitHub action and workflows, and the [skills](agents.md#skills) that are built into `veyra-api` |
 | `deploy` | Helm charts, a GitOps example, Terraform for the ECR role, local development |
 | `scripts` | The demo and end-to-end tests |
 
@@ -88,6 +88,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - **A new table or column:** add a file to `migrations`; never change one that exists. Give the processes that need it access in `deploy/postgresql/grants.sql`; the tests use the same restricted logins. Processes of the old version keep running for a moment during an upgrade.
 - **A new encrypted column:** also list it in `crates/environment/src/keys.rs`, so that it takes part when `MASTER_KEY` is replaced. The test `the_master_key_is_replaced` fails if you forget.
 - **A new permission:** add it to `crates/rbac`, and give it to existing roles in a migration.
+- **A new endpoint:** a policy token only reaches it if `about` in `apps/api/src/guard.rs` can tell what its ids belong to. An MCP tool in `mcp.rs` calls the endpoint through the same router, so permissions are checked in one place.
+- **A changed skill** in `integrations/skills` has to pass the same checks as a preset. A test sees to it.
 - **A new agent message:** older agents must still be served. Raise the protocol version if a meaning changes.
 - **Agents report their ledger** (`Report.held`) with every heartbeat, and `recall` in `apps/api/src/routes/agents.rs` compares it. The database must always know before the agent does: save a change before sending it, and release a namespace after the agent is done.
 - **Events of environments** always go through `transition` or `event` in `status.rs`. Notifications hang on them.
