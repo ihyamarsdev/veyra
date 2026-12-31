@@ -2,13 +2,15 @@
 type Amounts = { cpu?: string | null; memory?: string | null }
 export type Probe = { type: 'http' | 'https' | 'tcp'; path?: string | null; port?: number | null; [more: string]: unknown }
 export type Variable = { key: string; value?: string; alias?: string; secret_ref?: { connection: string; name: string }; generated?: number }
+/** What is under a path of a public address, and where it leads. */
+export type Route = { path: string; service: string; port?: number }
 /** A text file, put into the container read-only. */
 export type File = { path: string; content: string }
 export type Volume = { name: string; path: string; size: string; class?: string | null }
 type Image = { repository?: string; tag?: string; digest?: string; from?: string }
 type Common = { name: string; resources?: { requests?: Amounts; limits?: Amounts } }
 export type Container = Common & {
-  type: 'container'; image: Image; port: number; replicas?: number; command?: string[]; args?: string[]; run_as_user?: number; required?: boolean; exposure?: 'public' | 'internal'
+  type: 'container'; image: Image; port: number; ports?: number[]; routes?: Route[]; replicas?: number; command?: string[]; args?: string[]; run_as_user?: number; required?: boolean; exposure?: 'public' | 'internal'
   health?: { verify?: { path: string; expected_status?: number[] }; startup?: Probe | null; readiness?: Probe | null; liveness?: Probe | null }; variables?: Variable[]; files?: File[]; volumes?: Volume[]; depends_on?: string[]
 }
 export type Engine = 'postgresql' | 'redis'
@@ -57,6 +59,7 @@ export function graph(spec: Spec): { nodes: Node[]; edges: Edge[] } {
       if (open) {
         nodes.push({ id: `gateway:${s.name}`, kind: 'gateway', name: 'Preview gateway', type: 'HTTPS endpoint', meta: spec.domain?.pull_request ?? 'Preview domain', foot: 'Shared gateway', note: 'HTTPS · 443', column: 0 })
         edges.push({ from: `gateway:${s.name}`, to: s.name, label: 'HTTPS' })
+        for (const r of s.routes ?? []) if (r.service !== s.name && known.has(r.service)) edges.push({ from: `gateway:${s.name}`, to: r.service, label: r.path })
       }
     } else if (s.type === 'database') {
       nodes.push({ id: s.name, kind: 'db', name: s.name, type: `${engines[s.engine].label} ${s.version}`, meta: `${s.storage.size} · Persistent`, foot: stage(s.name), note: `TCP · ${engines[s.engine].port}`, column: 2 })

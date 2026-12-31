@@ -71,7 +71,9 @@ For all of them: a name of 1 to 30 lowercase letters, digits and hyphens, starti
 |---|---|---|
 | `image` | required | See [Images](#images) |
 | `port` | required | The port the application listens on |
+| `ports` | none | Up to 10 others, open to the services of the environment |
 | `exposure` | `internal` | `public` makes it open at the environment's address |
+| `routes` | none | Paths of that address that lead elsewhere, see [Paths](#paths) |
 | `replicas` | `1` | 1 to 50, and no more than the cluster allows (2 unless changed) |
 | `command`, `args` | from the image | A list of words, not one sentence |
 | `run_as_user` | from the image | A number other than 0. Required if the image names its user |
@@ -256,6 +258,25 @@ The templates in `domain` make the name in front of the cluster's preview domain
 | `named` | `{{environment_name}}-{{project_name}}` |
 
 `{{service_name}}` and `{{blueprint_name}}` are available too. With more than one public service, `{{service_name}}` is required. Dots are not allowed, because a wildcard certificate does not cover them.
+
+### Paths
+
+One address can serve several containers, so that a frontend and its API share an origin and need no CORS. Put `routes` on the public one:
+
+```json
+{
+  "type": "container", "name": "web", "image": {"repository": "shop"}, "port": 8080, "ports": [9090], "exposure": "public",
+  "routes": [{"path": "/api", "service": "api"}, {"path": "/ws", "service": "web", "port": 9090}]
+}
+```
+
+- `/api` takes `/api` and everything under it, but not `/apiary`. The longest path that fits wins, and everything else goes to `port` of the public container.
+- The service sees the path unchanged: `/api/orders` arrives as `/api/orders`.
+- `port` is the service's main one unless given, or one of its `ports`.
+- **The service it leads to can be reached from outside under that path**, even though its own `exposure` is `internal`.
+- At most 15. The checks at the end of a deployment ask `web` itself, not each path.
+
+`ports` and `routes` need an agent that speaks protocol 4.
 
 ## Checking a definition
 

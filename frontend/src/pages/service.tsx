@@ -2,7 +2,7 @@ import { ChevronDown, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { can, useGet, type Blueprint, type SecretConnection } from '../api'
 import { awaited, blank, drop, fromFields, put, references, stagesFor, toFields, users, type Fields, type Source, type VariableFields } from '../edit'
-import { disks, engines, hookName, type Engine, type File, type Probe, type Service, type Spec, type Volume } from '../spec'
+import { disks, engines, hookName, type Engine, type File, type Probe, type Route, type Service, type Spec, type Volume } from '../spec'
 import { Button, Choice, Confirm, Duration, Form, Segments, Sheet, Text, Toggle, cx, useFields, useShell } from '../ui'
 
 const kinds: [Exclude<Service['type'], 'database'> | Engine, string][] = [['container', 'Container'], ['postgresql', engines.postgresql.label], ['redis', engines.redis.label], ['job', 'Job']]
@@ -80,6 +80,23 @@ function Volumes({ value, onChange, room }: { value: Volume[]; onChange: (v: Vol
   )
 }
 
+function Routes({ containers, value, onChange }: { containers: string[]; value: Route[]; onChange: (v: Route[]) => void }) {
+  const change = (i: number, part: Partial<Route>) => onChange(value.map((r, n) => (n === i ? { ...r, ...part } : r)))
+  return (
+    <div className="space-y-3">
+      <div><p className="font-medium">Paths</p><p className="text-[13px] text-quiet">Lead what is under a path, such as /api, to another container or port. Everything else comes here.</p></div>
+      {value.map((r, i) => { const name = r.path || `path ${i + 1}`; return (
+        <div key={i} className="grid grid-cols-[minmax(0,2fr)_minmax(0,2fr)_6rem_2rem] items-start gap-2 rounded-lg border border-line p-2.5">
+          <input aria-label={`Path ${i + 1}`} className="input font-mono text-xs" placeholder="/api" required value={r.path} onChange={(e) => change(i, { path: e.target.value })} />
+          <Bare label={`Where ${name} leads`} options={(containers.includes(r.service) ? containers : [r.service, ...containers]).map((c) => [c, c])} value={r.service} onChange={(service) => change(i, { service })} />
+          <input aria-label={`Port for ${name}`} className="input font-mono text-xs" placeholder="Its port" type="number" min={1} max={65535} value={r.port ?? ''} onChange={(e) => change(i, { port: e.target.value ? Number(e.target.value) : undefined })} />
+          <Button small look="ghost" icon={X} aria-label={`Remove ${name}`} onClick={() => onChange(value.filter((_, n) => n !== i))} />
+        </div>) })}
+      {value.length < 15 && <Button small icon={Plus} onClick={() => onChange([...value, { path: '', service: containers[0] }])}>Add path</Button>}
+    </div>
+  )
+}
+
 const Bare = ({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) => (
   <span className="relative block w-full min-w-0"><select aria-label={label} className="input appearance-none truncate pr-8" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
     <ChevronDown size={16} className="pointer-events-none absolute top-2.5 right-2.5 text-quiet" /></span>
@@ -128,7 +145,9 @@ function ServiceForm({ blueprint, old, start }: { blueprint: Blueprint; old: str
           <Text label="Port" type="number" placeholder="8080" hint="Where the application listens." {...bind('port')} />
           <Choice label="Ready when" optional none="The port accepts connections" options={[['http', 'HTTP answers'], ['https', 'HTTPS answers'], ...(f.check === 'tcp' ? [['tcp', 'TCP check']] as [string, string][] : [])]} value={f.check} onChange={(c) => bind('check').onChange(c as '' | Probe['type'])} />
           {f.check !== '' && f.check !== 'tcp' && <Text label="Path to check" placeholder="/health" {...bind('path')} />}
+          <Text label="Other ports" optional placeholder="9090, 9100" hint="Open to the other services of the environment." {...bind('ports')} />
         </Pair>
+        {f.open && <Routes containers={[...others.filter((s) => s.type === 'container').map((s) => s.name), ...(f.name.trim() ? [f.name.trim()] : [])]} {...bind('routes')} />}
       </Group>}
       {runs && <Group title="Variables" text="Never write a password as text. Use a secret, or a random one made for each environment.">
         <Variables spec={spec} connections={(connections.data ?? []).map((c) => c.name)} {...bind('variables')} />

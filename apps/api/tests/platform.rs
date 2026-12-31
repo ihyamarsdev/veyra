@@ -2634,8 +2634,9 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
             {"name": "tick", "type": "job", "image": {"repository": "postgres", "tag": "17"}, "run_as_user": 70, "schedule": "* * * * *", "timeout": "1m",
              "command": ["sh", "-ec", "psql \"$DATABASE_URL\" -qc \"create table if not exists ticks (n int); insert into ticks values (1)\""], "variables": [url]},
             {"name": "web", "type": "container", "image": {"repository": "storefront", "tag": "none"}, "port": 8080, "exposure": "public", "depends_on": ["migrate"],
+             "ports": [9090], "routes": [{"path": "/second", "service": "web", "port": 9090}],
              "health": {"readiness": {"type": "http", "path": "/"}},
-             "files": [{"path": "/etc/nginx/veyra.txt", "content": "n=${{ deployment.number }} ${{ variables.PASSPHRASE }} ${{ services.db.host }}\n"}],
+             "files": [{"path": "/etc/nginx/conf.d/second.conf", "content": "server { listen 9090; location / { return 200 'second $uri'; } }"}, {"path": "/etc/nginx/veyra.txt", "content": "n=${{ deployment.number }} ${{ variables.PASSPHRASE }} ${{ services.db.host }}\n"}],
              "volumes": [{"name": "uploads", "path": "/uploads", "size": "64Mi"}],
              "variables": [url, {"key": "PUBLIC", "alias": "environment.public_url"}, {"key": "SALT", "generated": 24}, {"key": "MODE", "value": "blueprint"},
                 {"key": "PASSPHRASE", "secret_ref": {"connection": "doppler-preview", "name": "PASSPHRASE"}},
@@ -2704,6 +2705,9 @@ async fn clones(p: &Platform, owner: &Client, project: &str, app: &str) {
     assert_eq!(web(r, "cat /etc/nginx/veyra.txt"), "n=1 from-doppler db");
     assert!(web(r, "ls /etc/nginx").contains("nginx.conf"), "the image's own files are still there");
     web(r, "touch /uploads/kept");
+    let visit = async |path: &str| reqwest::Client::new().get(format!("{}{path}", std::env::var("E2E_INGRESS").unwrap())).header("host", "red-shop.preview.test").send().await.unwrap().text().await.unwrap();
+    assert_eq!(visit("/second/x").await, "second /second/x", "a path of its own, unchanged");
+    assert!(!visit("/").await.contains("second"));
 
     // Again: the data stays. A missing secret is said before the cluster is touched.
     owner.post(&format!("/environments/{e}/deploy"), json!({})).await;

@@ -99,6 +99,20 @@ pub fn jobs(spec: &Spec, hook: Hook) -> impl Iterator<Item = &Job> {
     spec.services.iter().filter_map(move |s| match s { Service::Job(j) if j.hooks.contains(&hook) => Some(j), _ => None })
 }
 
+/// All ports of a container, the main one first.
+pub fn ports(c: &Container) -> Vec<u16> {
+    std::iter::once(c.port).chain(c.ports.iter().copied()).collect()
+}
+
+/// Where each path of a public container leads: path, service and port. The gateway takes the longest that fits.
+pub fn paths(spec: &Spec, c: &Container) -> Vec<(String, String, u16)> {
+    let elsewhere = c.routes.iter().filter_map(|r| match spec.service(&r.service)? {
+        Service::Container(t) => Some((r.path.clone(), t.name.clone(), r.port.unwrap_or(t.port))),
+        _ => None,
+    });
+    elsewhere.chain([("/".into(), c.name.clone(), c.port)]).collect()
+}
+
 pub fn scheduled(spec: &Spec) -> impl Iterator<Item = &Job> {
     spec.services.iter().filter_map(|s| match s { Service::Job(j) if j.schedule.is_some() => Some(j), _ => None })
 }
@@ -241,7 +255,7 @@ impl Objects<'_> {
     }
 
     /// One container under restricted Pod Security, which sees its own values only.
-    fn pod(&self, name: &str, user: Option<i64>, resources: &spec::Resources, port: Option<u16>, targets: &[String]) -> Value {
+    fn pod(&self, name: &str, user: Option<i64>, resources: &spec::Resources, ports: &[u16], targets: &[String]) -> Value {
         let empty = Values::default();
         let v = self.plan.values.get(name).unwrap_or(&empty);
         let mut env: Vec<Value> = Vec::new();
@@ -255,8 +269,8 @@ impl Objects<'_> {
             "name": name, "image": self.plan.images[name], "imagePullPolicy": "IfNotPresent", "resources": resources,
             "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
         });
-        if let Some(port) = port {
-            container["ports"] = json!([{"containerPort": port, "protocol": "TCP"}]);
+        if let Some(port) = ports.first() {
+            container["ports"] = ports.iter().map(|p| json!({"containerPort": p, "protocol": "TCP"})).collect();
             if !v.variables.contains_key("PORT") && !v.secrets.contains_key("PORT") {
                 env.push(json!({"name": "PORT", "value": port.to_string()}));
             }
@@ -332,7 +346,7 @@ impl Objects<'_> {
     }
 
     pub fn container(&self, c: &Container) -> Value {
-        let mut pod = self.pod(&c.name, c.run_as_user, &c.resources, Some(c.port), &self.targets(c.depends_on.iter()));
+        let mut pod = self.pod(&c.name, c.run_as_user, &c.resources, &ports(c), &self.targets(c.depends_on.iter()));
         let container = &mut pod["containers"][0];
         for (key, words) in [("command", &c.command), ("args", &c.args)] {
             if !words.is_empty() {
@@ -362,9 +376,14 @@ impl Objects<'_> {
         }})
     }
 
-    pub fn service(&self, name: &str, port: u16) -> Value {
+    pub fn service(&self, name: &str, ports: &[u16]) -> Value {
+        let entry = |p: &u16| match ports.len() {
+            1 => json!({"port": p, "targetPort": p, "protocol": "TCP"}),
+            // Several have to be told apart by name.
+            _ => json!({"name": format!("p{p}"), "port": p, "targetPort": p, "protocol": "TCP"}),
+        };
         json!({"metadata": {"labels": self.labels(name)},
-            "spec": {"type": "ClusterIP", "selector": {"app": name}, "ports": [{"port": port, "targetPort": port, "protocol": "TCP"}]}})
+            "spec": {"type": "ClusterIP", "selector": {"app": name}, "ports": ports.iter().map(entry).collect::<Vec<_>>()}})
     }
 
     /// Compared before a database is applied again.
@@ -379,7 +398,7 @@ impl Objects<'_> {
             Engine::Postgresql => (self.config.database_user, "/var/lib/postgresql/data"),
             Engine::Redis => (REDIS_USER, "/data"),
         };
-        let mut pod = self.pod(&d.name, Some(user), &d.resources, None, &[]);
+        let mut pod = self.pod(&d.name, Some(user), &d.resources, &[], &[]);
         pod["securityContext"]["fsGroup"] = user.into();
         let container = &mut pod["containers"][0];
         container["ports"] = json!([{"containerPort": d.engine.port(), "protocol": "TCP"}]);
@@ -413,7 +432,7 @@ impl Objects<'_> {
     }
 
     pub fn job(&self, j: &Job, name: &str, generation: i64) -> Value {
-        let mut pod = self.pod(&j.name, j.run_as_user, &j.resources, None, &self.targets(j.depends_on.iter().chain(&j.exclusive)));
+        let mut pod = self.pod(&j.name, j.run_as_user, &j.resources, &[], &self.targets(j.depends_on.iter().chain(&j.exclusive)));
         pod["restartPolicy"] = "Never".into();
         for (key, words) in [("command", &j.command), ("args", &j.args)] {
             if !words.is_empty() {
@@ -540,6 +559,26 @@ pub mod tests {
         let start = tasks(&p.spec, Hook::BeforeStart);
         assert_eq!(start[2][0].needs, [0]);
         assert!(start[0][1].lenient && !start[0][1].required);
+    }
+
+    #[test]
+    fn ports_and_paths_lead_to_their_service() {
+        let mut v = plan();
+        v["spec"]["services"][3]["ports"] = json!([9090]);
+        v["spec"]["services"][3]["routes"] = json!([{"path": "/ws", "service": "web", "port": 9090}, {"path": "/api", "service": "api"}]);
+        v["spec"]["services"].as_array_mut().unwrap().push(json!({"name": "api", "type": "container", "image": {"repository": "web"}, "port": 81}));
+        v["images"]["api"] = v["images"]["web"].clone();
+        let (p, c) = (serde_json::from_value::<Plan>(v).unwrap(), config());
+        let o = Objects { config: &c, plan: &p, environment: Uuid::nil(), key: "k" };
+        let (Some(Service::Container(web)), Some(Service::Container(api))) = (p.spec.service("web"), p.spec.service("api")) else { unreachable!() };
+        let to = |path: &str, service: &str, port| (path.to_owned(), service.to_owned(), port);
+        assert_eq!(paths(&p.spec, web), [to("/ws", "web", 9090), to("/api", "api", 81), to("/", "web", 8080)]);
+        let names = |c: &Container| o.service(&c.name, &ports(c))["spec"]["ports"].as_array().unwrap().iter().map(|p| (p["name"].as_str().map(str::to_owned), p["port"].as_u64().unwrap())).collect::<Vec<_>>();
+        assert_eq!(names(web), [(Some("p8080".into()), 8080), (Some("p9090".into()), 9090)]);
+        assert_eq!(names(api), [(None, 81)]);
+        let pod = &o.container(web)["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(pod["ports"].as_array().unwrap().len(), 2);
+        assert!(pod["env"].as_array().unwrap().contains(&json!({"name": "PORT", "value": "8080"})), "the main one");
     }
 
     #[test]

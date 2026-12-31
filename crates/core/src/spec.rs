@@ -18,6 +18,9 @@ const MAX_NAME: usize = 30;
 /// As many as the agent's chart lets a namespace have, those of databases included.
 const MAX_VOLUMES: usize = 4;
 const MAX_FILES: usize = 10;
+const MAX_PORTS: usize = 10;
+/// The Gateway API allows 16 rules, one of which is for everything else.
+const MAX_ROUTES: usize = 15;
 /// All files of an environment share one Secret, which Kubernetes limits to 1 MiB with everything else in it.
 const MAX_FILES_TOTAL: usize = 256 * 1024;
 const DOMAIN_VARIABLES: &[&str] =
@@ -138,6 +141,10 @@ pub struct Container {
     pub name: String,
     pub image: Image,
     pub port: u16,
+    /// Others it listens on, open to the rest of the environment.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<u16>,
     #[serde(default = "one")]
     pub replicas: u32,
     #[serde(default)]
@@ -151,6 +158,10 @@ pub struct Container {
     pub run_as_user: Option<i64>,
     #[serde(default)]
     pub exposure: Exposure,
+    /// Paths of its public address that lead elsewhere.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<Route>,
     #[serde(default)]
     #[serde(skip_serializing_if = "unset")]
     pub health: Health,
@@ -234,6 +245,19 @@ pub struct Job {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+}
+
+/// Everything under a path, which the service gets to see unchanged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    #[schema(example = "/api")]
+    pub path: String,
+    pub service: String,
+    /// The service's main port without it.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 /// A text file put into the container, read-only.
@@ -771,6 +795,10 @@ impl Spec {
                 if c.port == 0 {
                     r.error(format!("{at}.port"), "a port is 1 to 65535");
                 }
+                if c.ports.len() > MAX_PORTS || c.ports.contains(&0) || c.ports.contains(&c.port) || c.ports.iter().collect::<BTreeSet<_>>().len() != c.ports.len() {
+                    r.error(format!("{at}.ports"), format!("other ports are 1 to 65535, each different from port and named once, and at most {MAX_PORTS}"));
+                }
+                self.check_routes(c, at, r);
                 if !(1..=50).contains(&c.replicas) {
                     r.error(format!("{at}.replicas"), "replicas are 1 to 50");
                 }
@@ -947,6 +975,33 @@ impl Spec {
             }
         }
         own
+    }
+
+    fn check_routes(&self, c: &Container, at: &str, r: &mut Report) {
+        if !c.routes.is_empty() && c.exposure != Exposure::Public {
+            r.error(format!("{at}.routes"), "only a public service has an address to divide");
+        }
+        if c.routes.len() > MAX_ROUTES {
+            r.error(format!("{at}.routes"), format!("at most {MAX_ROUTES} routes"));
+        }
+        let mut paths = BTreeSet::new();
+        for route in &c.routes {
+            let at = format!("{at}.routes.{}", route.path);
+            if route.path.len() > 200 || !route.path.strip_prefix('/').is_some_and(|p| p.split('/').all(|part| !matches!(part, "." | "..") && plain(part, b"._-~"))) {
+                r.error(&at, "a path starts with /, does not end with one, and has letters, digits and . _ - ~ between its slashes");
+            }
+            if !paths.insert(&route.path) {
+                r.error(&at, "another route has this path");
+            }
+            match self.service(&route.service) {
+                Some(Service::Container(target)) => {
+                    if route.port.is_some_and(|p| p != target.port && !target.ports.contains(&p)) {
+                        r.error(&at, format!("'{}' has no port {}", target.name, route.port.unwrap_or_default()));
+                    }
+                }
+                _ => r.error(&at, format!("'{}' is not a container here", route.service)),
+            }
+        }
     }
 
     /// Files and volumes, which must not get into each other's way.
@@ -1204,6 +1259,30 @@ mod tests {
             (serde_json::json!({"volumes": (0..5).map(|i| volume(&format!("v{i}"), &format!("/v{i}"))).collect::<Vec<_>>()}), "at most 4"),
         ] {
             assert!(errors(more)[0].contains(says), "{says}");
+        }
+    }
+
+    #[test]
+    fn ports_and_routes_are_checked() {
+        let errors = |more: serde_json::Value| -> Vec<String> {
+            let mut web = serde_json::json!({"type": "container", "name": "web", "image": {"repository": "web"}, "port": 80, "ports": [90], "exposure": "public"});
+            web.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let spec: Spec = serde_json::from_value(serde_json::json!({"services": [web, {"type": "container", "name": "api", "image": {"repository": "api"}, "port": 81},
+                {"type": "database", "name": "db", "engine": "redis", "version": "8", "storage": {"size": "1Gi"}}], "stages": [{"name": "a", "services": ["web", "api", "db"]}]})).unwrap();
+            spec.check().into_iter().filter(|f| f.severity == Severity::Error).map(|f| f.message).collect()
+        };
+        let route = |path: &str, service: &str, port: Option<u16>| serde_json::json!({"routes": [{"path": path, "service": service, "port": port}]});
+        for good in [route("/api", "api", None), route("/api/v1", "api", Some(81)), route("/ws", "web", Some(90))] {
+            assert_eq!(errors(good), [""; 0]);
+        }
+        for (more, says) in [
+            (route("/", "api", None), "starts with /"), (route("/api/", "api", None), "starts with /"), (route("/a/../b", "api", None), "starts with /"),
+            (route("/api", "db", None), "not a container"), (route("/api", "gone", None), "not a container"), (route("/api", "api", Some(82)), "no port 82"),
+            (serde_json::json!({"ports": [80]}), "other ports"), (serde_json::json!({"ports": [0]}), "other ports"), (serde_json::json!({"ports": [5, 5]}), "other ports"),
+            (serde_json::json!({"routes": [{"path": "/a", "service": "api"}, {"path": "/a", "service": "web"}]}), "another route"),
+            (serde_json::json!({"exposure": "internal", "routes": [{"path": "/a", "service": "api"}]}), "only a public"),
+        ] {
+            assert!(errors(more).iter().any(|e| e.contains(says)), "{says}");
         }
     }
 

@@ -1,4 +1,4 @@
-import { engines, filesOf, volumesOf, type Container, type Database, type Engine, type File, type Job, type Probe, type Service, type Spec, type Variable, type Volume } from './spec.ts'
+import { engines, filesOf, volumesOf, type Container, type Database, type Engine, type File, type Job, type Probe, type Route, type Service, type Spec, type Variable, type Volume } from './spec.ts'
 
 /* Changes to a blueprint as the forms make them. Whatever a form does not show is kept as it was. */
 
@@ -8,7 +8,7 @@ export type VariableFields = { key: string; source: Source; text: string; connec
 export type Fields = {
   name: string; stage: string; from: string; repository: string; tag: string; command: string; user: string; cpu: string; memory: string
   variables: VariableFields[]; files: File[]; volumes: Volume[]; waits: string[]
-  port: string; open: boolean; replicas: string; check: '' | Probe['type']; path: string; required: boolean
+  port: string; ports: string; routes: Route[]; open: boolean; replicas: string; check: '' | Probe['type']; path: string; required: boolean
   version: string; size: string
   hooks: string[]; schedule: string; exclusive: string; timeout: string; retries: string; goOn: boolean; once: boolean
 }
@@ -80,7 +80,7 @@ export function toFields(spec: Spec, s: Service): Fields {
     name: s.name, stage: stageOf(spec, s.name) || usual[s.type], cpu: s.resources?.limits?.cpu ?? '', memory: s.resources?.limits?.memory ?? '',
     from: runs?.image.from ?? '', repository: runs?.image.repository ?? '', tag: runs?.image.digest ?? (runs?.image.tag === COMMIT ? '' : runs?.image.tag ?? ''),
     command: line(runs?.command), user: String(runs?.run_as_user ?? ''), variables: (runs?.variables ?? []).map(open), files: filesOf(s), volumes: volumesOf(s), waits: runs?.depends_on ?? [],
-    port: String(c?.port ?? ''), open: c?.exposure === 'public', replicas: String(c?.replicas ?? 1), check: ready?.type ?? '', path: ready?.path ?? '', required: c?.required ?? true,
+    port: String(c?.port ?? ''), ports: (c?.ports ?? []).join(', '), routes: c?.routes ?? [], open: c?.exposure === 'public', replicas: String(c?.replicas ?? 1), check: ready?.type ?? '', path: ready?.path ?? '', required: c?.required ?? true,
     version: d?.version ?? '', size: d?.storage.size ?? '',
     hooks: j?.hooks ?? [], schedule: j?.schedule ?? '', exclusive: j?.exclusive ?? '', timeout: j?.timeout ?? '10m', retries: String(j?.retries ?? 0), goOn: j?.on_failure === 'continue', once: j?.once ?? false,
   }
@@ -100,7 +100,9 @@ export function fromFields(old: Service, f: Fields): Service {
   const schedule = f.schedule.trim().replace(/\s+/g, ' ') || undefined
   if (old.type === 'job') return { ...old, ...runs, schedule, hooks: schedule ? [] : f.hooks, once: (!schedule && f.once) || undefined, exclusive: (!schedule && f.exclusive) || undefined, timeout: f.timeout.trim(), retries: Number(f.retries), on_failure: f.goOn ? 'continue' : 'stop' } satisfies Job
   const readiness = f.check ? { ...old.health?.readiness, type: f.check, path: f.check === 'tcp' ? undefined : f.path.trim() } : undefined
-  return { ...old, ...runs, port: Number(f.port), exposure: f.open ? 'public' : 'internal', replicas: Number(f.replicas), required: f.required, volumes: f.volumes.length ? f.volumes.map((v) => ({ ...v, name: v.name.trim(), path: v.path.trim(), size: v.size.trim() })) : undefined, health: { ...old.health, readiness } } satisfies Container
+  const ports = f.ports.split(/[\s,]+/).filter(Boolean).map(Number)
+  return { ...old, ...runs, port: Number(f.port), ports: ports.length ? ports : undefined, exposure: f.open ? 'public' : 'internal', replicas: Number(f.replicas), required: f.required,
+    routes: f.open && f.routes.length ? f.routes.map((r) => ({ path: r.path.trim(), service: r.service, port: r.port || undefined })) : undefined, volumes: f.volumes.length ? f.volumes.map((v) => ({ ...v, name: v.name.trim(), path: v.path.trim(), size: v.size.trim() })) : undefined, health: { ...old.health, readiness } } satisfies Container
 }
 
 /** Follows a service to its new name wherever others mention it. */
@@ -113,7 +115,7 @@ function renamed(s: Service, from: string, to: string): Service {
     ...(v.alias !== undefined && { alias: v.alias.replace(new RegExp(`^(\\s*services\\.)${at}(?=\\.)`), `$1${to}`) }),
     ...(v.value !== undefined && { value: within(v.value) }) }))
   const both = { variables, ...(s.files && { files: s.files.map((f) => ({ ...f, content: within(f.content) })) }), depends_on: s.depends_on?.map((d) => swap(d)!), image: s.image.from ? { ...s.image, from: swap(s.image.from) } : s.image }
-  return s.type === 'job' ? { ...s, ...both, exclusive: swap(s.exclusive) } : { ...s, ...both }
+  return s.type === 'job' ? { ...s, ...both, exclusive: swap(s.exclusive) } : { ...s, ...both, ...(s.routes && { routes: s.routes.map((r) => ({ ...r, service: swap(r.service)! })) }) }
 }
 
 /** The blueprint with a service added, or put in place of the one called `old`. */
@@ -146,9 +148,9 @@ export function drop(spec: Spec, name: string): Spec {
   }
 }
 
-/** Who would miss a service: by variable, by file or by taking its image. */
+/** Who would miss a service: by variable, by file, by path or by taking its image. */
 export const users = (spec: Spec, name: string) => spec.services.filter((s) => s.type !== 'database' && s.name !== name
-  && (s.image.from === name || s.variables?.some((v) => `${v.alias ?? ''} ${v.value ?? ''}`.includes(`services.${name}.`)) || s.files?.some((f) => f.content.includes(`services.${name}.`)))).map((s) => s.name)
+  && (s.image.from === name || (s.type === 'container' && s.routes?.some((r) => r.service === name)) || s.variables?.some((v) => `${v.alias ?? ''} ${v.value ?? ''}`.includes(`services.${name}.`)) || s.files?.some((f) => f.content.includes(`services.${name}.`)))).map((s) => s.name)
 
 /** A browser and its system in a few words, from what it calls itself. */
 export function browser(agent: string) {

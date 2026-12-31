@@ -20,11 +20,12 @@ function settings(value: unknown, path: string[], out: Map<string, string>) {
 }
 
 const ofService = (s: Service) => {
-  const { name: _, ...rest } = s as Service & { variables?: unknown; files?: unknown; volumes?: unknown }
-  delete rest.variables; delete rest.files; delete rest.volumes
+  const { name: _, ...rest } = s as Service & { variables?: unknown; files?: unknown; volumes?: unknown; routes?: unknown }
+  delete rest.variables; delete rest.files; delete rest.volumes; delete rest.routes
   const out = settings(rest, [], new Map())
   for (const v of variablesOf(s)) out.set(`variable ${v.key}`, source(v))
   for (const f of filesOf(s)) out.set(`file ${f.path}`, f.content || '(empty)')
+  if (s.type === 'container') for (const r of s.routes ?? []) out.set(`path ${r.path}`, `${r.service}${r.port ? `:${r.port}` : ''}`)
   for (const v of volumesOf(s)) out.set(`volume ${v.name}`, [v.path, v.size, v.class].filter(Boolean).join(', '))
   return out
 }

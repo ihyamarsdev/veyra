@@ -1,7 +1,7 @@
 //! Carries out plans: services in order, jobs once, and the way back to an empty namespace.
 use crate::{
     cluster::{Cluster, routes},
-    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, claim_name, jobs, keepsake, scheduled, storage_class, tasks},
+    plan::{DATABASE_ANNOTATION, EXCLUSIVE_LABEL, OPTIONAL_LABEL, Objects, PLAN_KEY, SERVICE_LABEL, Task, Work, job_name, claim_name, jobs, keepsake, paths, ports, scheduled, storage_class, tasks},
 };
 use chrono::Utc;
 use veyra_agent_protocol::{Plan, Step, StepStatus};
@@ -209,12 +209,12 @@ impl Run<'_> {
         for v in &c.volumes {
             self.volume(&c.name, v).await?;
         }
-        let (service, deployment) = (self.objects.service(&c.name, c.port), self.objects.container(c));
+        let (service, deployment) = (self.objects.service(&c.name, &ports(c)), self.objects.container(c));
         persist(|| async { apply(&k.api::<Service>(ns), &c.name, service.clone()).await }).await?;
         persist(|| async { apply(&k.api::<Deployment>(ns), &c.name, deployment.clone()).await }).await?;
         self.ready(&c.name, || async { rollout(&k.client, ns, &c.name).await }).await?;
         if let Some(host) = self.plan().hostnames.get(&c.name).filter(|_| c.exposure == Exposure::Public) {
-            persist(|| async { k.apply_route(ns, &c.name, self.objects.labels(&c.name), host, c.port).await }).await?;
+            persist(|| async { k.apply_route(ns, &c.name, self.objects.labels(&c.name), host, &paths(&self.plan().spec, c)).await }).await?;
         }
         Ok(())
     }
@@ -241,7 +241,7 @@ impl Run<'_> {
 
     async fn database(&self, d: &Database) -> Result<(), String> {
         let (k, ns) = (self.cluster, self.namespace);
-        let (service, set) = (self.objects.service(&d.name, d.engine.port()), self.objects.database(d));
+        let (service, set) = (self.objects.service(&d.name, &[d.engine.port()]), self.objects.database(d));
         persist(|| async { apply(&k.api::<Service>(ns), &d.name, service.clone()).await }).await?;
         persist(|| async { apply(&k.api::<StatefulSet>(ns), &d.name, set.clone()).await }).await?;
         self.ready(&d.name, || async { k.rollout_set(ns, &d.name).await }).await

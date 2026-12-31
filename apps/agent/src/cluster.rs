@@ -175,22 +175,24 @@ impl Cluster {
         d["metadata"]["labels"] = owner.clone();
         apply(&self.api::<Deployment>(ns), APP, d).await?;
         apply(&self.api::<Service>(ns), APP, service).await?;
-        self.apply_route(ns, APP, owner, &hostname(env, &self.config.domain), 80).await
+        self.apply_route(ns, APP, owner, &hostname(env, &self.config.domain), &[("/".into(), APP.into(), 80)]).await
     }
 
-    pub async fn apply_route(&self, ns: &str, name: &str, labels: Value, host: &str, port: u16) -> Result<()> {
+    /// `paths` tell which service and port get what is under each.
+    pub async fn apply_route(&self, ns: &str, name: &str, labels: Value, host: &str, paths: &[(String, String, u16)]) -> Result<()> {
         let c = &self.config;
         let mut parent = json!({"name": c.gateway, "namespace": c.gateway_namespace});
         if let Some(section) = &c.gateway_section {
             parent["sectionName"] = section.as_str().into();
         }
+        let rule = |(path, service, port): &(String, String, u16)| json!({"matches": [{"path": {"type": "PathPrefix", "value": path}}], "backendRefs": [{"name": service, "port": port}]});
         let route = json!({
             "apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
             "metadata": {"name": name, "labels": labels},
             "spec": {
                 "parentRefs": [parent],
                 "hostnames": [host],
-                "rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/"}}], "backendRefs": [{"name": name, "port": port}]}],
+                "rules": paths.iter().map(rule).collect::<Vec<_>>(),
             },
         });
         routes(&self.client, ns)

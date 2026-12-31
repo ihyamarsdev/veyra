@@ -58,6 +58,21 @@ test('a job is set to run once, and back', () => {
   assert.equal('once' in plain(fromFields(once, { ...toFields(s, once), once: false })), false)
 })
 
+test('ports and paths are kept, renamed and compared', () => {
+  let s = starter('shop')
+  s = put(s, null, { type: 'container', name: 'api', image: { repository: 'api' }, port: 81 }, 'Application')
+  const web = find(s, 'shop'), routes = [{ path: '/api', service: 'api' }, { path: '/ws', service: 'shop', port: 9090 }]
+  const full = put(s, 'shop', fromFields(web, { ...toFields(s, web), ports: '9090, 9100', routes }), 'Application')
+  assert.deepEqual([find(full, 'shop').ports, plain(find(full, 'shop').routes)], [[9090, 9100], routes])
+  assert.deepEqual(plain(fromFields(find(full, 'shop'), toFields(full, find(full, 'shop')))), plain(find(full, 'shop')))
+  assert.ok(graph(full).edges.some((e) => e.from === 'gateway:shop' && e.to === 'api' && e.label === '/api'))
+  assert.ok(users(full, 'api').includes('shop'))
+  const moved = put(full, 'api', { ...find(full, 'api'), name: 'backend' }, 'Application')
+  assert.equal(find(moved, 'shop').routes[0].service, 'backend')
+  assert.deepEqual(compare(s, full)[0].changes.filter((c) => /^(ports|path)/.test(c.what)), [{ what: 'ports', from: undefined, to: '9090, 9100' }, { what: 'path /api', from: undefined, to: 'api' }, { what: 'path /ws', from: undefined, to: 'shop:9090' }])
+  assert.equal(plain(fromFields(find(full, 'shop'), { ...toFields(full, find(full, 'shop')), open: false })).routes, undefined, 'no address, nothing to divide')
+})
+
 test('a schedule takes the place of hooks', () => {
   const s = starter('shop'), job = find(s, 'migrate')
   const night = fromFields(job, { ...toFields(s, job), schedule: ' 0  3 * * * ', once: true })
